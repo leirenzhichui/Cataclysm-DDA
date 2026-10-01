@@ -3,14 +3,13 @@
     "type": "terrain",
     "id": "t_recycler",
     "name": "metal compactor",
-    "description": "A hydraulic compactor that can accept items made of various metals, and press them into basic shapes, ready for further crafting.",
-    "looks_like": "t_machinery_heavy",
+    "description": "A hydraulic machine for squeezing scrap into more compact chunks.  Useless now that there's no power.",
+    "looks_like": "f_machinery_heavy",
     "symbol": "&",
     "color": "green",
     "move_cost": 0,
     "max_volume": "2000 L",
     "flags": [ "TRANSPARENT", "REDUCE_SCENT", "PERMEABLE" ],
-    "examine_action": "recycle_compactor",
     "bash": {
       "str_min": 20,
       "str_max": 150,
@@ -18,54 +17,9 @@
       "sound_fail": "clang!",
       "ter_set": "t_thconc_floor",
       "items": [
-        { "item": "steel_lump", "count": [ 0, 2 ] },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
+        { "item": "mc_steel_lump", "count": [ 0, 2 ] },
+        { "item": "mc_steel_chunk", "count": [ 1, 4 ] },
         { "item": "scrap", "count": [ 3, 12 ] }
-      ]
-    }
-  },
-  {
-    "type": "terrain",
-    "id": "t_gas_tank",
-    "name": "fuel tank",
-    "description": "A tank filled with gasoline.",
-    "looks_like": "f_standing_tank",
-    "symbol": "Q",
-    "color": "brown_red",
-    "move_cost": 0,
-    "coverage": 50,
-    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT" ],
-    "bash": {
-      "str_min": 40,
-      "str_max": 100,
-      "explosive": 40,
-      "sound": "metal screeching!",
-      "sound_fail": "clang!",
-      "ter_set": "t_gas_tank_smashed"
-    }
-  },
-  {
-    "type": "terrain",
-    "id": "t_gas_tank_smashed",
-    "name": "broken fuel tank",
-    "description": "A broken tank which was filled with gasoline.",
-    "looks_like": "f_wreckage",
-    "symbol": "Q",
-    "color": "light_red",
-    "move_cost": 0,
-    "coverage": 50,
-    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "REDUCE_SCENT" ],
-    "bash": {
-      "str_min": 40,
-      "str_max": 100,
-      "explosive": 40,
-      "sound": "metal screeching!",
-      "sound_fail": "clang!",
-      "ter_set": "t_pavement",
-      "items": [
-        { "item": "steel_lump", "count": [ 1, 4 ] },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
-        { "item": "scrap", "count": [ 3, 7 ] }
       ]
     }
   },
@@ -73,13 +27,13 @@
     "type": "terrain",
     "id": "t_gas_pump",
     "name": "gasoline pump",
-    "looks_like": "t_machinery_heavy",
+    "looks_like": "f_machinery_heavy",
     "description": "Precious GASOLINE.  The former world bowed to their petroleum god as it led them to their ruin.  There's plenty left over to fuel your inner road warrior.  If this gas dispenser doesn't give up the goods for free, you may have to pay at a nearby terminal.",
     "symbol": "&",
     "color": "red",
     "move_cost": 0,
     "coverage": 65,
-    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT", "PERMEABLE" ],
+    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT", "PERMEABLE", "LIQUIDCONT" ],
     "examine_action": "gaspump",
     "bash": {
       "str_min": 8,
@@ -97,12 +51,9 @@
     "description": "Precious GASOLINE.  The former world bowed to their petroleum god as it led them to their ruin.  There's plenty left over to fuel your inner road warrior.  If this gas dispenser doesn't give up the goods for free, you may have to pay at a nearby terminal.",
     "//": "clone of t_gas_pump, but other color, must be clone every time",
     "looks_like": "t_gas_pump",
+    "copy-from": "t_gas_pump",
     "symbol": "&",
-    "color": "yellow_red",
-    "move_cost": 0,
-    "coverage": 65,
-    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT" ],
-    "examine_action": "gaspump"
+    "color": "yellow_red"
   },
   {
     "type": "terrain",
@@ -123,54 +74,12 @@
       "sound_fail": "clang!",
       "ter_set": "t_pavement",
       "items": [
-        { "item": "steel_lump", "prob": 50 },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
-        { "item": "scrap", "count": [ 3, 7 ] }
-      ]
-    }
-  },
-  {
-    "type": "terrain",
-    "id": "t_diesel_tank",
-    "name": "fuel tank",
-    "description": "A tank filled with diesel.",
-    "looks_like": "f_standing_tank",
-    "symbol": "Q",
-    "color": "brown_green",
-    "move_cost": 0,
-    "coverage": 50,
-    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT" ],
-    "bash": {
-      "str_min": 40,
-      "str_max": 100,
-      "explosive": 40,
-      "sound": "metal screeching!",
-      "sound_fail": "clang!",
-      "ter_set": "t_diesel_tank_smashed"
-    }
-  },
-  {
-    "type": "terrain",
-    "id": "t_diesel_tank_smashed",
-    "name": "broken fuel tank",
-    "description": "A broken tank which was filled with diesel.",
-    "looks_like": "f_wreckage",
-    "symbol": "Q",
-    "color": "light_green",
-    "move_cost": 0,
-    "coverage": 50,
-    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "REDUCE_SCENT" ],
-    "bash": {
-      "str_min": 40,
-      "str_max": 100,
-      "explosive": 40,
-      "sound": "metal screeching!",
-      "sound_fail": "clang!",
-      "ter_set": "t_pavement",
-      "items": [
-        { "item": "steel_lump", "count": [ 1, 4 ] },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
-        { "item": "scrap", "count": [ 3, 7 ] }
+        { "item": "mc_steel_lump", "prob": 50 },
+        { "item": "pipe_fittings", "count": [ 2, 6 ] },
+        { "item": "pipe", "count": [ 4, 8 ] },
+        { "item": "mc_steel_chunk", "count": [ 1, 4 ] },
+        { "item": "scrap", "count": [ 3, 7 ] },
+        { "item": "hose", "count": 1 }
       ]
     }
   },
@@ -178,13 +87,13 @@
     "type": "terrain",
     "id": "t_diesel_pump",
     "name": "diesel pump",
-    "description": "This is a diesel fuel pump.  This roadside attraction provides all the thick, gloopy liquid POWER you need to move your sensibly oversized APOCOLYPTIC SUPERTRUCK from point A to points beyond.  If it doesn't dispense fuel immediately, try banging on it or grunt your way over the nearby payment terminal.",
+    "description": "A diesel fuel pump.  This roadside attraction provides all the thick, gloopy liquid POWER you need to move your sensibly oversized APOCALYPTIC SUPERTRUCK from point A to points beyond.  If it doesn't dispense fuel immediately, try banging on it or grunt your way over the nearby payment terminal.",
     "symbol": "&",
     "color": "green",
     "looks_like": "t_gas_pump",
     "move_cost": 0,
     "coverage": 65,
-    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT", "PERMEABLE" ],
+    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT", "PERMEABLE", "LIQUIDCONT" ],
     "examine_action": "gaspump",
     "bash": {
       "str_min": 8,
@@ -199,14 +108,14 @@
     "type": "terrain",
     "id": "t_diesel_pump_a",
     "name": "diesel pump",
-    "description": "This is a diesel fuel pump.  This roadside attraction provides all the thick, gloopy liquid POWER you need to move your sensibly oversized APOCOLYPTIC SUPERTRUCK from point A to points beyond.  If it doesn't dispense fuel immediately, try banging on it or grunt your way over the nearby payment terminal.",
+    "description": "A diesel fuel pump.  This roadside attraction provides all the thick, gloopy liquid POWER you need to move your sensibly oversized APOCALYPTIC SUPERTRUCK from point A to points beyond.  If it doesn't dispense fuel immediately, try banging on it or grunt your way over the nearby payment terminal.",
     "//": "clone of t_diesel_pump, but other color, must be clone every time",
     "symbol": "&",
     "color": "yellow_red",
     "looks_like": "t_gas_pump_a",
     "move_cost": 0,
     "coverage": 65,
-    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT", "PERMEABLE" ],
+    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT", "PERMEABLE", "LIQUIDCONT" ],
     "examine_action": "gaspump",
     "bash": {
       "str_min": 8,
@@ -236,40 +145,120 @@
       "sound_fail": "clang!",
       "ter_set": "t_pavement",
       "items": [
-        { "item": "steel_lump", "prob": 50 },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
-        { "item": "scrap", "count": [ 3, 7 ] }
+        { "item": "mc_steel_lump", "prob": 50 },
+        { "item": "mc_steel_chunk", "count": [ 1, 4 ] },
+        { "item": "pipe_fittings", "count": [ 2, 6 ] },
+        { "item": "pipe", "count": [ 4, 8 ] },
+        { "item": "scrap", "count": [ 3, 7 ] },
+        { "item": "hose", "count": 1 }
       ]
     }
   },
   {
     "type": "terrain",
-    "id": "t_atm",
-    "name": "ATM",
-    "description": "For your banking convenience, this Automated Teller Machine is fully capable of operating autonomously in the event of complete network failure.  You can deposit funds from cash cards and migrate all of your inflation-adjusted earnings to a single card.  These things have seen better days.  There's been a run on the bank, and this machine has the dents and cracks to prove it.",
+    "id": "t_jp8_pump",
+    "name": "JP8 pump",
+    "looks_like": "t_gas_pump",
+    "description": "A pump that dispenses JP8.  If this gas dispenser doesn't give up the goods for free, you may have to pay at a nearby terminal.",
     "symbol": "&",
-    "color": "magenta",
+    "color": "red",
+    "move_cost": 0,
+    "coverage": 65,
+    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT", "PERMEABLE", "LIQUIDCONT" ],
+    "examine_action": "gaspump",
+    "bash": {
+      "str_min": 8,
+      "str_max": 150,
+      "sound": "crunch!",
+      "sound_fail": "clang!",
+      "ter_set": "t_jp8_pump_smashed",
+      "items": [ { "item": "scrap", "count": 1 } ]
+    }
+  },
+  {
+    "type": "terrain",
+    "id": "t_jp8_pump_smashed",
+    "name": "smashed JP8 pump",
+    "description": "You're not getting any JP8 out of this pump any time soon.  Some barbarian decided to take their frustration out on it.",
+    "symbol": "&",
+    "color": "light_green",
+    "looks_like": "t_diesel_pump_smashed",
     "move_cost": 0,
     "coverage": 55,
-    "flags": [ "TRANSPARENT", "NOITEM", "ALARMED", "REDUCE_SCENT", "PERMEABLE" ],
-    "examine_action": "atm",
+    "flags": [ "TRANSPARENT", "NOITEM", "REDUCE_SCENT", "PERMEABLE" ],
     "bash": {
-      "str_min": 40,
-      "str_max": 210,
-      "explosive": 5,
-      "sound": "Critical failure imminent, self destruct activated.  Have a nice day!",
+      "str_min": 20,
+      "str_max": 150,
+      "explosive": 40,
+      "sound": "metal screeching!",
       "sound_fail": "clang!",
-      "ter_set": "t_floor",
-      "items": [ { "item": "steel_chunk", "count": [ 1, 3 ] }, { "item": "scrap", "count": [ 4, 8 ] } ]
+      "ter_set": "t_pavement",
+      "items": [
+        { "item": "mc_steel_lump", "prob": 50 },
+        { "item": "mc_steel_chunk", "count": [ 1, 4 ] },
+        { "item": "pipe_fittings", "count": [ 2, 6 ] },
+        { "item": "pipe", "count": [ 4, 8 ] },
+        { "item": "scrap", "count": [ 3, 7 ] },
+        { "item": "hose", "count": 1 }
+      ]
+    }
+  },
+  {
+    "type": "terrain",
+    "id": "t_avgas_pump",
+    "name": "avgas pump",
+    "looks_like": "t_gas_pump",
+    "description": "A pump that dispenses avgas.  If this gas dispenser doesn't give up the goods for free, you may have to pay at a nearby terminal.",
+    "symbol": "&",
+    "color": "red",
+    "move_cost": 0,
+    "coverage": 65,
+    "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "SEALED", "CONTAINER", "REDUCE_SCENT", "PERMEABLE", "LIQUIDCONT" ],
+    "examine_action": "gaspump",
+    "bash": {
+      "str_min": 8,
+      "str_max": 150,
+      "sound": "crunch!",
+      "sound_fail": "clang!",
+      "ter_set": "t_avgas_pump_smashed",
+      "items": [ { "item": "scrap", "count": 1 } ]
+    }
+  },
+  {
+    "type": "terrain",
+    "id": "t_avgas_pump_smashed",
+    "name": "smashed avgas pump",
+    "description": "You're not getting any avgas out of this pump any time soon.  Some barbarian decided to take their frustration out on it.",
+    "symbol": "&",
+    "color": "light_green",
+    "looks_like": "t_gas_pump_smashed",
+    "move_cost": 0,
+    "coverage": 55,
+    "flags": [ "TRANSPARENT", "NOITEM", "REDUCE_SCENT", "PERMEABLE" ],
+    "bash": {
+      "str_min": 20,
+      "str_max": 150,
+      "explosive": 40,
+      "sound": "metal screeching!",
+      "sound_fail": "clang!",
+      "ter_set": "t_pavement",
+      "items": [
+        { "item": "mc_steel_lump", "prob": 50 },
+        { "item": "mc_steel_chunk", "count": [ 1, 4 ] },
+        { "item": "pipe_fittings", "count": [ 2, 6 ] },
+        { "item": "pipe", "count": [ 4, 8 ] },
+        { "item": "scrap", "count": [ 3, 7 ] },
+        { "item": "hose", "count": 1 }
+      ]
     }
   },
   {
     "type": "terrain",
     "id": "t_ticket_vendor",
     "name": "ticket vendor",
-    "description": "This machine has a little screen, and slots intended to take your money and provide you with a ticket.",
+    "description": "A machine with a little screen and slots, intended to take your money and provide you with a ticket.",
     "symbol": "&",
-    "looks_like": "t_atm",
+    "looks_like": "f_atm",
     "color": "blue",
     "move_cost": 0,
     "coverage": 55,
@@ -279,7 +268,7 @@
       "str_max": 210,
       "sound_fail": "clang!",
       "ter_set": "t_floor",
-      "items": [ { "item": "steel_chunk", "count": [ 1, 3 ] }, { "item": "scrap", "count": [ 4, 8 ] } ]
+      "items": [ { "item": "lc_steel_chunk", "count": [ 1, 3 ] }, { "item": "scrap", "count": [ 4, 8 ] } ]
     }
   },
   {
@@ -287,7 +276,7 @@
     "id": "t_ticket_machine",
     "name": "ticket machine",
     "looks_like": "t_ticket_vendor",
-    "description": "This machine will provide you access to whatever is beyond it - for the price of a ticket, of course.",
+    "description": "A machine that will provide you access to whatever lies beyond it - for the price of a ticket, of course.",
     "symbol": "&",
     "color": "blue",
     "move_cost": 0,
@@ -298,19 +287,21 @@
       "str_max": 210,
       "sound_fail": "clang!",
       "ter_set": "t_floor",
-      "items": [ { "item": "steel_chunk", "count": [ 1, 3 ] }, { "item": "scrap", "count": [ 4, 8 ] } ]
+      "items": [ { "item": "lc_steel_chunk", "count": [ 1, 3 ] }, { "item": "scrap", "count": [ 4, 8 ] } ]
     }
   },
   {
     "type": "terrain",
     "id": "t_metal_ventilation_shutter",
     "name": "ventilation shutters",
-    "description": "A large wall mounted panel, covered fragile metal sheets that regulate airflow.",
+    "description": "A large wall-mounted panel, covered with fragile metal sheets that regulate airflow.",
     "symbol": "=",
     "color": "light_gray",
-    "looks_like": "t_chainfence_v",
+    "looks_like": "t_chainfence",
     "move_cost": 0,
     "coverage": 90,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "NOITEM", "WALL" ],
     "bash": {
       "str_min": 6,
@@ -324,33 +315,9 @@
   },
   {
     "type": "terrain",
-    "id": "t_generator_broken",
-    "name": "broken generator",
-    "description": "This generator is broken and will not help you produce usable electricity.",
-    "symbol": "&",
-    "color": "light_gray",
-    "looks_like": "t_machinery_old",
-    "move_cost": 0,
-    "coverage": 30,
-    "flags": [ "TRANSPARENT", "NOITEM", "REDUCE_SCENT", "MOUNTABLE", "PERMEABLE" ],
-    "bash": {
-      "str_min": 20,
-      "str_max": 150,
-      "sound": "metal screeching!",
-      "sound_fail": "clang!",
-      "ter_set": "t_pavement",
-      "items": [
-        { "item": "steel_lump", "prob": 50 },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
-        { "item": "scrap", "count": [ 3, 7 ] }
-      ]
-    }
-  },
-  {
-    "type": "terrain",
     "id": "t_missile",
     "name": "missile",
-    "description": "This is a section of an ICBM, an Intercontinental Ballistic Missile.  This isn't the kind of rocket that goes to the moon.",
+    "description": "A section of an ICBM, an Intercontinental Ballistic Missile.  This isn't the kind of rocket that goes to the moon.",
     "symbol": "#",
     "color": "light_blue",
     "move_cost": 0,
@@ -362,14 +329,14 @@
       "sound": "metal screeching!",
       "sound_fail": "clang!",
       "ter_set": "t_missile_exploded",
-      "items": [ { "item": "scrap", "count": [ 4, 8 ] }, { "item": "plutonium", "charges": [ 0, 3 ] } ]
+      "items": [ { "item": "scrap", "count": [ 4, 8 ] }, { "item": "plutonium", "count": [ 0, 3 ] } ]
     }
   },
   {
     "type": "terrain",
     "id": "t_missile_exploded",
     "name": "blown-out missile",
-    "description": "This is a section of an ICBM, an Intercontinental Ballistic Missile.  This isn't the kind of rocket that's going anywhere.",
+    "description": "A section of an ICBM, an Intercontinental Ballistic Missile.  This isn't the kind of rocket that's going anywhere.",
     "symbol": "#",
     "color": "light_gray",
     "move_cost": 0,
@@ -381,8 +348,8 @@
       "sound_fail": "clang!",
       "ter_set": "t_metal_floor",
       "items": [
-        { "item": "steel_lump", "count": [ 0, 2 ] },
-        { "item": "steel_chunk", "count": [ 1, 3 ] },
+        { "item": "lc_steel_lump", "count": [ 0, 2 ] },
+        { "item": "lc_steel_chunk", "count": [ 1, 3 ] },
         { "item": "scrap", "count": [ 4, 8 ] }
       ]
     }
@@ -391,7 +358,7 @@
     "type": "terrain",
     "id": "t_radio_tower",
     "name": "radio tower",
-    "description": "This is the structure of a radio transmission tower.",
+    "description": "The structure of a radio transmission tower.",
     "symbol": "&",
     "color": "light_gray",
     "move_cost": 0,
@@ -403,20 +370,28 @@
       "sound_fail": "clang!",
       "ter_set": "t_concrete",
       "items": [
-        { "item": "steel_lump", "count": [ 1, 2 ] },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
+        { "item": "lc_steel_lump", "count": [ 1, 2 ] },
+        { "item": "lc_steel_chunk", "count": [ 1, 4 ] },
         { "item": "scrap", "count": [ 3, 12 ] }
       ]
     }
   },
   {
     "type": "terrain",
+    "id": "t_radiosphere_radio_tower_liminal_light",
+    "copy-from": "t_radio_tower",
+    "description": "The structure of a radio transmission tower, there's a bright spotlight hanging off it.",
+    "light_emitted": 50,
+    "light_color": [ 94, 94, 0 ]
+  },
+  {
+    "type": "terrain",
     "id": "t_radio_controls",
     "name": "radio controls",
-    "description": "This console appears to control a nearby radio transmission tower.  It doesn't seem to be fully operational.",
+    "description": "A console that appears to control a nearby radio transmission tower.  It doesn't seem to be fully operational.",
     "symbol": "6",
     "color": "green",
-    "looks_like": "t_console_broken",
+    "looks_like": "f_console_broken",
     "move_cost": 0,
     "coverage": 50,
     "flags": [ "TRANSPARENT", "NOITEM", "PERMEABLE" ],
@@ -425,7 +400,7 @@
       "items": [
         { "item": "processor", "count": [ 1, 2 ] },
         { "item": "RAM", "count": [ 4, 8 ] },
-        { "item": "cable", "charges": [ 4, 6 ] },
+        { "item": "cable", "count": [ 1, 2 ] },
         { "item": "large_lcd_screen", "count": 1 },
         { "item": "e_scrap", "count": [ 10, 16 ] },
         { "item": "circuit", "count": [ 6, 10 ] },
@@ -440,11 +415,11 @@
       "str_max": 150,
       "sound": "crunch!",
       "sound_fail": "whack!",
-      "ter_set": "t_console_broken",
+      "ter_set": "t_metal_floor",
       "items": [
         { "item": "processor", "prob": 25 },
         { "item": "RAM", "count": [ 0, 2 ], "prob": 50 },
-        { "item": "cable", "charges": [ 1, 2 ], "prob": 50 },
+        { "item": "cable", "count": [ 1, 2 ], "prob": 50 },
         { "item": "large_lcd_screen", "prob": 25 },
         { "item": "e_scrap", "count": [ 1, 4 ], "prob": 50 },
         { "item": "circuit", "count": [ 0, 2 ], "prob": 50 },
@@ -457,9 +432,32 @@
   },
   {
     "type": "terrain",
+    "id": "t_truss_pillar",
+    "name": "truss pillar",
+    "description": "A hollow metal pillar composed of interconnected beams that distribute loads efficiently while maintaining stability and strength.",
+    "symbol": "H",
+    "color": "light_gray",
+    "looks_like": "t_radio_tower",
+    "move_cost": 0,
+    "flags": [ "TRANSPARENT", "NOITEM", "PERMEABLE", "THIN_OBSTACLE" ],
+    "bash": {
+      "str_min": 60,
+      "str_max": 210,
+      "sound": "metal screeching!",
+      "sound_fail": "clang!",
+      "ter_set": "t_concrete",
+      "items": [
+        { "item": "lc_steel_lump", "count": [ 1, 2 ] },
+        { "item": "lc_steel_chunk", "count": [ 1, 4 ] },
+        { "item": "scrap", "count": [ 3, 12 ] }
+      ]
+    }
+  },
+  {
+    "type": "terrain",
     "id": "t_sewage_pipe",
     "name": "high gauge pipe",
-    "description": "This is a section of high gauge pipe.",
+    "description": "A section of high gauge pipe.",
     "symbol": "1",
     "color": "light_gray",
     "move_cost": 0,
@@ -478,10 +476,10 @@
     "type": "terrain",
     "id": "t_sewage_pump",
     "name": "high gauge pump",
-    "description": "This unpowered pump previously would have moved fluids around in a hurry.",
+    "description": "An unpowered pump that previously would have moved fluids around in a hurry.",
     "symbol": "&",
     "color": "light_gray",
-    "looks_like": "t_machinery_heavy",
+    "looks_like": "f_machinery_heavy",
     "move_cost": 0,
     "coverage": 50,
     "flags": [ "NOITEM", "REDUCE_SCENT", "MOUNTABLE" ],
@@ -492,90 +490,83 @@
       "sound_fail": "clang!",
       "ter_set": "t_sewage",
       "items": [
-        { "item": "steel_lump", "prob": 50 },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
+        { "item": "lc_steel_lump", "count": [ 1, 4 ] },
+        { "item": "lc_steel_chunk", "count": [ 1, 4 ] },
+        { "item": "pipe_fittings", "count": [ 0, 4 ] },
         { "item": "scrap", "count": [ 3, 7 ] }
       ]
     }
   },
   {
     "type": "terrain",
-    "id": "t_centrifuge",
-    "name": "centrifuge",
-    "description": "This is a centrifuge, a liquid separating device with an automated analyzer unit.  It could be used to analyze a medical fluid sample, such as blood, if a test tube was placed in it.",
-    "symbol": "{",
-    "color": "magenta",
-    "move_cost": 0,
-    "coverage": 30,
-    "flags": [ "TRANSPARENT", "PERMEABLE" ],
-    "bash": {
-      "str_min": 3,
-      "str_max": 45,
-      "sound": "crunch!",
-      "sound_fail": "whack!",
-      "ter_set": "t_rock_floor",
-      "items": [
-        { "item": "e_scrap", "count": [ 1, 4 ], "prob": 50 },
-        { "item": "circuit", "count": [ 1, 6 ], "prob": 50 },
-        { "item": "scrap", "count": [ 2, 5 ] },
-        { "item": "steel_chunk", "count": [ 0, 3 ] },
-        { "item": "sheet_metal", "count": [ 1, 3 ] },
-        { "item": "cable", "charges": [ 1, 15 ] }
-      ]
-    }
-  },
-  {
-    "type": "terrain",
-    "id": "t_cvdbody",
-    "name": "CVD machine",
-    "description": "The bulk of a highly technical-looking apparatus controlled by a nearby console.",
-    "symbol": "%",
-    "color": "dark_gray",
-    "move_cost": 0,
-    "coverage": 65,
-    "flags": [ "NOITEM", "WALL", "PERMEABLE" ],
-    "bash": {
-      "str_min": 6,
-      "str_max": 150,
-      "sound": "crunch!",
-      "sound_fail": "whack!",
-      "ter_set": "t_floor",
-      "items": [
-        { "item": "e_scrap", "count": [ 1, 4 ], "prob": 50 },
-        { "item": "circuit", "count": [ 1, 6 ], "prob": 50 },
-        { "item": "scrap", "count": [ 2, 8 ], "prob": 50 }
-      ]
-    }
-  },
-  {
-    "type": "terrain",
-    "id": "t_cvdmachine",
-    "name": "CVD control panel",
-    "description": "This is a VERY expensive-looking apparatus that's labeled 'Chemical Vapor Deposition Machine'.  With the input of certain exceptionally rare chemicals and elements, one could conceivably coat one's weapon with diamond.  While the process is extremely complicated, a previous user has helpfully sketched: Hydrogen + charcoal = smiley face.",
+    "id": "t_drill_machinery",
+    "name": "drilling machinery",
+    "description": "All the machinery required to operate and control de drill string and the drill bit down below.  It is now inactive.",
     "symbol": "&",
-    "color": "cyan",
-    "looks_like": "t_console",
+    "color": "dark_gray",
+    "looks_like": "f_machinery_heavy",
     "move_cost": 0,
     "coverage": 50,
-    "flags": [ "TRANSPARENT", "NOITEM", "PERMEABLE" ],
-    "examine_action": "cvdmachine",
+    "flags": [ "NOITEM", "WALL" ],
     "bash": {
-      "str_min": 8,
+      "str_min": 20,
       "str_max": 150,
-      "sound": "crunch!",
-      "sound_fail": "whack!",
-      "ter_set": "t_console_broken",
+      "sound": "metal screeching!",
+      "sound_fail": "clang!",
+      "ter_set": "t_open_air",
       "items": [
-        { "item": "processor", "prob": 25 },
-        { "item": "RAM", "count": [ 0, 2 ], "prob": 50 },
-        { "item": "cable", "charges": [ 1, 2 ], "prob": 50 },
-        { "item": "small_lcd_screen", "prob": 25 },
-        { "item": "e_scrap", "count": [ 1, 4 ], "prob": 50 },
-        { "item": "circuit", "count": [ 0, 2 ], "prob": 50 },
-        { "item": "power_supply", "prob": 25 },
-        { "item": "amplifier", "prob": 25 },
-        { "item": "plastic_chunk", "count": [ 4, 10 ], "prob": 50 },
-        { "item": "scrap", "count": [ 2, 6 ], "prob": 50 }
+        { "item": "steel_plate", "count": [ 0, 4 ] },
+        { "item": "ch_steel_chunk", "count": [ 1, 4 ] },
+        { "item": "scrap", "count": [ 3, 7 ] }
+      ]
+    }
+  },
+  {
+    "type": "terrain",
+    "id": "t_drill_string",
+    "name": "drill string",
+    "description": "An extremely resistant length of mechanical tubing used to reach deep under water and drill into pockets of oil.",
+    "symbol": "O",
+    "color": "dark_gray",
+    "looks_like": "t_little_column",
+    "move_cost": 0,
+    "coverage": 50,
+    "flags": [ "NOITEM", "THIN_OBSTACLE", "PERMEABLE" ],
+    "bash": {
+      "str_min": 30,
+      "str_max": 150,
+      "sound": "metal screeching!",
+      "sound_fail": "clang!",
+      "ter_set": "t_open_air",
+      "items": [
+        { "item": "steel_plate", "count": [ 0, 4 ] },
+        { "item": "ch_steel_chunk", "count": [ 1, 4 ] },
+        { "item": "scrap", "count": [ 3, 7 ] }
+      ]
+    }
+  },
+  {
+    "type": "terrain",
+    "id": "t_underwater_drill_string",
+    "name": "drill string",
+    "description": "An extremely resistant length of mechanical tubing used to reach deep under water and drill into pockets of oil.",
+    "symbol": "O",
+    "color": "blue",
+    "looks_like": "t_little_column",
+    "move_cost": 0,
+    "coverage": 50,
+    "flags": [ "NOITEM", "THIN_OBSTACLE", "PERMEABLE" ],
+    "bash": {
+      "str_min": 30,
+      "str_max": 150,
+      "sound": "metal screeching!",
+      "sound_fail": "clang!",
+      "ter_set": "t_saltwater_cube",
+      "items": [
+        { "item": "ch_steel_lump", "prob": 50 },
+        { "item": "ch_steel_chunk", "count": [ 1, 4 ] },
+        { "item": "pipe_fittings", "count": [ 0, 4 ] },
+        { "item": "scrap", "count": [ 3, 7 ] }
       ]
     }
   },
@@ -584,11 +575,11 @@
     "id": "t_nanofab_body",
     "name": "nanofabricator",
     "symbol": "%",
-    "description": "A great column of advanced machinery.  Within this self-contained, miniaturized factory, several 3d printers work in tandem with a robotic assembler to manufacture nearly any inorganic object.",
+    "description": "A great column of advanced machinery.  Within this self-contained, miniaturized factory, several 3D printers work in tandem with a robotic assembler to manufacture nearly any inorganic object.",
     "color": "dark_gray",
     "move_cost": 0,
     "coverage": 65,
-    "flags": [ "PLACE_ITEM" ],
+    "flags": [ "PLACE_ITEM", "NANOFAB_TABLE" ],
     "bash": {
       "str_min": 120,
       "str_max": 150,
@@ -599,12 +590,12 @@
         { "item": "e_scrap", "count": [ 10, 14 ] },
         { "item": "processor", "count": [ 10, 20 ] },
         { "item": "RAM", "count": [ 14, 20 ] },
-        { "item": "nanomaterial", "count": 1, "prob": 10 },
+        { "item": "nanomaterial", "count": [ 25, 75 ], "prob": 10 },
         { "item": "bearing", "charges": [ 20, 60 ] },
-        { "item": "motor", "count": 4 },
+        { "item": "motor_small", "count": 4 },
         { "item": "power_supply", "count": [ 4, 16 ] },
         { "item": "amplifier", "count": [ 4, 16 ] },
-        { "item": "cable", "charges": [ 250, 500 ] },
+        { "item": "cable", "count": [ 84, 167 ] },
         { "item": "circuit", "count": [ 1, 6 ] },
         { "item": "scrap", "count": [ 12, 18 ] }
       ]
@@ -612,14 +603,27 @@
   },
   {
     "type": "terrain",
+    "id": "t_nanofab_body_broken",
+    "name": "broken nanofabricator",
+    "copy-from": "t_nanofab_body",
+    "symbol": "%",
+    "description": "A great column of advanced machinery.  Within this self-contained, miniaturized factory, several 3D printers work in tandem with a robotic assembler to manufacture nearly any inorganic object.  It is broken beyond repair and it is generally nothing but a useless hunk of steel.",
+    "color": "dark_gray",
+    "delete": { "flags": [ "NANOFAB_TABLE" ] }
+  },
+  {
+    "type": "terrain",
     "id": "t_nanofab",
     "name": "nanofabricator control panel",
     "symbol": "&",
     "description": "A small computer panel attached to a nanofabricator.  It has a single slot for reading templates.",
+    "allowed_template_ids": [ "standard_template_construct", "standard_template_construct_combat_exoskeleton", "debug_template" ],
     "color": "red",
-    "looks_like": "t_console",
+    "looks_like": "f_console",
     "move_cost": 0,
     "coverage": 50,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "WALL", "NOITEM", "PERMEABLE" ],
     "examine_action": "nanofab",
     "bash": {
@@ -627,11 +631,11 @@
       "str_max": 150,
       "sound": "crunch!",
       "sound_fail": "whack!",
-      "ter_set": "t_console_broken",
+      "ter_set": "t_metal_floor",
       "items": [
         { "item": "processor", "prob": 25 },
         { "item": "RAM", "count": [ 0, 2 ], "prob": 50 },
-        { "item": "cable", "charges": [ 1, 2 ], "prob": 50 },
+        { "item": "cable", "count": [ 1, 2 ], "prob": 50 },
         { "item": "small_lcd_screen", "prob": 25 },
         { "item": "e_scrap", "count": [ 1, 4 ], "prob": 50 },
         { "item": "circuit", "count": [ 0, 2 ], "prob": 50 },
@@ -653,7 +657,9 @@
     "move_cost": 0,
     "coverage": 40,
     "roof": "t_flat_roof",
-    "flags": [ "TRANSPARENT", "SEALED", "PLACE_ITEM", "WALL" ],
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
+    "flags": [ "TRANSPARENT", "SEALED", "PLACE_ITEM", "WALL", "NO_SPOIL" ],
     "bash": {
       "str_min": 2,
       "str_max": 80,
@@ -663,7 +669,8 @@
       "sound_fail_vol": 12,
       "ter_set": "t_floor",
       "items": [ { "item": "glass_shard", "count": [ 42, 84 ] }, { "item": "scrap", "count": [ 0, 2 ] } ]
-    }
+    },
+    "shoot": { "chance_to_hit": 50, "reduce_damage": [ 50, 70 ], "reduce_damage_laser": [ 2, 12 ], "destroy_damage": [ 5, 30 ] }
   },
   {
     "type": "terrain",
@@ -675,25 +682,27 @@
     "move_cost": 0,
     "coverage": 50,
     "roof": "t_flat_roof",
+    "connect_groups": "INDOORFLOOR",
     "flags": [ "NOITEM", "INDOORS" ],
-    "examine_action": "slot_machine",
+    "examine_action": { "type": "effect_on_condition", "effect_on_conditions": [ "slot_machine_examine" ] },
     "bash": {
       "str_min": 8,
       "str_max": 150,
       "sound": "crunch!",
       "sound_fail": "whack!",
-      "ter_set": "t_console_broken",
+      "ter_set": "t_metal_floor",
       "items": [
         { "item": "processor", "prob": 25 },
         { "item": "RAM", "count": [ 0, 2 ], "prob": 50 },
-        { "item": "cable", "charges": [ 1, 2 ], "prob": 50 },
+        { "item": "cable", "count": [ 1, 2 ], "prob": 50 },
         { "item": "small_lcd_screen", "prob": 25 },
         { "item": "e_scrap", "count": [ 1, 4 ], "prob": 50 },
         { "item": "circuit", "count": [ 0, 2 ], "prob": 50 },
         { "item": "power_supply", "prob": 25 },
         { "item": "amplifier", "prob": 25 },
         { "item": "plastic_chunk", "count": [ 4, 10 ], "prob": 50 },
-        { "item": "scrap", "count": [ 2, 6 ], "prob": 50 }
+        { "item": "scrap", "count": [ 2, 6 ], "prob": 50 },
+        { "item": "coin_quarter", "count": [ 1, 1500 ] }
       ]
     }
   },
@@ -701,8 +710,8 @@
     "type": "terrain",
     "id": "t_water_pump",
     "name": "water pump",
-    "looks_like": "t_machinery_heavy",
-    "description": "Deep well collecting ground water.  Installed water pump allows to draw water from it.",
+    "looks_like": "f_machinery_heavy",
+    "description": "A deep well, collecting groundwater.  An installed pump allows you to draw water from it.",
     "symbol": "&",
     "color": "light_gray",
     "move_cost": 6,
@@ -716,8 +725,67 @@
       "sound_fail": "thunk.",
       "ter_set": "t_covered_well",
       "items": [
-        { "item": "steel_chunk", "count": [ 0, 2 ] },
+        { "item": "ch_steel_chunk", "count": [ 0, 2 ] },
         { "item": "scrap", "count": [ 3, 6 ] },
+        { "item": "pipe_fittings", "count": [ 0, 1 ] },
+        { "item": "pipe", "count": [ 0, 2 ] }
+      ]
+    },
+    "liquid_source": { "id": "water" },
+    "examine_action": "water_source"
+  },
+  {
+    "type": "terrain",
+    "id": "t_wooden_well",
+    "name": "wooden well",
+    "looks_like": "t_covered_well",
+    "description": "A deep well, collecting groundwater.  A wooden frame with a rope and bucket allows you to draw water from it, with some elbow grease.",
+    "symbol": "#",
+    "color": "c_brown",
+    "move_cost": 6,
+    "coverage": 40,
+    "flags": [ "TRANSPARENT", "THIN_OBSTACLE" ],
+    "deconstruct": {
+      "ter_set": "t_covered_well",
+      "items": [ { "item": "rope_30", "count": 1 }, { "item": "bucket_wood", "count": 1 }, { "item": "stick", "count": 4 } ]
+    },
+    "bash": {
+      "str_min": 15,
+      "str_max": 80,
+      "sound": "whack!",
+      "sound_fail": "thunk.",
+      "ter_set": "t_covered_well",
+      "items": [ { "item": "string_6", "count": [ 0, 18 ] }, { "item": "splinter", "count": [ 0, 24 ] } ],
+      "hit_field": [ "fd_dust", 2 ],
+      "destroyed_field": [ "fd_splinters", 1 ]
+    },
+    "liquid_source": { "id": "water" },
+    "examine_action": "water_source"
+  },
+  {
+    "type": "terrain",
+    "id": "t_salt_water_pump",
+    "//": "After #78419 this can no longer be constructed, but is left in for old save compatibility",
+    "name": "salt water pump",
+    "looks_like": "t_water_pump",
+    "description": "A water pump connected to a pipe supplying it with salt water.  Not good to drink, but it has other uses.",
+    "symbol": "&",
+    "color": "light_gray",
+    "move_cost": 6,
+    "coverage": 40,
+    "liquid_source": { "id": "salt_water", "min_temp": 2.2 },
+    "flags": [ "TRANSPARENT", "THIN_OBSTACLE" ],
+    "deconstruct": { "ter_set": "t_covered_well", "items": [ { "item": "well_pump", "count": 1 }, { "item": "pipe", "count": [ 1, 6 ] } ] },
+    "bash": {
+      "str_min": 15,
+      "str_max": 80,
+      "sound": "whack!",
+      "sound_fail": "thunk.",
+      "ter_set": "t_dirt",
+      "items": [
+        { "item": "mc_steel_chunk", "count": [ 0, 2 ] },
+        { "item": "scrap", "count": [ 3, 6 ] },
+        { "item": "pipe_fittings", "count": [ 0, 1 ] },
         { "item": "pipe", "count": [ 0, 2 ] }
       ]
     },
@@ -733,7 +801,8 @@
     "color": "light_blue",
     "move_cost": 0,
     "coverage": 40,
-    "flags": [ "TRANSPARENT" ],
+    "flags": [ "TRANSPARENT", "LIQUIDCONT" ],
+    "liquid_source": { "id": "water_clean", "count": [ 40, 240 ] },
     "bash": {
       "str_min": 15,
       "str_max": 80,
@@ -741,70 +810,33 @@
       "sound_fail": "thunk.",
       "ter_set": "t_concrete",
       "items": [
-        { "item": "steel_chunk", "count": [ 0, 2 ] },
+        { "item": "mc_steel_chunk", "count": [ 0, 2 ] },
         { "item": "scrap", "count": [ 3, 6 ] },
+        { "item": "pipe_fittings", "count": [ 0, 1 ] },
         { "item": "pipe", "count": [ 0, 2 ] }
       ]
     },
-    "examine_action": "clean_water_source"
-  },
-  {
-    "type": "terrain",
-    "id": "t_plut_generator",
-    "name": "plutonium generator",
-    "description": "This imposing apparatus harnesses the power of the atom.  Refined nuclear fuel is 'burned' to provide nearly limitless electrical power.  It's not doing much good here though.  Perhaps it could be salvaged for other purposes.",
-    "symbol": "0",
-    "color": "light_green",
-    "looks_like": "t_machinery_electronic",
-    "move_cost": 0,
-    "flags": [ "TRANSPARENT", "NOITEM", "SEALED", "REDUCE_SCENT", "PERMEABLE" ],
-    "bash": {
-      "str_min": 50,
-      "str_max": 400,
-      "explosive": 25,
-      "ter_set": "t_concrete",
-      "sound": "metal screeching!",
-      "sound_fail": "clang!",
-      "items": [
-        { "item": "scrap", "count": [ 4, 16 ] },
-        { "item": "steel_chunk", "count": [ 1, 6 ] },
-        { "item": "plutonium", "charges": [ 0, 3 ] },
-        { "item": "lead", "charges": [ 12, 18 ] }
-      ]
-    },
-    "deconstruct": {
-      "ter_set": "t_concrete",
-      "items": [
-        { "item": "RAM", "count": [ 4, 8 ] },
-        { "item": "cable", "charges": [ 8, 16 ] },
-        { "item": "small_lcd_screen", "count": [ 2, 4 ] },
-        { "item": "large_lcd_screen", "count": 1 },
-        { "item": "e_scrap", "count": [ 12, 24 ] },
-        { "item": "circuit", "count": [ 6, 10 ] },
-        { "item": "power_supply", "count": [ 4, 8 ] },
-        { "item": "amplifier", "count": [ 3, 6 ] },
-        { "item": "plutonium", "charges": [ 2, 8 ] },
-        { "item": "scrap", "count": [ 8, 16 ] }
-      ]
-    }
+    "examine_action": "finite_water_source"
   },
   {
     "type": "terrain",
     "id": "t_sai_box",
     "name": "telecom cabinet",
-    "description": "A cabinet full of telecoms equipment.  With the lines down, you might be able to take it apart for its useful electronics.",
+    "description": "A cabinet full of telecom equipment.  With the lines down, you might be able to take it apart for its useful electronics.",
     "symbol": "#",
     "color": "light_gray",
-    "looks_like": "t_machinery_electronic",
+    "looks_like": "f_machinery_electronic",
     "move_cost": 0,
     "coverage": 90,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "NOITEM", "WALL" ],
     "bash": { "str_min": 8, "str_max": 80, "sound": "whack!", "sound_fail": "clang!", "ter_set": "t_sai_box_damaged" },
     "deconstruct": {
       "ter_set": "t_concrete",
       "items": [
         { "item": "RAM", "count": [ 4, 8 ] },
-        { "item": "cable", "charges": [ 16, 40 ] },
+        { "item": "cable", "count": [ 6, 14 ] },
         { "item": "small_lcd_screen", "count": [ 2, 4 ] },
         { "item": "e_scrap", "count": [ 12, 24 ] },
         { "item": "circuit", "count": [ 6, 30 ] },
@@ -819,12 +851,14 @@
     "type": "terrain",
     "id": "t_sai_box_damaged",
     "name": "damaged telecom cabinet",
-    "description": "A damaged telecoms cabinet.  Might still be able to salvage some useful electronics scrap from it.",
+    "description": "A damaged telecom cabinet.  You might still be able to salvage some useful electronic scrap from it.",
     "symbol": "#",
     "color": "light_gray",
     "looks_like": "f_wreckage",
     "move_cost": 0,
     "coverage": 90,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "NOITEM", "WALL" ],
     "bash": {
       "str_min": 6,
@@ -833,7 +867,7 @@
       "sound_fail": "clang!",
       "ter_set": "t_concrete",
       "items": [
-        { "item": "cable", "charges": [ 4, 8 ], "prob": 80 },
+        { "item": "cable", "count": [ 2, 3 ], "prob": 80 },
         { "item": "e_scrap", "count": [ 2, 8 ], "prob": 60 },
         { "item": "circuit", "count": [ 1, 6 ], "prob": 50 },
         { "item": "amplifier", "count": [ 1, 4 ], "prob": 50 },
@@ -844,7 +878,7 @@
       "ter_set": "t_concrete",
       "items": [
         { "item": "RAM", "count": [ 1, 2 ] },
-        { "item": "cable", "charges": [ 4, 24 ] },
+        { "item": "cable", "count": [ 2, 8 ] },
         { "item": "e_scrap", "count": [ 4, 12 ] },
         { "item": "circuit", "count": [ 2, 12 ] },
         { "item": "power_supply", "count": [ 1, 4 ] },
@@ -861,9 +895,11 @@
     "description": "A circuit breaker that uses oil in its arc suppression chamber.",
     "symbol": "B",
     "color": "light_gray",
-    "looks_like": "t_machinery_electronic",
+    "looks_like": "f_machinery_electronic",
     "move_cost": 0,
     "coverage": 90,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "WALL", "PERMEABLE" ],
     "bash": {
       "str_min": 20,
@@ -874,17 +910,17 @@
       "sound_fail": "clang!",
       "items": [
         { "item": "scrap", "count": [ 8, 16 ] },
-        { "item": "steel_chunk", "count": [ 2, 6 ] },
+        { "item": "mc_steel_chunk", "count": [ 2, 6 ] },
         { "item": "ceramic_shard", "count": [ 0, 4 ] }
       ]
     },
     "deconstruct": {
       "ter_set": "t_concrete",
       "items": [
-        { "item": "cable", "charges": [ 8, 24 ] },
+        { "item": "cable", "count": [ 3, 8 ] },
         { "item": "power_supply", "count": [ 4, 8 ] },
         { "item": "amplifier", "count": [ 8, 16 ] },
-        { "item": "steel_chunk", "count": [ 4, 16 ] },
+        { "item": "mc_steel_chunk", "count": [ 4, 16 ] },
         { "item": "scrap", "count": [ 12, 24 ] },
         { "item": "sheet_metal", "count": [ 6, 12 ] },
         { "item": "ceramic_shard", "count": [ 2, 6 ] }
@@ -898,9 +934,11 @@
     "description": "A small circuit breaker that uses oil in its arc suppression chamber.",
     "symbol": "b",
     "color": "light_gray",
-    "looks_like": "t_machinery_electronic",
+    "looks_like": "f_machinery_electronic",
     "move_cost": 0,
     "coverage": 65,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "TRANSPARENT", "FLAMMABLE", "NOITEM", "WALL", "PERMEABLE" ],
     "bash": {
       "str_min": 20,
@@ -911,17 +949,17 @@
       "sound_fail": "clang!",
       "items": [
         { "item": "scrap", "count": [ 6, 12 ] },
-        { "item": "steel_chunk", "count": [ 1, 3 ] },
+        { "item": "mc_steel_chunk", "count": [ 1, 3 ] },
         { "item": "ceramic_shard", "count": [ 0, 2 ] }
       ]
     },
     "deconstruct": {
       "ter_set": "t_concrete",
       "items": [
-        { "item": "cable", "charges": [ 4, 12 ] },
+        { "item": "cable", "count": [ 2, 4 ] },
         { "item": "power_supply", "count": [ 3, 6 ] },
         { "item": "amplifier", "count": [ 6, 12 ] },
-        { "item": "steel_chunk", "count": [ 2, 12 ] },
+        { "item": "mc_steel_chunk", "count": [ 2, 12 ] },
         { "item": "scrap", "count": [ 8, 18 ] },
         { "item": "sheet_metal", "count": [ 4, 8 ] },
         { "item": "ceramic_shard", "count": [ 1, 4 ] }
@@ -935,9 +973,11 @@
     "description": "A switchgear panel.  It's covered in breaker switches, fuses, and gauges.",
     "symbol": "H",
     "color": "i_light_gray",
-    "looks_like": "t_machinery_electronic",
+    "looks_like": "f_machinery_electronic",
     "move_cost": 0,
     "coverage": 90,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "TRANSPARENT", "NOITEM", "WALL", "PERMEABLE" ],
     "bash": {
       "str_min": 20,
@@ -947,7 +987,7 @@
       "sound_fail": "clang!",
       "items": [
         { "item": "scrap", "count": [ 5, 10 ] },
-        { "item": "steel_chunk", "count": [ 2, 4 ] },
+        { "item": "mc_steel_chunk", "count": [ 2, 4 ] },
         { "item": "plastic_chunk", "count": [ 2, 4 ] }
       ]
     },
@@ -955,7 +995,7 @@
       "ter_set": "t_concrete",
       "items": [
         { "item": "RAM", "count": [ 2, 6 ] },
-        { "item": "cable", "charges": [ 4, 24 ] },
+        { "item": "cable", "count": [ 2, 8 ] },
         { "item": "small_lcd_screen", "count": [ 6, 12 ] },
         { "item": "e_scrap", "count": [ 16, 24 ] },
         { "item": "circuit", "count": [ 12, 30 ] },
@@ -974,9 +1014,11 @@
     "description": "A small switchgear panel.  It's covered in breaker switches, fuses, and gauges.",
     "symbol": "L",
     "color": "i_light_gray",
-    "looks_like": "t_machinery_electronic",
+    "looks_like": "f_machinery_electronic",
     "move_cost": 0,
     "coverage": 65,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "TRANSPARENT", "NOITEM", "WALL", "PERMEABLE" ],
     "bash": {
       "str_min": 20,
@@ -986,7 +1028,7 @@
       "sound_fail": "clang!",
       "items": [
         { "item": "scrap", "count": [ 4, 8 ] },
-        { "item": "steel_chunk", "count": [ 1, 2 ] },
+        { "item": "mc_steel_chunk", "count": [ 1, 2 ] },
         { "item": "e_scrap", "count": [ 0, 2 ] },
         { "item": "circuit", "count": [ 1, 4 ] },
         { "item": "power_supply", "count": [ 0, 2 ] },
@@ -998,7 +1040,7 @@
       "ter_set": "t_concrete",
       "items": [
         { "item": "RAM", "count": [ 1, 2 ] },
-        { "item": "cable", "charges": [ 2, 8 ] },
+        { "item": "cable", "count": [ 1, 3 ] },
         { "item": "small_lcd_screen", "count": [ 2, 6 ] },
         { "item": "e_scrap", "count": [ 6, 12 ] },
         { "item": "circuit", "count": [ 8, 24 ] },
@@ -1017,8 +1059,10 @@
     "description": "A component designed to protect insulation and conductors in an electrical system by directing lightning through itself and into the ground.",
     "symbol": "}",
     "color": "i_light_gray",
-    "looks_like": "t_machinery_electronic",
+    "looks_like": "f_machinery_electronic",
     "move_cost": 0,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "TRANSPARENT", "NOITEM", "WALL", "PERMEABLE" ],
     "bash": {
       "str_min": 20,
@@ -1027,17 +1071,17 @@
       "ter_set": "t_concrete",
       "sound_fail": "clang!",
       "items": [
-        { "item": "cable", "charges": [ 0, 4 ] },
+        { "item": "cable", "count": [ 0, 2 ] },
         { "item": "scrap", "count": [ 8, 12 ] },
-        { "item": "steel_chunk", "count": [ 2, 4 ] },
+        { "item": "mc_steel_chunk", "count": [ 2, 4 ] },
         { "item": "ceramic_shard", "count": [ 8, 16 ] }
       ]
     },
     "deconstruct": {
       "ter_set": "t_concrete",
       "items": [
-        { "item": "cable", "charges": [ 4, 8 ] },
-        { "item": "steel_chunk", "count": [ 4, 6 ] },
+        { "item": "cable", "count": [ 2, 3 ] },
+        { "item": "mc_steel_chunk", "count": [ 4, 6 ] },
         { "item": "scrap", "count": [ 12, 16 ] },
         { "item": "plastic_chunk", "count": [ 1, 4 ] },
         { "item": "ceramic_shard", "count": [ 12, 24 ] }
@@ -1051,8 +1095,10 @@
     "description": "A switch used to make sure an electrical system doesn't have any current flowing through it, for maintenance periods.",
     "symbol": "h",
     "color": "light_gray",
-    "looks_like": "t_machinery_electronic",
+    "looks_like": "f_machinery_electronic",
     "move_cost": 0,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "TRANSPARENT", "NOITEM", "WALL", "PERMEABLE" ],
     "bash": {
       "str_min": 20,
@@ -1062,8 +1108,8 @@
       "sound_fail": "clang!",
       "items": [
         { "item": "scrap", "count": [ 4, 8 ] },
-        { "item": "steel_chunk", "count": [ 2, 4 ] },
-        { "item": "cable", "charges": [ 1, 4 ] },
+        { "item": "mc_steel_chunk", "count": [ 2, 4 ] },
+        { "item": "cable", "count": [ 1, 2 ] },
         { "item": "ceramic_shard", "count": [ 0, 2 ] },
         { "item": "lead", "prob": 50 }
       ]
@@ -1072,7 +1118,7 @@
       "ter_set": "t_concrete",
       "items": [
         { "item": "RAM", "count": [ 12, 24 ] },
-        { "item": "cable", "charges": [ 6, 12 ] },
+        { "item": "cable", "count": [ 2, 4 ] },
         { "item": "small_lcd_screen", "count": [ 8, 16 ] },
         { "item": "e_scrap", "count": [ 8, 12 ] },
         { "item": "circuit", "count": [ 6, 18 ] },
@@ -1081,7 +1127,7 @@
         { "item": "plastic_chunk", "count": [ 4, 8 ] },
         { "item": "scrap", "count": [ 2, 6 ] },
         { "item": "sheet_metal", "count": [ 1, 2 ] },
-        { "item": "lead", "charges": [ 1, 2 ] },
+        { "item": "lead", "count": [ 1, 2 ] },
         { "item": "ceramic_shard", "count": [ 2, 6 ] }
       ]
     }
@@ -1093,9 +1139,11 @@
     "description": "An electronic component used to transform the voltage of a current.",
     "symbol": "{",
     "color": "light_gray",
-    "looks_like": "t_machinery_electronic",
+    "looks_like": "f_machinery_electronic",
     "move_cost": 0,
     "coverage": 50,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "TRANSPARENT", "NOITEM", "WALL", "PERMEABLE" ],
     "bash": {
       "str_min": 20,
@@ -1105,9 +1153,9 @@
       "sound_fail": "clang!",
       "items": [
         { "item": "scrap", "count": [ 10, 12 ] },
-        { "item": "steel_chunk", "count": [ 4, 6 ] },
-        { "item": "lead", "charges": [ 2, 8 ] },
-        { "item": "cable", "charges": [ 20, 60 ] },
+        { "item": "mc_steel_chunk", "count": [ 4, 6 ] },
+        { "item": "lead", "count": [ 2, 8 ] },
+        { "item": "cable", "count": [ 7, 20 ] },
         { "item": "sheet_metal", "count": [ 1, 2 ] },
         { "item": "ceramic_shard", "count": [ 2, 6 ] }
       ]
@@ -1116,9 +1164,9 @@
       "ter_set": "t_concrete",
       "items": [
         { "item": "scrap", "count": [ 12, 16 ] },
-        { "item": "steel_chunk", "count": [ 4, 6 ] },
-        { "item": "lead", "charges": [ 4, 16 ] },
-        { "item": "cable", "charges": [ 60, 120 ] },
+        { "item": "mc_steel_chunk", "count": [ 4, 6 ] },
+        { "item": "lead", "count": [ 4, 16 ] },
+        { "item": "cable", "count": [ 20, 40 ] },
         { "item": "sheet_metal", "count": [ 2, 6 ] },
         { "item": "ceramic_shard", "count": [ 4, 12 ] }
       ]
@@ -1128,12 +1176,14 @@
     "type": "terrain",
     "id": "t_potential_trans",
     "name": "potential transformer",
-    "description": "A specialized type of electrical transformer, ",
+    "description": "A specialized type of electrical transformer.",
     "symbol": "8",
     "color": "i_light_gray",
-    "looks_like": "t_machinery_electronic",
+    "looks_like": "f_machinery_electronic",
     "move_cost": 0,
     "coverage": 50,
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
     "flags": [ "TRANSPARENT", "NOITEM", "WALL", "PERMEABLE" ],
     "bash": {
       "str_min": 20,
@@ -1143,9 +1193,9 @@
       "sound_fail": "clang!",
       "items": [
         { "item": "scrap", "count": [ 10, 12 ] },
-        { "item": "steel_chunk", "count": [ 4, 6 ] },
-        { "item": "lead", "charges": [ 8, 16 ] },
-        { "item": "cable", "charges": [ 1, 20 ] },
+        { "item": "mc_steel_chunk", "count": [ 4, 6 ] },
+        { "item": "lead", "count": [ 8, 16 ] },
+        { "item": "cable", "count": [ 1, 7 ] },
         { "item": "sheet_metal", "count": [ 1, 2 ] },
         { "item": "ceramic_shard", "count": [ 2, 6 ] }
       ]
@@ -1154,9 +1204,9 @@
       "ter_set": "t_concrete",
       "items": [
         { "item": "scrap", "count": [ 12, 16 ] },
-        { "item": "steel_chunk", "count": [ 4, 6 ] },
-        { "item": "lead", "charges": [ 12, 32 ] },
-        { "item": "cable", "charges": [ 20, 40 ] },
+        { "item": "mc_steel_chunk", "count": [ 4, 6 ] },
+        { "item": "lead", "count": [ 12, 32 ] },
+        { "item": "cable", "count": [ 7, 14 ] },
         { "item": "sheet_metal", "count": [ 2, 6 ] },
         { "item": "ceramic_shard", "count": [ 4, 12 ] }
       ]
@@ -1170,12 +1220,13 @@
     "symbol": "=",
     "color": "brown",
     "move_cost": 6,
-    "flags": [ "TRANSPARENT", "BASHABLE", "PLACE_ITEM", "INDOORS" ],
+    "connect_groups": "INDOORFLOOR",
+    "flags": [ "TRANSPARENT", "PLACE_ITEM", "INDOORS" ],
     "coverage": 30,
     "deconstruct": {
       "ter_set": "t_rock_floor",
       "items": [
-        { "item": "wire", "count": 1 },
+        { "item": "lc_wire", "count": 1 },
         { "item": "pipe", "count": [ 1, 4 ] },
         { "item": "chain", "prob": 10 },
         { "item": "scrap", "count": [ 1, 5 ] },
@@ -1192,210 +1243,13 @@
     }
   },
   {
-    "type": "terrain",
-    "id": "t_machinery_light",
-    "name": "light machinery",
-    "description": "Assorted light machinery.  You could scavenge it for parts.",
-    "symbol": "$",
-    "color": "dark_gray",
-    "move_cost": 10,
-    "coverage": 65,
-    "flags": [ "TRANSPARENT", "BASHABLE", "CONTAINER", "FLAMMABLE", "PLACE_ITEM" ],
-    "deconstruct": {
-      "ter_set": "t_rock_floor",
-      "items": [
-        { "item": "wire", "count": [ 1, 3 ] },
-        { "item": "pipe", "count": [ 1, 2 ] },
-        { "item": "chain", "prob": 40 },
-        { "item": "cu_pipe", "prob": 40 },
-        { "item": "scrap", "count": [ 1, 4 ] },
-        { "item": "hose", "count": 1 },
-        { "item": "steel_chunk", "count": [ 1, 5 ] },
-        { "item": "bearing", "charges": [ 4, 12 ] },
-        { "item": "frame", "prob": 50 },
-        { "item": "motor", "prob": 50 }
-      ]
-    },
-    "bash": {
-      "str_min": 16,
-      "str_max": 80,
-      "sound": "clang!",
-      "sound_fail": "ting.",
-      "ter_set": "t_rock_floor",
-      "items": [
-        { "item": "wire", "count": 1 },
-        { "item": "pipe", "count": 2, "prob": 40 },
-        { "item": "chain", "prob": 20 },
-        { "item": "cu_pipe", "prob": 10 },
-        { "item": "scrap", "count": [ 3, 8 ] },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
-        { "item": "bearing", "charges": [ 2, 8 ] },
-        { "item": "frame", "prob": 20 },
-        { "item": "motor", "prob": 10 }
-      ]
-    }
-  },
-  {
-    "type": "terrain",
-    "id": "t_machinery_heavy",
-    "name": "heavy machinery",
-    "description": "Assorted heavy machinery.  You could scavenge it for parts.",
-    "symbol": "%",
-    "color": "light_gray",
-    "move_cost": 0,
-    "coverage": 75,
-    "flags": [ "BASHABLE", "CONTAINER", "SEALED", "PLACE_ITEM" ],
-    "deconstruct": {
-      "ter_set": "t_rock_floor",
-      "items": [
-        { "item": "wire", "count": [ 1, 3 ] },
-        { "item": "pipe", "count": [ 1, 2 ] },
-        { "item": "chain", "prob": 60 },
-        { "item": "cu_pipe", "prob": 20 },
-        { "item": "steel_lump", "count": [ 1, 2 ] },
-        { "item": "hose", "count": 1 },
-        { "item": "sheet_metal", "count": [ 1, 3 ] },
-        { "item": "steel_chunk", "count": [ 1, 3 ] },
-        { "item": "bearing", "charges": [ 4, 12 ] },
-        { "item": "frame", "prob": 60 },
-        { "item": "motor", "prob": 30 },
-        { "item": "metal_tank", "prob": 30 },
-        { "item": "motor_large", "prob": 10 }
-      ]
-    },
-    "bash": {
-      "str_min": 18,
-      "str_max": 80,
-      "sound": "clang!",
-      "sound_fail": "ting.",
-      "ter_set": "t_rock_floor",
-      "items": [
-        { "item": "wire", "count": 1 },
-        { "item": "pipe", "count": 1 },
-        { "item": "chain", "prob": 20 },
-        { "item": "steel_lump", "count": 1 },
-        { "item": "scrap", "count": [ 1, 5 ] },
-        { "item": "sheet_metal", "count": 2 },
-        { "item": "steel_chunk", "count": [ 1, 2 ] },
-        { "item": "bearing", "charges": [ 2, 8 ] },
-        { "item": "frame", "prob": 30 },
-        { "item": "motor", "prob": 10 },
-        { "item": "metal_tank", "prob": 20 },
-        { "item": "motor_large", "prob": 5 }
-      ]
-    }
-  },
-  {
-    "type": "terrain",
-    "id": "t_machinery_old",
-    "name": "old machinery",
-    "description": "Assorted old machinery.  You could scavenge it for parts.",
-    "symbol": "&",
-    "color": "brown",
-    "move_cost": 4,
-    "coverage": 55,
-    "flags": [ "TRANSPARENT", "BASHABLE", "CONTAINER", "FLAMMABLE", "PLACE_ITEM" ],
-    "deconstruct": {
-      "ter_set": "t_rock_floor",
-      "items": [
-        { "item": "wire", "count": 1 },
-        { "item": "pipe", "count": [ 1, 2 ] },
-        { "item": "chain", "prob": 40 },
-        { "item": "cu_pipe", "prob": 60 },
-        { "item": "scrap", "count": [ 1, 3 ] },
-        { "item": "hose", "count": 1 },
-        { "item": "steel_chunk", "count": [ 1, 3 ] },
-        { "item": "bearing", "charges": [ 1, 5 ] },
-        { "item": "frame", "prob": 30 },
-        { "item": "motor", "prob": 30 },
-        { "item": "splinter", "count": 3, "prob": 30 },
-        { "item": "2x4", "count": [ 1, 4 ] },
-        { "item": "nail", "charges": [ 3, 10 ] }
-      ]
-    },
-    "bash": {
-      "str_min": 10,
-      "str_max": 80,
-      "sound": "clang!",
-      "sound_fail": "ting.",
-      "ter_set": "t_rock_floor",
-      "items": [
-        { "item": "wire", "count": 1 },
-        { "item": "pipe", "count": [ 1, 2 ] },
-        { "item": "chain", "prob": 20 },
-        { "item": "cu_pipe", "prob": 10 },
-        { "item": "scrap", "count": [ 1, 5 ] },
-        { "item": "steel_chunk", "count": [ 1, 2 ] },
-        { "item": "motor", "prob": 10 },
-        { "item": "splinter", "count": [ 4, 8 ] },
-        { "item": "2x4", "count": 2 },
-        { "item": "nail", "charges": [ 2, 5 ] }
-      ]
-    }
-  },
-  {
-    "type": "terrain",
-    "id": "t_machinery_electronic",
-    "name": "electronic machinery",
-    "description": "Assorted electronic machinery.  You could scavenge it for parts.",
-    "symbol": "$",
-    "color": "yellow",
-    "move_cost": 8,
-    "coverage": 55,
-    "flags": [ "TRANSPARENT", "BASHABLE", "CONTAINER", "SEALED", "FLAMMABLE", "PLACE_ITEM" ],
-    "deconstruct": {
-      "ter_set": "t_rock_floor",
-      "items": [
-        { "item": "wire", "count": [ 1, 3 ] },
-        { "item": "pipe", "count": [ 1, 2 ] },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
-        { "item": "bearing", "charges": [ 2, 6 ] },
-        { "item": "motor", "prob": 40 },
-        { "item": "processor", "count": 1 },
-        { "item": "RAM", "count": [ 1, 4 ] },
-        { "item": "cable", "charges": [ 1, 4 ] },
-        { "item": "small_lcd_screen", "count": 1 },
-        { "item": "e_scrap", "count": [ 5, 10 ] },
-        { "item": "circuit", "count": [ 3, 8 ] },
-        { "item": "power_supply", "count": [ 1, 3 ] },
-        { "item": "amplifier", "count": [ 1, 3 ] },
-        { "item": "plastic_chunk", "count": [ 2, 8 ] },
-        { "item": "scrap", "count": [ 1, 5 ] }
-      ]
-    },
-    "bash": {
-      "str_min": 10,
-      "str_max": 80,
-      "sound": "clang!",
-      "sound_fail": "ting.",
-      "ter_set": "t_rock_floor",
-      "items": [
-        { "item": "wire", "prob": 40 },
-        { "item": "pipe", "prob": 40 },
-        { "item": "steel_chunk", "prob": 40 },
-        { "item": "bearing", "charges": [ 2, 4 ] },
-        { "item": "motor", "prob": 10 },
-        { "item": "processor", "prob": 40 },
-        { "item": "RAM", "count": [ 1, 2 ] },
-        { "item": "cable", "charges": [ 1, 2 ] },
-        { "item": "small_lcd_screen", "prob": 40 },
-        { "item": "e_scrap", "count": [ 3, 8 ] },
-        { "item": "circuit", "count": [ 1, 3 ] },
-        { "item": "power_supply", "prob": 40 },
-        { "item": "amplifier", "prob": 40 },
-        { "item": "plastic_chunk", "count": [ 2, 8 ] },
-        { "item": "scrap", "count": [ 3, 8 ] }
-      ]
-    }
-  },
-  {
     "id": "t_milking_machine",
     "type": "terrain",
     "name": "milking machine",
     "description": "A machine used in the dairy industry to milk cows.",
     "symbol": "%",
     "color": "light_gray",
-    "move_cost": 1,
+    "move_cost": 2,
     "bash": {
       "str_min": 10,
       "str_max": 50,
@@ -1404,7 +1258,7 @@
       "sound_fail": "whump!",
       "items": [
         { "item": "scrap", "count": [ 1, 6 ] },
-        { "item": "steel_chunk", "count": [ 1, 4 ] },
+        { "item": "mc_steel_chunk", "count": [ 1, 4 ] },
         { "item": "hose", "count": [ 1, 3 ] }
       ]
     },
@@ -1412,7 +1266,8 @@
       "ter_set": "t_floor",
       "items": [
         { "item": "scrap", "count": [ 2, 9 ] },
-        { "item": "steel_chunk", "count": [ 2, 5 ] },
+        { "item": "mc_steel_chunk", "count": [ 2, 5 ] },
+        { "item": "pipe_fittings", "count": [ 1, 2 ] },
         { "item": "hose", "count": [ 2, 6 ] }
       ]
     },
@@ -1435,24 +1290,35 @@
       "sound": "crunch!",
       "sound_fail": "whump!",
       "items": [
-        { "item": "wire", "count": [ 1, 2 ] },
         { "item": "pipe", "count": [ 1, 2 ] },
-        { "item": "steel_lump", "count": [ 1, 5 ] },
-        { "item": "sheet_metal", "count": [ 1, 3 ] },
-        { "item": "steel_chunk", "count": [ 1, 5 ] }
+        { "item": "mc_steel_lump", "count": [ 1, 5 ] },
+        { "item": "sheet_metal", "count": [ 1, 2 ] },
+        { "item": "mc_steel_chunk", "count": [ 0, 2 ] }
       ]
     },
-    "deconstruct": {
-      "ter_set": "t_floor",
-      "items": [
-        { "item": "wire", "count": [ 2, 8 ] },
-        { "item": "pipe", "count": [ 1, 3 ] },
-        { "item": "steel_lump", "count": [ 1, 8 ] },
-        { "item": "sheet_metal", "count": [ 1, 6 ] },
-        { "item": "steel_chunk", "count": [ 1, 10 ] }
-      ]
+    "deconstruct": { "ter_set": "t_floor", "items": [ { "item": "55gal_drum" }, { "item": "water_faucet" } ] },
+    "connect_groups": "WALL",
+    "connects_to": "WALL",
+    "flags": [ "CONTAINER", "LIQUIDCONT", "NOITEM", "WALL" ]
+  },
+  {
+    "id": "t_rockyobstacle",
+    "type": "terrain",
+    "name": "rocky obstacle",
+    "description": "Some larger rocks arranged and crudely rammed into the ground to slow down who or whatever is trying to cross.",
+    "symbol": "^",
+    "color": "light_gray",
+    "looks_like": "t_railroad_rubble",
+    "move_cost": 4,
+    "bash": {
+      "str_min": 20,
+      "str_max": 30,
+      "ter_set": "t_dirt",
+      "sound_fail": "whump!",
+      "items": [ { "item": "rock_large", "count": [ 0, 20 ] }, { "item": "sharp_rock", "count": [ 0, 16 ] } ]
     },
-    "flags": [ "BASHABLE", "CONTAINER", "SEALED", "PLACE_ITEM", "WALL", "MINEABLE" ]
+    "deconstruct": { "ter_set": "t_dirt", "items": [ { "item": "rock_large", "count": 22 } ] },
+    "flags": [ "TRANSPARENT", "THIN_OBSTACLE", "SHORT", "ROUGH", "UNSTABLE", "PERMEABLE", "EASY_DECONSTRUCT" ]
   },
   {
     "type": "terrain",
@@ -1463,7 +1329,8 @@
     "color": "green",
     "looks_like": "t_pit",
     "move_cost": 0,
-    "flags": [ "TRANSPARENT", "CONTAINER", "PLACE_ITEM", "INDOORS", "DECONSTRUCT" ],
+    "connect_groups": "INDOORFLOOR",
+    "flags": [ "TRANSPARENT", "PERMEABLE", "CONTAINER", "PLACE_ITEM", "INDOORS" ],
     "deconstruct": { "ter_set": "t_pit", "items": [ { "item": "rock", "count": 40 }, { "item": "stick", "count": [ 16, 16 ] } ] },
     "bash": {
       "str_min": 18,
@@ -1478,7 +1345,7 @@
     "type": "terrain",
     "id": "t_covered_well",
     "name": "covered well",
-    "description": "Deep well collecting ground water.  Requires a method to draw water from.",
+    "description": "A deep well, collecting groundwater.  You won't be able to get any water unless you add some mechanism for drawing it up to the surface.",
     "symbol": "#",
     "color": "dark_gray",
     "move_cost": 2,
@@ -1495,20 +1362,85 @@
         { "item": "2x4", "count": [ 0, 2 ] },
         { "item": "nail", "charges": [ 1, 4 ] },
         { "item": "splinter", "count": [ 1, 2 ] }
-      ]
+      ],
+      "hit_field": [ "fd_dust", 2 ],
+      "destroyed_field": [ "fd_splinters", 1 ]
+    }
+  },
+  {
+    "type": "terrain",
+    "id": "t_covered_salt_water_well",
+    "//": "After #78419 this can no longer be constructed, but is left in for old save compatibility",
+    "name": "covered salt water well",
+    "description": "A deep well, collecting salt water from a surrounding swamp.  You won't be able to get any water unless you add some mechanism for drawing it up to the surface.",
+    "symbol": "#",
+    "color": "dark_gray",
+    "looks_like": "t_covered_well",
+    "move_cost": 2,
+    "coverage": 40,
+    "flags": [ "TRANSPARENT", "FLAT", "MINEABLE" ],
+    "bash": {
+      "str_min": 80,
+      "str_max": 300,
+      "sound": "crash!",
+      "sound_fail": "whump!",
+      "ter_set": "t_pit",
+      "items": [
+        { "item": "rock", "count": [ 8, 18 ] },
+        { "item": "2x4", "count": [ 0, 2 ] },
+        { "item": "nail", "charges": [ 1, 4 ] },
+        { "item": "splinter", "count": [ 1, 2 ] }
+      ],
+      "hit_field": [ "fd_dust", 2 ],
+      "destroyed_field": [ "fd_splinters", 1 ]
+    }
+  },
+  {
+    "type": "terrain",
+    "id": "t_pit_straw",
+    "name": "pit filled with straw",
+    "symbol": "#",
+    "description": "A shallow pit filled with some straw.  Very crude.  Itchy and uncomfortable, but better than the bare ground.",
+    "color": "yellow",
+    "move_cost": 2,
+    "coverage": 35,
+    "comfort": 1,
+    "floor_bedding_warmth": 100,
+    "deconstruct": { "items": [ { "item": "straw_pile", "count": [ 55, 60 ] } ], "ter_set": "t_pit_shallow" },
+    "flags": [ "TRANSPARENT", "FLAMMABLE", "ORGANIC", "MOUNTABLE", "SHORT", "EASY_DECONSTRUCT" ],
+    "bash": {
+      "str_min": 6,
+      "str_max": 20,
+      "sound": "crunch!",
+      "sound_fail": "brush.",
+      "ter_set": "t_pit_shallow",
+      "items": [ { "item": "straw_pile", "count": [ 30, 40 ] } ]
     }
   },
   {
     "type": "terrain",
     "id": "t_improvised_shelter",
     "name": "improvised shelter",
-    "description": "Improvised shelter providing little bit of protection, that can be used to take refuge from the elements or to protect a campfire from the rain.",
+    "description": "An improvised shelter providing a little bit of protection, that can be used to take refuge from the elements or to protect a campfire from the rain.",
     "symbol": "#",
     "color": "brown_green",
     "looks_like": "t_leanto",
     "move_cost": 2,
     "coverage": 30,
-    "flags": [ "TRANSPARENT", "CONTAINER", "FLAMMABLE_ASH", "THIN_OBSTACLE", "REDUCE_SCENT", "INDOORS", "MOUNTABLE", "HIDE_PLACE" ],
+    "floor_bedding_warmth": 1000,
+    "comfort": 3,
+    "connect_groups": "INDOORFLOOR",
+    "flags": [
+      "TRANSPARENT",
+      "CONTAINER",
+      "THIN_OBSTACLE",
+      "REDUCE_SCENT",
+      "INDOORS",
+      "MOUNTABLE",
+      "HIDE_PLACE",
+      "EASY_DECONSTRUCT"
+    ],
+    "deconstruct": { "ter_set": "t_pit_shallow", "items": [ { "item": "stick", "count": 12 }, { "item": "pine_bough", "count": 24 } ] },
     "bash": {
       "str_min": 4,
       "str_max": 60,
@@ -1519,10 +1451,51 @@
     }
   },
   {
+    "type": "terrain",
+    "id": "t_improvised_shelter_filled",
+    "name": "improvised shelter",
+    "description": "An improvised shelter which has been made a bit more comfortable by filling it with dry plant matter, which should provide some more insulation.  Trying to contain a fire here would be a bad idea.",
+    "symbol": "#",
+    "color": "brown_green",
+    "looks_like": "t_leanto",
+    "floor_bedding_warmth": 1200,
+    "comfort": 4,
+    "move_cost": 2,
+    "coverage": 30,
+    "connect_groups": "INDOORFLOOR",
+    "flags": [
+      "TRANSPARENT",
+      "CONTAINER",
+      "FLAMMABLE_ASH",
+      "THIN_OBSTACLE",
+      "REDUCE_SCENT",
+      "INDOORS",
+      "MOUNTABLE",
+      "HIDE_PLACE",
+      "EASY_DECONSTRUCT"
+    ],
+    "deconstruct": {
+      "ter_set": "t_pit_shallow",
+      "items": [ { "item": "stick", "count": 12 }, { "item": "pine_bough", "count": 24 }, { "item": "withered", "count": 80 } ]
+    },
+    "bash": {
+      "str_min": 4,
+      "str_max": 60,
+      "sound": "crunch.",
+      "sound_fail": "brush.",
+      "ter_set": "t_pit_shallow",
+      "items": [
+        { "item": "stick", "count": [ 3, 6 ] },
+        { "item": "pine_bough", "count": [ 6, 18 ] },
+        { "item": "withered", "count": [ 40, 60 ] }
+      ]
+    }
+  },
+  {
     "id": "t_leanto",
     "type": "terrain",
     "name": "pine lean-to",
-    "description": "A small shelter roofed with pine leaves, that can be used to take refuge from the elements or to protect a campfire from the rain.",
+    "description": "A small shelter, roofed with pine branches, that can be used to take refuge from the elements or to protect a campfire from the rain.",
     "symbol": ";",
     "color": "brown",
     "move_cost": 2,
@@ -1536,15 +1509,18 @@
         { "item": "stick", "count": [ 2, 7 ] },
         { "item": "splinter", "count": [ 8, 20 ] },
         { "item": "pine_bough", "count": [ 0, 2 ] }
-      ]
+      ],
+      "hit_field": [ "fd_dust", 2 ],
+      "destroyed_field": [ "fd_splinters", 1 ]
     },
+    "connect_groups": "INDOORFLOOR",
     "flags": [ "TRANSPARENT", "CONTAINER", "FLAMMABLE_ASH", "THIN_OBSTACLE", "REDUCE_SCENT", "INDOORS", "MOUNTABLE" ]
   },
   {
     "id": "t_tarptent",
     "type": "terrain",
     "name": "tarp lean-to",
-    "description": "A small shelter covered by waterproof tarp, that can be used to take refuge from the elements or to protect a campfire from the rain.",
+    "description": "A small shelter, covered by a waterproof tarp, that can be used to take refuge from the elements or to protect a campfire from the rain.",
     "symbol": ";",
     "color": "light_blue",
     "looks_like": "t_leanto",
@@ -1559,12 +1535,74 @@
         { "item": "stick", "count": [ 1, 2 ] },
         { "item": "splinter", "count": [ 1, 4 ] },
         { "item": "plastic_chunk", "count": [ 4, 8 ] }
-      ]
+      ],
+      "hit_field": [ "fd_dust", 2 ],
+      "destroyed_field": [ "fd_splinters", 1 ]
     },
     "deconstruct": {
       "ter_set": "t_dirt",
       "items": [ { "item": "pointy_stick", "count": 4 }, { "item": "string_6", "count": 4 }, { "item": "tarp", "count": 1 } ]
     },
+    "connect_groups": "INDOORFLOOR",
     "flags": [ "TRANSPARENT", "FLAMMABLE", "THIN_OBSTACLE", "INDOORS", "MOUNTABLE", "EASY_DECONSTRUCT" ]
+  },
+  {
+    "type": "terrain",
+    "id": "t_brick_oven_base",
+    "name": "brick oven base",
+    "symbol": "=",
+    "description": "A flat assembly of carefully stacked bricks that is not quite an oven.",
+    "color": "yellow",
+    "move_cost": 4,
+    "deconstruct": { "ter_set": "t_dirt", "items": [ { "item": "fire_brick", "count": 30 } ] },
+    "bash": {
+      "str_min": 16,
+      "str_max": 25,
+      "sound": "whack!",
+      "sound_fail": "thunk.",
+      "ter_set": "t_dirt",
+      "items": [ { "item": "fire_brick", "count": [ 15, 20 ] } ]
+    }
+  },
+  {
+    "type": "terrain",
+    "id": "t_brick_oven_struct",
+    "looks_like": "f_fireplace",
+    "name": "exposed brick oven",
+    "symbol": "#",
+    "description": "A large brick oven that could make several pizzas at once.  This one seems to be missing its door, and cannot be used in such a state.",
+    "color": "yellow",
+    "move_cost": 0,
+    "flags": [ "REDUCE_SCENT", "CONTAINER", "FIRE_CONTAINER", "SUPPRESS_SMOKE", "PERMEABLE" ],
+    "deconstruct": { "ter_set": "t_dirt", "items": [ { "item": "fire_brick", "count": 90 } ] },
+    "bash": {
+      "str_min": 25,
+      "str_max": 50,
+      "sound": "whack!",
+      "sound_fail": "thunk.",
+      "ter_set": "t_dirt",
+      "items": [ { "item": "fire_brick", "count": [ 45, 75 ] } ]
+    }
+  },
+  {
+    "type": "terrain",
+    "id": "t_brick_oven",
+    "looks_like": "f_fireplace",
+    "name": "brick oven",
+    "symbol": "#",
+    "description": "A large brick oven that could make several pizzas at once.",
+    "color": "red",
+    "move_cost": 0,
+    "flags": [ "REDUCE_SCENT", "CONTAINER", "FIRE_CONTAINER", "SUPPRESS_SMOKE", "PERMEABLE", "FIRE_CONTAINER" ],
+    "deconstruct": { "ter_set": "t_dirt", "items": [ { "item": "fire_brick", "count": 90 } ] },
+    "examine_action": "fireplace",
+    "bash": {
+      "str_min": 25,
+      "str_max": 50,
+      "sound": "whack!",
+      "sound_fail": "thunk.",
+      "ter_set": "t_dirt",
+      "items": [ { "item": "fire_brick", "count": [ 45, 75 ] } ]
+    }
   }
 ]

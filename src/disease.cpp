@@ -1,9 +1,7 @@
 #include "disease.h"
 
-#include "assign.h"
 #include "debug.h"
 #include "generic_factory.h"
-#include "string_id.h"
 
 namespace
 {
@@ -22,28 +20,35 @@ bool string_id<disease_type>::is_valid() const
     return disease_factory.is_valid( *this );
 }
 
+void disease_type::finalize_all()
+{
+    disease_factory.finalize();
+}
+
 void disease_type::load_disease_type( const JsonObject &jo, const std::string &src )
 {
     disease_factory.load( jo, src );
 }
 
-void disease_type::load( const JsonObject &jo, const std::string & )
+void disease_type::load( const JsonObject &jo, std::string_view )
 {
     disease_type new_disease;
 
-    assign( jo, "id", id );
-    assign( jo, "min_duration", min_duration );
-    assign( jo, "max_duration", max_duration );
-    assign( jo, "min_intensity", min_intensity );
-    assign( jo, "max_intensity", max_intensity );
-    assign( jo, "health_threshold", health_threshold );
-    assign( jo, "symptoms", symptoms );
+    mandatory( jo, was_loaded, "id", id );
+    mandatory( jo, was_loaded, "min_duration", min_duration );
+    mandatory( jo, was_loaded, "max_duration", max_duration );
+    mandatory( jo, was_loaded, "min_intensity", min_intensity );
+    mandatory( jo, was_loaded, "max_intensity", max_intensity );
+    mandatory( jo, was_loaded, "symptoms", symptoms );
 
-    JsonArray jsr = jo.get_array( "affected_bodyparts" );
-    while( jsr.has_more() ) {
-        new_disease.affected_bodyparts.emplace( get_body_part_token( jsr.next_string() ) );
-    }
+    optional( jo, was_loaded, "health_threshold", health_threshold );
+    optional( jo, was_loaded, "affected_bodyparts", affected_bodyparts );
 
+}
+
+void disease_type::reset()
+{
+    disease_factory.reset();
 }
 
 const std::vector<disease_type> &disease_type::get_all()

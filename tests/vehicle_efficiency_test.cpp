@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <map>
 #include <memory>
 #include <set>
@@ -10,21 +9,22 @@
 #include <utility>
 #include <vector>
 
-#include "avatar.h"
-#include "bodypart.h"
 #include "calendar.h"
-#include "catch/catch.hpp"
+#include "cata_catch.h"
+#include "character.h"
+#include "coordinates.h"
 #include "enums.h"
-#include "game.h"
 #include "item.h"
 #include "itype.h"
-#include "line.h"
 #include "map.h"
 #include "map_helpers.h"
+#include "map_helpers_tests.h"
 #include "point.h"
+#include "test_data.h"
 #include "test_statistics.h"
 #include "type_id.h"
 #include "units.h"
+#include "value_ptr.h"
 #include "veh_type.h"
 #include "vehicle.h"
 #include "vpart_position.h"
@@ -32,21 +32,27 @@
 
 using efficiency_stat = statistics<int>;
 
+static const ammotype ammo_battery( "battery" );
+
 static const efftype_id effect_blind( "blind" );
+
+static const itype_id itype_battery( "battery" );
 
 static void clear_game( const ter_id &terrain )
 {
+    map &here = get_map();
     // Set to turn 0 to prevent solars from producing power
-    calendar::turn = 0;
+    calendar::turn = calendar::turn_zero;
     clear_creatures();
     clear_npcs();
     clear_vehicles();
 
+    Character &player_character = get_player_character();
     // Move player somewhere safe
-    REQUIRE_FALSE( g->u.in_vehicle );
-    g->u.setpos( tripoint_zero );
+    REQUIRE_FALSE( player_character.in_vehicle );
+    player_character.setpos( here, tripoint_bub_ms::zero );
     // Blind the player to avoid needless drawing-related overhead
-    g->u.add_effect( effect_blind, 1_turns, num_bp, true );
+    player_character.add_effect( effect_blind, 1_turns, true );
 
     build_test_map( terrain );
 }
@@ -58,7 +64,7 @@ static std::map<itype_id, int> set_vehicle_fuel( vehicle &v, const float veh_fue
     // First we need to find the fuels to set
     // That is, fuels actually used by some engine
     std::set<itype_id> actually_used;
-    for( const vpart_reference vp : v.get_all_parts() ) {
+    for( const vpart_reference &vp : v.get_all_parts() ) {
         vehicle_part &pt = vp.part();
         if( pt.is_engine() ) {
             actually_used.insert( pt.info().fuel_type );
@@ -70,7 +76,7 @@ static std::map<itype_id, int> set_vehicle_fuel( vehicle &v, const float veh_fue
     }
 
     // We ignore battery when setting fuel because it uses designated "tanks"
-    actually_used.erase( itype_id( "battery" ) );
+    actually_used.erase( itype_battery );
 
     // Currently only one liquid fuel supported
     REQUIRE( actually_used.size() <= 1 );
@@ -85,9 +91,7 @@ static std::map<itype_id, int> set_vehicle_fuel( vehicle &v, const float veh_fue
     // Set fuel to a given percentage
     // Batteries are special cased because they aren't liquid fuel
     std::map<itype_id, int> ret;
-    const itype_id itype_battery( "battery" );
-    const ammotype ammo_battery( "battery" );
-    for( const vpart_reference vp : v.get_all_parts() ) {
+    for( const vpart_reference &vp : v.get_all_parts() ) {
         vehicle_part &pt = vp.part();
 
         if( pt.is_battery() ) {
@@ -96,7 +100,7 @@ static std::map<itype_id, int> set_vehicle_fuel( vehicle &v, const float veh_fue
         } else if( pt.is_tank() && !liquid_fuel.is_null() ) {
             float qty = pt.ammo_capacity( item::find_type( liquid_fuel )->ammo->type ) * veh_fuel_mult;
             qty *= std::max( item::find_type( liquid_fuel )->stack_size, 1 );
-            qty /= to_milliliter( units::legacy_volume_factor );
+            qty /= to_milliliter( 250_ml );
             pt.ammo_set( liquid_fuel, qty );
             ret[ liquid_fuel ] += qty;
         } else {
@@ -105,7 +109,7 @@ static std::map<itype_id, int> set_vehicle_fuel( vehicle &v, const float veh_fue
     }
 
     // We re-add battery because we want it accounted for, just not in the section above
-    actually_used.insert( itype_id( "battery" ) );
+    actually_used.insert( itype_battery );
     for( auto iter = ret.begin(); iter != ret.end(); ) {
         if( iter->second <= 0 || actually_used.count( iter->first ) == 0 ) {
             iter = ret.erase( iter );
@@ -122,12 +126,12 @@ static float fuel_percentage_left( vehicle &v, const std::map<itype_id, int> &st
 {
     std::map<itype_id, int> fuel_amount;
     std::set<itype_id> consumed_fuels;
-    for( const vpart_reference vp : v.get_all_parts() ) {
+    for( const vpart_reference &vp : v.get_all_parts() ) {
         vehicle_part &pt = vp.part();
 
         if( ( pt.is_battery() || pt.is_reactor() || pt.is_tank() ) &&
             !pt.ammo_current().is_null() ) {
-            fuel_amount[ pt.ammo_current() ] += pt.ammo_remaining();
+            fuel_amount[ pt.ammo_current() ] += pt.ammo_remaining( );
         }
 
         if( pt.is_engine() && !pt.info().fuel_type.is_null() ) {
@@ -147,8 +151,8 @@ static float fuel_percentage_left( vehicle &v, const std::map<itype_id, int> &st
     return left;
 }
 
-const float fuel_level = 0.1f;
-const int cycle_limit = 100;
+static const float fuel_level = 0.1f;
+static const int cycle_limit = 100;
 
 // Algorithm goes as follows:
 // Clear map
@@ -164,15 +168,17 @@ const int cycle_limit = 100;
 static int test_efficiency( const vproto_id &veh_id, int &expected_mass,
                             const ter_id &terrain,
                             const int reset_velocity_turn, const int target_distance,
-                            const bool smooth_stops = false, const bool test_mass = true )
+                            const bool smooth_stops = false, const bool test_mass = true,
+                            const bool in_reverse = false )
 {
     int min_dist = target_distance * 0.99;
     int max_dist = target_distance * 1.01;
     clear_game( terrain );
 
-    const tripoint map_starting_point( 60, 60, 0 );
+    const tripoint_bub_ms map_starting_point( 60, 60, 0 );
     map &here = get_map();
-    vehicle *veh_ptr = here.add_vehicle( veh_id, map_starting_point, -90, 0, 0 );
+    vehicle *veh_ptr = here.add_vehicle( veh_id, map_starting_point, -90_degrees, 0,
+                                         veh_spawn_status::UNDAMAGED );
 
     REQUIRE( veh_ptr != nullptr );
     if( veh_ptr == nullptr ) {
@@ -182,20 +188,20 @@ static int test_efficiency( const vproto_id &veh_id, int &expected_mass,
     vehicle &veh = *veh_ptr;
 
     // Remove all items from cargo to normalize weight.
-    for( const vpart_reference vp : veh.get_all_parts() ) {
-        veh_ptr->get_items( vp.part_index() ).clear();
-        vp.part().ammo_consume( vp.part().ammo_remaining(), vp.pos() );
+    for( const vpart_reference &vp : veh.get_all_parts() ) {
+        veh_ptr->get_items( vp.part() ).clear();
+        vp.part().ammo_consume( vp.part().ammo_remaining( ), &here, vp.pos_bub( here ) );
     }
-    for( const vpart_reference vp : veh.get_avail_parts( "OPENABLE" ) ) {
-        veh.close( vp.part_index() );
+    for( const vpart_reference &vp : veh.get_avail_parts( "OPENABLE" ) ) {
+        veh.close( here, vp.part_index() );
     }
 
     veh.refresh_insides();
 
     if( test_mass ) {
-        CHECK( to_gram( veh.total_mass() ) == expected_mass );
+        CHECK( to_gram( veh.total_mass( here ) ) == expected_mass );
     }
-    expected_mass = to_gram( veh.total_mass() );
+    expected_mass = to_gram( veh.total_mass( here ) );
     veh.check_falling_or_floating();
     REQUIRE( !veh.is_in_water() );
     const auto &starting_fuel = set_vehicle_fuel( veh, fuel_level );
@@ -204,11 +210,12 @@ static int test_efficiency( const vproto_id &veh_id, int &expected_mass,
     const float starting_fuel_per = fuel_percentage_left( veh, starting_fuel );
     REQUIRE( std::abs( starting_fuel_per - 1.0f ) < 0.001f );
 
-    const tripoint starting_point = veh.global_pos3();
+    const tripoint_bub_ms starting_point = veh.pos_bub( here );
     veh.tags.insert( "IN_CONTROL_OVERRIDE" );
     veh.engine_on = true;
 
-    const int target_velocity = std::min( 70 * 100, veh.safe_ground_velocity( false ) );
+    const int sign = in_reverse ? -1 : 1;
+    const int target_velocity = sign * std::min( 50 * 100, veh.safe_ground_velocity( here, false ) );
     veh.cruise_velocity = target_velocity;
     // If we aren't testing repeated cold starts, start the vehicle at cruising velocity.
     // Otherwise changing the amount of fuel in the tank perturbs the test results.
@@ -219,20 +226,20 @@ static int test_efficiency( const vproto_id &veh_id, int &expected_mass,
     int tiles_travelled = 0;
     int cycles_left = cycle_limit;
     bool accelerating = true;
-    CHECK( veh.safe_velocity() > 0 );
-    while( veh.engine_on && veh.safe_velocity() > 0 && cycles_left > 0 ) {
+    CHECK( veh.safe_velocity( here ) > 0 );
+    while( veh.engine_on && veh.safe_velocity( here ) > 0 && cycles_left > 0 ) {
         cycles_left--;
         here.vehmove();
-        veh.idle( true );
+        veh.idle( here, true );
         // If the vehicle starts skidding, the effects become random and test is RUINED
         REQUIRE( !veh.skidding );
-        for( const tripoint &pos : veh.get_points() ) {
-            REQUIRE( here.ter( pos ) );
+        for( const tripoint_abs_ms &pos : veh.get_points() ) {
+            REQUIRE( here.ter( here.get_bub( pos ) ) );
         }
         // How much it moved
-        tiles_travelled += square_dist( starting_point, veh.global_pos3() );
+        tiles_travelled += square_dist( starting_point, veh.pos_bub( here ) );
         // Bring it back to starting point to prevent it from leaving the map
-        const tripoint displacement = starting_point - veh.global_pos3();
+        const tripoint_rel_ms displacement = starting_point - veh.pos_bub( here );
         here.displace_vehicle( veh, displacement );
         if( reset_velocity_turn < 0 ) {
             continue;
@@ -245,7 +252,7 @@ static int test_efficiency( const vproto_id &veh_id, int &expected_mass,
                 veh.cruise_velocity = accelerating ? target_velocity : 0;
             } else {
                 veh.velocity = 0;
-                veh.last_turn = 0;
+                veh.last_turn = 0_degrees;
                 veh.of_turn_carry = 0;
             }
             reset_counter = 0;
@@ -257,6 +264,8 @@ static int test_efficiency( const vproto_id &veh_id, int &expected_mass,
     const float fuel_percentage_used = fuel_level * ( starting_fuel_per - fuel_left );
     int adjusted_tiles_travelled = tiles_travelled / fuel_percentage_used;
     if( target_distance >= 0 ) {
+        INFO( "Target distance: " << target_distance )
+        INFO( "Travelled distance: " << adjusted_tiles_travelled )
         CHECK( adjusted_tiles_travelled >= min_dist );
         CHECK( adjusted_tiles_travelled <= max_dist );
     }
@@ -265,13 +274,13 @@ static int test_efficiency( const vproto_id &veh_id, int &expected_mass,
 }
 
 static efficiency_stat find_inner(
-    const std::string &type, int &expected_mass, const std::string &terrain, const int delay,
-    const bool smooth, const bool test_mass = false )
+    const vproto_id &type, int &expected_mass, const std::string &terrain, const int delay,
+    const bool smooth, const bool test_mass = false, const bool in_reverse = false )
 {
     efficiency_stat efficiency;
     for( int i = 0; i < 10; i++ ) {
-        efficiency.add( test_efficiency( vproto_id( type ), expected_mass, ter_id( terrain ),
-                                         delay, -1, smooth, test_mass ) );
+        efficiency.add( test_efficiency( type, expected_mass, ter_id( terrain ),
+                                         delay, -1, smooth, test_mass, in_reverse ) );
     }
     return efficiency;
 }
@@ -287,7 +296,7 @@ static void print_stats( const efficiency_stat &st )
 }
 
 static void print_efficiency(
-    const std::string &type, int expected_mass, const std::string &terrain, const int delay,
+    const vproto_id &type, int expected_mass, const std::string &terrain, const int delay,
     const bool smooth )
 {
     printf( "Testing %s on %s with %s: ",
@@ -295,9 +304,9 @@ static void print_efficiency(
     print_stats( find_inner( type, expected_mass, terrain, delay, smooth ) );
 }
 
-static void find_efficiency( const std::string &type )
+static void find_efficiency( const vproto_id &type )
 {
-    SECTION( "finding efficiency of " + type ) {
+    SECTION( "finding efficiency of " + type.str() ) {
         print_efficiency( type, 0,  "t_pavement", -1, false );
         print_efficiency( type, 0, "t_dirt", -1, false );
         print_efficiency( type, 0, "t_pavement", 5, false );
@@ -315,98 +324,97 @@ static int average_from_stat( const efficiency_stat &st )
 }
 
 // Behold: power of laziness
-static void print_test_strings( const std::string &type )
+static void print_test_strings( const vproto_id &type )
 {
+    // should look like this
+    // "beetle": { "forward": [ 707777, 399680, 358994, 110952, 91402 ], "reverse": [ 707777, 58800, 58800, 45900, 44560 ] },
+
+    const float acceptable = 1.25;
+
     std::ostringstream ss;
     int expected_mass = 0;
-    ss << "    test_vehicle( \"" << type << "\", ";
-    const int d_pave = average_from_stat( find_inner( type, expected_mass, "t_pavement", -1,
-                                          false, false ) );
-    ss << expected_mass << ", " << d_pave << ", ";
-    ss << average_from_stat( find_inner( type, expected_mass, "t_dirt", -1,
-                                         false, false ) ) << ", ";
-    ss << average_from_stat( find_inner( type, expected_mass, "t_pavement", 5,
-                                         false, false ) ) << ", ";
-    ss << average_from_stat( find_inner( type, expected_mass, "t_dirt", 5, false, false ) );
+    ss << R"(      ")" << type << R"(": { "forward": [ )";
+    const int d_forward = average_from_stat( find_inner( type, expected_mass, "t_pavement", -1,
+                          false ) );
+    ss << expected_mass << ", " << d_forward << ", ";
+    ss << average_from_stat( find_inner( type, expected_mass, "t_dirt", -1, false ) ) << ", ";
+    ss << average_from_stat( find_inner( type, expected_mass, "t_pavement", 5, false ) ) << ", ";
+    ss << average_from_stat( find_inner( type, expected_mass, "t_dirt", 5, false ) );
     //ss << average_from_stat( find_inner( type, "t_pavement", 5, true ) ) << ", ";
     //ss << average_from_stat( find_inner( type, "t_dirt", 5, true ) );
-    ss << " );" << std::endl;
+    ss << R"( ], "reverse": [ )";
+    ss << expected_mass << ", ";
+    const int d_reverse = average_from_stat( find_inner( type, expected_mass, "t_pavement", -1, false,
+                          false,
+                          true ) );
+    CHECK( d_reverse < ( acceptable * d_forward ) );
+    ss << d_reverse << ", ";
+    ss << average_from_stat( find_inner( type, expected_mass, "t_dirt", -1, false, false,
+                                         true ) ) << ", ";
+    ss << average_from_stat( find_inner( type, expected_mass, "t_pavement", 5, false, false,
+                                         true ) ) << ", ";
+    ss << average_from_stat( find_inner( type, expected_mass, "t_dirt", 5, false, false, true ) );
+    ss << " ] }," << std::endl;
     printf( "%s", ss.str().c_str() );
-    fflush( stdout );
+    static_cast<void>( fflush( stdout ) );
 }
 
 static void test_vehicle(
-    const std::string &type, int expected_mass,
+    const vproto_id &type, int expected_mass,
     const int pavement_target, const int dirt_target,
     const int pavement_target_w_stops, const int dirt_target_w_stops,
-    const int pavement_target_smooth_stops = 0, const int dirt_target_smooth_stops = 0 )
+    const int pavement_target_smooth_stops = 0, const int dirt_target_smooth_stops = 0,
+    const bool in_reverse = false )
 {
-    SECTION( type + " on pavement" ) {
-        test_efficiency( vproto_id( type ), expected_mass, ter_id( "t_pavement" ), -1,
-                         pavement_target );
+    std::string name = type.str() + ( in_reverse ? " reverse" : " " );
+
+    SECTION( name + " on pavement" ) {
+        test_efficiency( type, expected_mass, ter_id( "t_pavement" ), -1,
+                         pavement_target, false, true, in_reverse );
     }
-    SECTION( type + " on dirt" ) {
-        test_efficiency( vproto_id( type ), expected_mass, ter_id( "t_dirt" ), -1, dirt_target );
+    SECTION( name + " on dirt" ) {
+        test_efficiency( type, expected_mass, ter_id( "t_dirt" ), -1,
+                         dirt_target, false, true, in_reverse );
     }
-    SECTION( type + " on pavement, full stop every 5 turns" ) {
-        test_efficiency( vproto_id( type ), expected_mass, ter_id( "t_pavement" ), 5,
-                         pavement_target_w_stops );
+    SECTION( name + " on pavement, full stop every 5 turns" ) {
+        test_efficiency( type, expected_mass, ter_id( "t_pavement" ), 5,
+                         pavement_target_w_stops, false, true, in_reverse );
     }
-    SECTION( type + " on dirt, full stop every 5 turns" ) {
-        test_efficiency( vproto_id( type ), expected_mass, ter_id( "t_dirt" ), 5,
-                         dirt_target_w_stops );
+    SECTION( name + " on dirt, full stop every 5 turns" ) {
+        test_efficiency( type, expected_mass, ter_id( "t_dirt" ), 5,
+                         dirt_target_w_stops, false, true, in_reverse );
     }
     if( pavement_target_smooth_stops > 0 ) {
-        SECTION( type + " on pavement, alternating 5 turns of acceleration and 5 turns of decceleration" ) {
-            test_efficiency( vproto_id( type ), expected_mass, ter_id( "t_pavement" ), 5,
-                             pavement_target_smooth_stops, true );
+        SECTION( name +
+                 " on pavement, alternating 5 turns of acceleration and 5 turns of decceleration" ) {
+            test_efficiency( type, expected_mass, ter_id( "t_pavement" ), 5,
+                             pavement_target_smooth_stops, true, true, in_reverse );
         }
     }
     if( dirt_target_smooth_stops > 0 ) {
-        SECTION( type + " on dirt, alternating 5 turns of acceleration and 5 turns of decceleration" ) {
-            test_efficiency( vproto_id( type ), expected_mass, ter_id( "t_dirt" ), 5,
-                             dirt_target_smooth_stops, true );
+        SECTION( name +
+                 " on dirt, alternating 5 turns of acceleration and 5 turns of decceleration" ) {
+            test_efficiency( type, expected_mass, ter_id( "t_dirt" ), 5,
+                             dirt_target_smooth_stops, true, true, in_reverse );
         }
     }
 }
-
-std::vector<std::string> vehs_to_test = {{
-        "beetle",
-        "car",
-        "car_sports",
-        "electric_car",
-        "suv",
-        "motorcycle",
-        "quad_bike",
-        "scooter",
-        "superbike",
-        "ambulance",
-        "fire_engine",
-        "fire_truck",
-        "truck_swat",
-        "tractor_plow",
-        "apc",
-        "humvee",
-        "road_roller",
-        "golf_cart"
-    }
-};
 
 /** This isn't a test per se, it executes this code to
  * determine the current state of vehicle efficiency.
  **/
 TEST_CASE( "vehicle_find_efficiency", "[.]" )
 {
-    for( const std::string &veh : vehs_to_test ) {
-        find_efficiency( veh );
+    for( const auto &veh : test_data::eff_data ) {
+        find_efficiency( veh.first );
     }
 }
 
 /** This is even less of a test. It generates C++ lines for the actual test below */
-TEST_CASE( "vehicle_make_efficiency_case", "[.]" )
+TEST_CASE( "make_vehicle_efficiency_case", "[.]" )
 {
-    for( const std::string &veh : vehs_to_test ) {
-        print_test_strings( veh );
+    for( const auto &veh : test_data::eff_data ) {
+        print_test_strings( veh.first );
     }
 }
 
@@ -416,22 +424,12 @@ TEST_CASE( "vehicle_make_efficiency_case", "[.]" )
 // Fix test for electric vehicles
 TEST_CASE( "vehicle_efficiency", "[vehicle] [engine]" )
 {
-    test_vehicle( "beetle", 816469, 277800, 211800, 70490, 53160 );
-    test_vehicle( "car", 1120618, 473700, 277500, 45440, 25170 );
-    test_vehicle( "car_sports", 1155014, 360300, 260700, 36420, 20740 );
-    test_vehicle( "electric_car", 1047135, 220900, 127900, 18490, 9907 );
-    test_vehicle( "suv", 1320286, 902100, 451700, 67740, 30810 );
-    test_vehicle( "motorcycle", 163085, 74030, 61180, 46200, 38100 );
-    test_vehicle( "quad_bike", 265345, 73170, 73170, 34300, 34300 );
-    test_vehicle( "scooter", 55941, 229200, 229200, 174700, 174700 );
-    test_vehicle( "superbike", 242085, 68580, 45170, 33670, 21220 );
-    test_vehicle( "ambulance", 1839299, 404800, 323500, 62240, 43840 );
-    test_vehicle( "fire_engine", 2628611, 1136000, 924100, 242300, 209600 );
-    test_vehicle( "fire_truck", 6314603, 288800, 180900, 19080, 4063 );
-    test_vehicle( "truck_swat", 5959334, 483800, 322700, 29610, 7604 );
-    test_vehicle( "tractor_plow", 723658, 482400, 482400, 113900, 113900 );
-    test_vehicle( "apc", 5801619, 1069000, 922400, 130800, 85590 );
-    test_vehicle( "humvee", 5503345, 574300, 325900, 25620, 9171 );
-    test_vehicle( "road_roller", 8829220, 357200, 380200, 22760, 6925 );
-    test_vehicle( "golf_cart", 444630, 52460, 105500, 27250, 14200 );
+    REQUIRE_FALSE( test_data::eff_data.empty() );
+
+    for( auto &vehicle : test_data::eff_data ) {
+        test_vehicle( vehicle.first, vehicle.second.forward[0], vehicle.second.forward[1],
+                      vehicle.second.forward[2], vehicle.second.forward[3], vehicle.second.forward[4] );
+        test_vehicle( vehicle.first, vehicle.second.reverse[0], vehicle.second.reverse[1],
+                      vehicle.second.reverse[2], vehicle.second.reverse[3], vehicle.second.reverse[4], 0, 0, true );
+    }
 }

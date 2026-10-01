@@ -1,9 +1,10 @@
 #include "overlay_ordering.h"
 
 #include <set>
+#include <string>
 #include <utility>
 
-#include "json.h"
+#include "flexbuffer_json.h"
 
 std::map<std::string, int> base_mutation_overlay_ordering;
 std::map<std::string, int> tileset_mutation_overlay_ordering;
@@ -18,7 +19,7 @@ void load_overlay_ordering_into_array( const JsonObject &jsobj,
 {
     for( JsonObject ordering : jsobj.get_array( "overlay_ordering" ) ) {
         int order = ordering.get_int( "order" );
-        for( auto &id : ordering.get_tags( "id" ) ) {
+        for( const std::string &id : ordering.get_tags( "id" ) ) {
             orderarray[id] = order;
         }
     }

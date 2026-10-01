@@ -7,22 +7,10 @@
 
 #include "event.h"
 
-class event_bus;
-
-class event_subscriber
-{
-    public:
-        event_subscriber() = default;
-        event_subscriber( const event_subscriber & ) = delete;
-        event_subscriber &operator=( const event_subscriber & ) = delete;
-        virtual ~event_subscriber();
-        virtual void notify( const cata::event & ) = 0;
-    private:
-        friend class event_bus;
-        void on_subscribe( event_bus * );
-        void on_unsubscribe( event_bus * );
-        event_bus *subscribed_to = nullptr;
-};
+class Creature;
+class event_subscriber;
+class item_location;
+class vehicle;
 
 class event_bus
 {
@@ -35,6 +23,9 @@ class event_bus
         void unsubscribe( event_subscriber * );
 
         void send( const cata::event & ) const;
+        void send_with_talker( Creature *, Creature *, const cata::event & ) const;
+        void send_with_talker( Creature *, item_location *, const cata::event & ) const;
+        void send_with_talker( vehicle *alpha, Creature *, const cata::event &e ) const;
         template<event_type Type, typename... Args>
         void send( Args &&... args ) const {
             send( cata::event::make<Type>( std::forward<Args>( args )... ) );

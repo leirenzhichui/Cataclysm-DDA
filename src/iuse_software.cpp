@@ -4,14 +4,11 @@
 #include <map>
 #include <string>
 
-#include "cursesdef.h"
 #include "iuse_software_kitten.h"
 #include "iuse_software_lightson.h"
 #include "iuse_software_minesweeper.h"
 #include "iuse_software_snake.h"
 #include "iuse_software_sokoban.h"
-#include "output.h"
-#include "point.h"
 #include "string_formatter.h"
 #include "translations.h"
 
@@ -28,8 +25,8 @@ bool play_videogame( const std::string &function_name,
         bool foundkitten = findkitten.ret;
         if( foundkitten ) {
             game_data["end_message"] = _( "You found kitten!" );
-            game_data["moraletype"] = "MORALE_GAME_FOUND_KITTEN";
-            score = 30;
+            game_data["moraletype"] = "morale_game_found_kitten";
+            score = 15;
         }
 
         return foundkitten;
@@ -76,7 +73,7 @@ bool play_videogame( const std::string &function_name,
         game_data["end_message"] = string_format(
                                        _( "You struggle to get '%s' working, and finally give up to play minesweeper." ),
                                        function_name );
-        // TODO: better messages in morale system //  game_data["moraletype"]="MORALE_GAME_SOFTWARE_PROBLEM";
+        // TODO: better messages in morale system //  game_data["moraletype"]="morale_game_software_problem";
         return false;
     }
 }

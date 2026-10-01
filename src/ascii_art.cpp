@@ -1,9 +1,13 @@
 #include "ascii_art.h"
 
-#include "assign.h"
-#include "generic_factory.h"
+#include <string>
 
-static const int ascii_art_width = 42;
+#include "catacharset.h"
+#include "debug.h"
+#include "generic_factory.h"
+#include "output.h"
+
+static const int ascii_art_width = 41;
 
 namespace
 {
@@ -27,11 +31,14 @@ void ascii_art::load_ascii_art( const JsonObject &jo, const std::string &src )
     ascii_art_factory.load( jo, src );
 }
 
-void ascii_art::load( const JsonObject &jo, const std::string & )
+void ascii_art::finalize_all()
 {
-    assign( jo, "id", id );
+    ascii_art_factory.finalize();
+}
 
-    assign( jo, "picture", picture );
+void ascii_art::load( const JsonObject &jo, std::string_view )
+{
+    mandatory( jo, was_loaded, "picture", picture );
     for( std::string &line : picture ) {
         if( utf8_width( remove_color_tags( line ) ) > ascii_art_width ) {
             line = trim_by_length( line, ascii_art_width );
@@ -39,5 +46,10 @@ void ascii_art::load( const JsonObject &jo, const std::string & )
                       ascii_art_width );
         }
     }
+}
+
+void ascii_art::reset()
+{
+    ascii_art_factory.reset();
 }
 
