@@ -108,6 +108,10 @@ python tools/cdda_automation.py --port 18889 read-log
 
 P3.2 支持 `evac_waves`、`evac_buildings` 和 `evac_removed`，分别统计本用例已落地的撤离波次、每波实际搜索的建筑数合计、撤离带走的堆数。同一城心和日期计一波，同一波内按建筑原点去重。撤离带走量包含在 `history_removed` 内。第七页的“计划”只表示已预留机会，实际物资以地块回执为准。
 
+P3.4 的 `region` 回执提供 `hazards` 和有处理记录时的 `hazard_edge`。报告的 `异常影响.csv` 记录地点、来源、有效分钟、结果和实际改变格数。`hazard_events` 统计本用例内的异常记录条数，`fungal_tiles` 只统计地表新增格数。
+
+仅在测试副本运行 `case-start` 后使用 `python tools/cdda_automation.py --port 18889 hazard portal` 或 `hazard fungal`。指令在当前普通林地、密林或原野选择无人空草格，真实放置传送门陷阱或真菌地表。返回同一地点可用 `hazard clear` 清除本进程当前会话放置的源头，不能用它删除自然生成的源头。试验地表需要在访问前开启世界选项 **Allow fungal edge changes**。从确认开始计时，离开后分别在满 30 天前后返回相邻大地图格查看第七页。早于试验的旧存档不会凭空追加早年异常。
+
 P3.3 可用 `region` 查看当前地块的 `wild` 记录，或读指令日志第七页。报告新增 `荒野变化.csv`。检查项 `wild_tracks`、`wild_burned`、`wild_original`、`wild_recovered`、`wild_cancelled`、`wild_animal` 分别累计本次用例的踩踏、新烧损、原版烧迹、恢复、取消和动物生成点避让。地区页则保留该地块跨用例的历史。
 
 仅在测试存档中使用 `wildfire`。先用 `case-start` 开始用例，在地表原野的正常操作界面运行 `python tools/cdda_automation.py --port 18889 wildfire inspect`。它返回本大地图格内距玩家至少 5 格的空草灌坐标。将返回的三个绝对坐标依次代入 `wildfire ignite X Y Z`。核对 `burning` 后可用 `wildfire extinguish X Y Z` 扑灭这一格。命令会真实改变测试存档，不会清除其他火源。刚灭火的格子若仍有残留场，等一回合再检查。CLI 自动附带当前会话，离开用例或位置无效时拒绝修改。
