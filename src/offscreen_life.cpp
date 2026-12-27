@@ -38,25 +38,14 @@ int counter( const npc &who, const char *key, int maximum )
 // Only clean water and simple, safe food already carried by this NPC qualify.
 bool ration( npc &who, time_point when, bool drink )
 {
-    static const itype_id clean_water( "water_clean" );
     for( item *it : who.items_with( []( const item & food ) {
     return food.is_food() && !food.is_medication();
     } ) ) {
-        if( ( it->typeId() == clean_water ) != drink || it->is_favorite ||
-            it->mission_id >= 0 || it->poison || it->is_relic() || it->is_corpse() ||
-            it->has_flag( flag_MISSION_ITEM ) || it->has_flag( flag_NO_DROP ) ||
-            it->has_var( "item_label" ) || it->has_var( "name" ) || it->type->has_use() ||
-            !it->get_old_owner().is_null() || !it->is_owned_by( who, true ) ||
-            it->birthday() > when || it->rotten() || it->is_frozen_liquid() ||
-            ( it->goes_bad() && when - it->birthday() >= it->get_shelf_life() ) ||
-            !it->all_items_ptr().empty() || !who.will_eat( *it ).success() ) {
+        if( !safe_ration( who, *it, when, drink ) ) {
             continue;
         }
         const auto &food = *it->get_comestible();
         const int kcal = who.compute_effective_nutrients( *it ).kcal();
-        if( food.stim || !food.addictions.empty() || ( !drink && kcal <= 0 ) ) {
-            continue;
-        }
         const int quench = food.quench;
         if( it->count_by_charges() && it->charges > 1 ) {
             --it->charges;
@@ -84,6 +73,39 @@ void recover_wounds( npc &who, int nights )
     }
 }
 } // namespace
+
+bool safe_ration( const npc &who, const item &it, time_point when, bool drink )
+{
+    static const itype_id clean_water( "water_clean" );
+    if( !it.is_food() || it.is_medication() || ( it.typeId() == clean_water ) != drink ||
+        it.is_favorite || it.mission_id >= 0 || it.poison || it.is_relic() || it.is_corpse() ||
+        it.has_flag( flag_MISSION_ITEM ) || it.has_flag( flag_NO_DROP ) ||
+        it.has_var( "item_label" ) || it.has_var( "name" ) || it.type->has_use() ||
+        !it.get_old_owner().is_null() || !it.is_owned_by( who, true ) ||
+        it.birthday() > when || it.rotten() || it.is_frozen_liquid() ||
+        ( it.count_by_charges() && it.charges <= 0 ) ||
+        ( it.goes_bad() && when - it.birthday() >= it.get_shelf_life() ) ||
+        !it.all_items_ptr().empty() || !who.will_eat( it ).success() ) {
+        return false;
+    }
+    const auto &food = *it.get_comestible();
+    return !food.stim && food.addictions.empty() &&
+           ( drink ? food.quench > 0 : who.compute_effective_nutrients( it ).kcal() > 0 );
+}
+
+int supply_request( const npc &who )
+{
+    return counter( who, "__offscreen_supplies", 3 );
+}
+
+void request_supplies( npc &who, int mask )
+{
+    if( mask ) {
+        who.set_value( "__offscreen_supplies", mask );
+    } else {
+        who.remove_value( "__offscreen_supplies" );
+    }
+}
 
 time_point body_through( const npc &who )
 {
@@ -124,6 +146,20 @@ int advance_life( npc &who, int seconds, time_point end, bool danger )
             }
         }
     }
+    // One opportunity per shortage per shift. Actual travel and pickup have
+    // their own deadlines. Do not keep stockpiling if a usable ration remains.
+    int request = 0;
+    if( needs ) {
+        for( bool water : { true, false } ) {
+            if( ( water ? who.get_thirst() >= 50 : who.get_hunger() >= 60 ) &&
+                !who.has_item_with( [&]( const item &it ) {
+                return safe_ration( who, it, end, water );
+            } ) ) {
+                request |= water ? 2 : 1;
+            }
+        }
+    }
+    request_supplies( who, request );
     const bool dry = needs && who.get_thirst() >= 1200;
     const bool starved = needs && who.get_stored_kcal() <= 0;
     const bool weak = needs && ( who.get_thirst() >= 800 || who.get_kcal_percent() < 0.1f );

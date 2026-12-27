@@ -26,6 +26,8 @@
 #include "game.h"
 #include "item.h"
 #include "item_location.h"
+#include "itype.h"
+#include "math_parser_diag_value.h"
 #include "json.h"
 #include "line.h"
 #include "map.h"
@@ -326,6 +328,7 @@ struct encounter {
     bool monster_conflict = get_option<bool>( "OFFSCREEN_MONSTER_CONFLICT" );
     bool migration = get_option<bool>( "OFFSCREEN_MIGRATION" );
     bool survival = get_option<bool>( "OFFSCREEN_SURVIVAL" );
+    bool resupply = get_option<bool>( "OFFSCREEN_RESUPPLY" );
     bool scavenge = get_option<bool>( "OFFSCREEN_SCAVENGE" );
 };
 
@@ -828,7 +831,7 @@ void relocate_actor( participant &p, const tripoint_abs_ms &to, encounter &batch
         p.area = &found->second;
         ++( p.unit.mon ? p.area->monsters : p.area->people );
     }
-    const bool moving_home = stage == "migrating";
+    const bool moving_home = stage == "migrating" || stage == "resettling";
     if( ( fleeing || moving_home ) && p.area->sm->get_ter( offset( to ) ) == closed_door.id() ) {
         p.area->sm->set_ter( offset( to ), opened_door.id() );
         linked_event( moving_home ? "home_doors" : "doors", moving_home ? "迁居时打开普通木门" : "逃生时打开普通木门",
@@ -899,6 +902,41 @@ bool independent_survivor( const actor &a )
 
 // Take a single, identifiable, non-stackable object. Do not wield, replace
 // equipment or drop anything into the player's loaded map on failure.
+bool carry_supply( participant &p, submap &sm, const tripoint_abs_ms &tile, item &food,
+                   int when, bool water )
+{
+    npc &who = *p.unit.person;
+    const auto pos = who.pos_abs();
+    const auto local = offset( tile );
+    auto &pile = sm.get_items( local );
+    const std::string token = food.get_var( "__offscreen_stock" );
+    const std::string type = food.typeId().str();
+    item carried = food;
+    carried.erase_var( "__offscreen_stock" );
+    carried.set_var( "__offscreen_transfer", token );
+    if( !who.try_add( carried, nullptr, nullptr, false ) ) {
+        return false;
+    }
+    sm.update_lum_rem( local, food );
+    pile.erase( pile.get_iterator_from_pointer( &food ) );
+    if( !water ) {
+        who.set_value( "__offscreen_collected", token );
+    }
+    if( automation::telemetry::recording() ) {
+        automation::telemetry::emit( "linked", "幸存者带走 " + carried.tname() + " " +
+        tile.to_string() + " → " + p.id, [&]( JsonOut &out ) {
+            out.member( "effect", water ? "water_carried" : "collected" );
+            out.member( "actor", p.id );
+            out.member( "occurred", when );
+            out.member( "from", tile );
+            out.member( "to", pos );
+            out.member( "item", type );
+            out.member( "transfer", token );
+        } );
+    }
+    return true;
+}
+
 bool gather_food( participant &p, encounter &batch, int at, int when )
 {
     npc &who = *p.unit.person;
@@ -928,33 +966,243 @@ bool gather_food( participant &p, encounter &batch, int at, int when )
                 !who.can_pickWeight( food ) || !who.can_stash( food ) ) {
                 continue;
             }
-            const std::string token = food.get_var( "__offscreen_stock" );
-            const std::string type = food.typeId().str();
-            item carried = food;
-            carried.erase_var( "__offscreen_stock" );
-            carried.set_var( "__offscreen_transfer", token );
-            if( !who.try_add( carried, nullptr, nullptr, false ) ) {
+            if( carry_supply( p, sm, tile, food, when, false ) ) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Query a bounded set of already generated submaps. Empty, unavailable and
+// pending neighbors are cached too: a failed search must not run mapgen or
+// repeatedly reopen the same missing map archive.
+class supply_area
+{
+    public:
+        supply_area( const encounter &batch, int at, bool background ) :
+            batch( batch ), at( at ), background( background ) {}
+
+        submap *tile( const tripoint_abs_ms &pos, const tripoint_abs_ms &start ) {
+            if( pos != start && ( batch.occupied.count( pos ) ||
+                                 ( get_map().inbounds( pos ) && ( background ||
+                                         get_creature_tracker().creature_at( pos ) ) ) ) ) {
+                return nullptr;
+            }
+            const auto key = project_to<coords::sm>( pos );
+            auto entry = known.try_emplace( key, nullptr );
+            if( entry.second ) {
+                const auto found = batch.areas.find( key );
+                if( found != batch.areas.end() ) {
+                    if( found->second.start <= at ) {
+                        entry.first->second = found->second.sm;
+                    }
+                } else {
+                    point_abs_om region;
+                    tripoint_om_sm local;
+                    std::tie( region, local ) = project_remain<coords::om>( key );
+                    overmap *om = overmap_buffer.get_existing( region );
+                    if( om && !om->offscreen_updates.count( local ) && !om->monster_map.count( local ) &&
+                        std::none_of( om->get_npcs().begin(), om->get_npcs().end(), [&]( const auto &n ) {
+                    return n && n->pos_abs_sm() == key;
+                    } ) ) {
+                        submap *sm = MAPBUFFER.lookup_submap( key );
+                        if( sm && !sm->field_count ) {
+                            entry.first->second = sm;
+                        }
+                    }
+                }
+            }
+            submap *sm = entry.first->second;
+            if( !sm || sm->camp || !sm->vehicles.empty() || !sm->partial_constructions.empty() ) {
+                return nullptr;
+            }
+            const auto pt = offset( pos );
+            if( sm->get_trap( pt ) != tr_null || sm->get_field( pt ).field_count() ||
+                exposed( batch, pos, at ) || sm->get_ter( pt )->has_flag( ter_furn_flag::TFLAG_NO_FLOOR ) ||
+                sm->get_furn( pt )->has_flag( ter_furn_flag::TFLAG_SEALED ) ) {
+                return nullptr;
+            }
+            return sm;
+        }
+
+        bool walk( const tripoint_abs_ms &pos, const tripoint_abs_ms &start ) {
+            const submap *sm = tile( pos, start );
+            if( !sm ) {
+                return false;
+            }
+            const auto pt = offset( pos );
+            return ( can_enter( *sm, pt ) && !sm->get_ter( pt )->has_flag( ter_furn_flag::TFLAG_SWIMMABLE ) ) ||
+                   ( sm->get_ter( pt ) == closed_door.id() &&
+                     sm->get_furn( pt ) == furn_str_id::NULL_ID().id() );
+        }
+
+    private:
+        const encounter &batch;
+        int at;
+        bool background;
+        std::map<tripoint_abs_sm, submap *> known;
+};
+
+// Loose clean water must actually be in a finite dispenser. A bottle travels
+// intact, including its original charges. Never infer water from a terrain name.
+bool supply_at( participant &p, supply_area &area, const tripoint_abs_ms &pos,
+                bool water, int when, bool take )
+{
+    npc &who = *p.unit.person;
+    submap *sm = area.tile( pos, who.pos_abs() );
+    if( !sm ) {
+        return false;
+    }
+    const auto pt = offset( pos );
+    if( std::as_const( *sm ).get_items( pt ).empty() ) {
+        return false;
+    }
+    const auto ter = sm->get_ter( pt );
+    if( ter->has_flag( ter_furn_flag::TFLAG_SEALED ) || ter->has_flag( ter_furn_flag::TFLAG_WALL ) ||
+        sm->get_furn( pt )->has_flag( ter_furn_flag::TFLAG_PLANT ) ) {
+        return false;
+    }
+    auto &pile = sm->get_items( pt );
+    for( item &it : pile ) {
+        const item *food = offscreen::history::original_supply( it, pos, water );
+        if( !food || it.birthday() > time_point( when ) ||
+            !offscreen::safe_ration( who, *food, time_point( when ), water ) ) {
+            continue;
+        }
+        if( water && food == &it ) {
+            if( ter->liquid_source_item_id != it.typeId() || ter->liquid_source_count.second <= 0 ) {
                 continue;
             }
-            sm.update_lum_rem( local, food );
-            pile.erase( pile.get_iterator_from_pointer( &food ) );
-            who.set_value( "__offscreen_collected", token );
-            if( automation::telemetry::recording() ) {
-                automation::telemetry::emit( "linked", "幸存者带走 " + carried.tname() + " " +
-                tile.to_string() + " → " + p.id, [&]( JsonOut &out ) {
-                    out.member( "effect", "collected" );
-                    out.member( "actor", p.id );
-                    out.member( "occurred", when );
-                    out.member( "from", tile );
-                    out.member( "to", pos );
-                    out.member( "item", type );
-                    out.member( "transfer", token );
-                } );
+            const int quench = food->get_comestible()->quench;
+            const int used = std::min( { 2, it.charges, who.get_thirst() / quench } );
+            if( used <= 0 ) {
+                continue;
             }
+            if( take ) {
+                const std::string token = it.get_var( "__offscreen_stock" );
+                it.charges -= used;
+                const int left = it.charges;
+                if( !left ) {
+                    sm->update_lum_rem( pt, it );
+                    pile.erase( pile.get_iterator_from_pointer( &it ) );
+                }
+                who.mod_thirst( -used * quench );
+                if( automation::telemetry::recording() ) {
+                    automation::telemetry::emit( "linked", "饮用净水 " + std::to_string( used ) +
+                                                 " 份，剩余 " + std::to_string( left ) + " 份", [&]( JsonOut &out ) {
+                        out.member( "effect", "drink_source" );
+                        out.member( "actor", p.id );
+                        out.member( "occurred", when );
+                        out.member( "from", pos );
+                        out.member( "to", who.pos_abs() );
+                        out.member( "transfer", token );
+                        out.member( "used", used );
+                        out.member( "left", left );
+                    } );
+                }
+            }
+            return true;
+        }
+        if( ter->movecost > 0 && who.can_pickWeight( it ) && who.can_stash( it ) &&
+            ( !take || carry_supply( p, *sm, pos, it, when, water ) ) ) {
             return true;
         }
     }
     return false;
+}
+
+constexpr int local_search = 8;
+constexpr int extended_search = 48;
+
+bool find_supply( participant &p, supply_area &area, offscreen::action &state,
+                  int limit, int when )
+{
+    const auto start = p.unit.person->pos_abs();
+    struct node {
+        tripoint_abs_ms pos;
+        std::string steps;
+    };
+    std::vector<node> queue{ { start, {} } };
+    std::set<tripoint_abs_ms> seen{ start };
+    if( supply_at( p, area, start, state.water, when, false ) ) {
+        state.target_pos = start;
+        return true;
+    }
+    for( size_t i = 0; i < queue.size(); ++i ) {
+        const node cur = queue[i];
+        for( size_t d = 0; d < directions.size(); ++d ) {
+            const auto next = cur.pos + directions[d];
+            if( !seen.insert( next ).second ) {
+                continue;
+            }
+            if( supply_at( p, area, next, state.water, when, false ) ) {
+                state.route = cur.steps;
+                state.target_pos = next;
+                return true;
+            }
+            if( static_cast<int>( cur.steps.size() ) < limit && area.walk( next, start ) ) {
+                queue.push_back( { next, cur.steps + static_cast<char>( '0' + d ) } );
+            }
+        }
+    }
+    return false;
+}
+
+void finish_supply( participant &p, encounter &batch, offscreen::action &state, int end,
+                    int when, bool background )
+{
+    npc &who = *p.unit.person;
+    const auto pos = who.pos_abs();
+    supply_area area( batch, end, background );
+    const std::string key = state.water ? "__offscreen_water_misses" : "__offscreen_food_misses";
+    const diag_value *old = who.maybe_get_value( key );
+    const int misses = old && old->is_dbl() ? static_cast<int>( std::clamp( old->dbl(), 0.0, 2.0 ) ) : 0;
+    const auto finish = [&]( bool success ) {
+        who.set_value( key, success ? 0 : std::min( 2, misses + 1 ) );
+        if( !success ) {
+            linked_event( state.kind == tactic::forage ? "supply_empty" : "supply_blocked",
+                          state.kind == tactic::forage ? "没有找到可用补给" : "补给路线或库存发生变化，停止行动",
+                          pos, state.target_pos, when, p.id );
+        }
+        state = { p.id, 0, 0, tactic::settled, when, pos, pos, 30, {} };
+    };
+    if( state.kind == tactic::forage ) {
+        const int range = !batch.migration ? 0 : misses >= 2 ? extended_search : local_search;
+        if( !find_supply( p, area, state, range, when ) ) {
+            finish( false );
+            return;
+        }
+        if( !state.route.empty() ) {
+            state.kind = tactic::trek;
+            state.duration = std::clamp( 6000 / std::max( 1, who.get_speed() ), 30, 180 );
+            linked_event( "supply_trips", state.water ? "迁往净水附近" : "迁往食品附近", pos,
+                          state.target_pos, when, p.id );
+            return;
+        }
+    } else if( state.kind == tactic::trek ) {
+        if( state.route.empty() || !batch.migration ||
+            !supply_at( p, area, state.target_pos, state.water, when, false ) ) {
+            finish( false );
+            return;
+        }
+        const auto next = pos + directions[state.route.front() - '0'];
+        if( !area.walk( next, pos ) ) {
+            finish( false );
+            return;
+        }
+        relocate_actor( p, next, batch, false, time_point( when ), "resettling" );
+        state.attacker_pos = next;
+        state.route.erase( 0, 1 );
+        if( state.route.empty() ) {
+            state.kind = tactic::retrieve;
+            state.duration = search_seconds;
+            linked_event( "supply_arrivals", "抵达补给点，核对库存", next, state.target_pos, when, p.id );
+        }
+        return;
+    }
+    finish( distance_xy( pos, state.target_pos ) <= 1 && pos.z() == state.target_pos.z() &&
+            supply_at( p, area, state.target_pos, state.water, when, true ) );
 }
 
 intent peaceful_action( participant &p, encounter &batch, int when )
@@ -962,6 +1210,27 @@ intent peaceful_action( participant &p, encounter &batch, int when )
     const auto pos = p.unit.creature().pos_abs();
     auto &state = p.area->clock->actions[p.id];
     const bool home = refuge( pos );
+    npc &who = *p.unit.person;
+    if( batch.resupply && batch.scavenge && p.survival && who.needs_food() ) {
+        if( state.kind >= tactic::forage && state.attacker_pos == pos && state.target == p.id ) {
+            return { nullptr, &state };
+        }
+        const int request = offscreen::supply_request( who );
+        if( request ) {
+            const bool water = request & 2;
+            offscreen::request_supplies( who, request & ( water ? 1 : 2 ) );
+            state = { p.id, 0, 0, tactic::forage, when, pos, pos, search_seconds, {} };
+            state.water = water;
+            linked_event( "supply_search", water ? "净水不足，寻找水源" : "食物不足，寻找食品",
+                          pos, pos, when, p.id );
+            return { nullptr, &state };
+        }
+    } else {
+        offscreen::request_supplies( who, 0 );
+        if( state.kind >= tactic::forage ) {
+            state = {};
+        }
+    }
     if( state.kind == tactic::scouted && !home ) {
         return {};
     }
@@ -969,7 +1238,7 @@ intent peaceful_action( participant &p, encounter &batch, int when )
         if( state.kind == tactic::migrate && batch.migration ) {
             return { nullptr, &state };
         }
-        if( state.kind == tactic::settled && home ) {
+        if( state.kind == tactic::settled ) {
             return { nullptr, nullptr, false, true };
         }
     }
@@ -993,6 +1262,10 @@ void finish_peaceful_action( participant &p, encounter &batch, offscreen::action
                              int end, int when, bool background )
 {
     const auto pos = p.unit.creature().pos_abs();
+    if( action.kind >= tactic::forage ) {
+        finish_supply( p, batch, action, end, when, background );
+        return;
+    }
     if( action.kind == tactic::search ) {
         if( !gather_food( p, batch, end, when ) ) {
             linked_event( "empty_search", "搜寻结束，没有可带走的食品", pos, pos, when, p.id );

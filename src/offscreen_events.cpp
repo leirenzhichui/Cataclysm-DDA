@@ -172,7 +172,7 @@ int generation_turn( const tripoint_abs_omt &pos, unsigned quadrant )
 void save( JsonOut &out )
 {
     out.start_object();
-    out.member( "version", 2 );
+    out.member( "version", 3 );
     out.member( "serial", world.serial );
     out.member( "paused", world.paused_at );
     out.member( "pauses" );
@@ -212,6 +212,10 @@ void save( JsonOut &out )
             out.write( a.target_pos );
             out.write( a.duration );
             out.write( a.weapon );
+            if( a.kind >= tactic::forage ) {
+                out.write( a.route );
+                out.write( a.water );
+            }
             out.end_array();
         }
         out.end_array();
@@ -225,7 +229,7 @@ void load( const JsonObject &obj )
 {
     clear();
     const int version = obj.get_int( "version", 0 );
-    if( version < 1 || version > 2 ) {
+    if( version < 1 || version > 3 ) {
         obj.allow_omitted_members();
         return;
     }
@@ -256,13 +260,27 @@ void load( const JsonObject &obj )
                 continue; // An older record without positions cannot establish continued contact.
             }
             const int kind = a.get_int( 4 );
-            if( kind < 0 || kind > static_cast<int>( tactic::scouted ) ) {
+            if( kind < 0 || kind > static_cast<int>( tactic::retrieve ) ) {
                 continue;
             }
             auto &state = c.actions[a.get_string( 0 )];
             if( version >= 2 && a.size() >= 10 ) {
-                const int maximum = kind == static_cast<int>( tactic::survey ) ? 1800 :
-                                    kind == static_cast<int>( tactic::search ) ? 600 : 30;
+                const tactic mode = static_cast<tactic>( kind );
+                const int maximum = mode == tactic::survey ? 1800 :
+                                    mode == tactic::search || mode >= tactic::forage ? 600 : 30;
+                if( mode >= tactic::forage ) {
+                    if( version < 3 || a.size() < 12 ) {
+                        c.actions.erase( a.get_string( 0 ) );
+                        continue;
+                    }
+                    state.route = a.get_string( 10 );
+                    a.read( 11, state.water );
+                    if( state.route.size() > 48 || state.route.find_first_not_of( "0123" ) != std::string::npos ||
+                        ( mode == tactic::trek ) == state.route.empty() ) {
+                        c.actions.erase( a.get_string( 0 ) );
+                        continue;
+                    }
+                }
                 state.duration = std::clamp( a.get_int( 8 ), 1, maximum );
                 state.weapon = a.get_string( 9 );
             }

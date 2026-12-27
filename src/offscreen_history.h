@@ -54,6 +54,8 @@ result resolve( const site &place, const tripoint_abs_omt &pos, const footprint 
 // Only mark unclaimed food at a verified, unmodified site or in a test fixture.
 void mark_food( item &it, const tripoint_abs_ms &pos, int index );
 bool original_food( const item &it, const tripoint_abs_ms &pos );
+// The outer item bears the provenance. Check its contents again at pickup.
+const item *original_supply( const item &it, const tripoint_abs_ms &pos, bool water );
 void remember( const tripoint_abs_omt &pos );
 bool is_start( const tripoint_abs_omt &pos );
 void protect_start( const tripoint_abs_omt &pos );

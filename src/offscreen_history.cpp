@@ -832,17 +832,48 @@ static bool portable_food( const item &it )
            !it.has_var( "__offscreen_transfer" );
 }
 
+static const item *supply_content( const item &it, bool water )
+{
+    static const itype_id clean( "water_clean" );
+    if( it.has_var( "__offscreen_transfer" ) || !supplies( it ) ) {
+        return nullptr;
+    }
+    const item *food = &it;
+    if( it.is_container() ) {
+        const auto contents = it.all_items_ptr();
+        if( contents.size() != 1 ) {
+            return nullptr;
+        }
+        food = contents.front();
+    }
+    if( !food->is_food() || food->is_medication() || food->poison || food->rotten() ||
+        food->has_var( "__offscreen_transfer" ) || ( food->typeId() == clean ) != water ||
+        ( food->count_by_charges() && food->charges <= 0 ) ||
+        ( !water && food->made_of( phase_id::LIQUID ) ) ) {
+        return nullptr;
+    }
+    return food;
+}
+
 void mark_food( item &it, const tripoint_abs_ms &pos, int index )
 {
-    if( portable_food( it ) ) {
+    if( supply_content( it, false ) || supply_content( it, true ) ) {
         it.set_var( "__offscreen_stock", pos.to_string() + "/" + std::to_string( index ) );
     }
 }
 
+const item *original_supply( const item &it, const tripoint_abs_ms &pos, bool water )
+{
+    if( !it.has_var( "__offscreen_stock" ) ||
+        it.get_var( "__offscreen_stock" ).find( pos.to_string() + "/" ) != 0 ) {
+        return nullptr;
+    }
+    return supply_content( it, water );
+}
+
 bool original_food( const item &it, const tripoint_abs_ms &pos )
 {
-    return it.has_var( "__offscreen_stock" ) && portable_food( it ) &&
-           it.get_var( "__offscreen_stock" ).find( pos.to_string() + "/" ) == 0;
+    return portable_food( it ) && original_supply( it, pos, false );
 }
 
 void arrive( const tripoint_abs_omt &pos )

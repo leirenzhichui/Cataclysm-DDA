@@ -18,7 +18,7 @@ namespace offscreen
 {
 // Only progress is stored here. Health, inventory and positions stay on the real creatures.
 enum class tactic : int { approach, melee, shoot, retreat, pursue, investigate, evacuate, shelter,
-                          survey, migrate, search, settled, scouted };
+                          survey, migrate, search, settled, scouted, forage, trek, retrieve };
 
 struct action {
     std::string target;
@@ -30,6 +30,9 @@ struct action {
     tripoint_abs_ms target_pos;
     int duration = 30;
     std::string weapon;
+    // Cardinal steps still to walk to the supply, never an absolute jump.
+    std::string route = {};
+    bool water = false;
 };
 
 struct clock {
