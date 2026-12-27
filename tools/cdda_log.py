@@ -145,13 +145,42 @@ def region_text(r):
             lines.append(f"{'本楼' if current else '计划'}  {point(stop['entrance'])}  ·  +{stop['minutes']} 分钟{delay}")
             if current:
                 lines.append("沿路  " + " → ".join(point(p) for p in stop["path"]))
+    wild = r.get("wild")
+    if wild:
+        habitats = {"forest": "林地", "forest_thick": "密林", "forest_trail": "林间小径",
+                    "wetland": "湿地", "shore": "河湖岸", "farm": "农田边缘",
+                    "cliff": "山崖边缘", "field": "原野"}
+        lines += ["", "荒野变化  ·  " + habitats.get(wild["habitat"], "原地形已变")]
+        if not wild["enabled"]:
+            lines.append("荒野模拟已关闭")
+        if wild.get("pending"):
+            lines.append("已记录生成状态，等待首次接触")
+        elif wild.get("source"):
+            src = wild["source"]
+            day, minute = divmod(wild["minute"], 1440)
+            if src == "traffic":
+                origin, road = wild["origin"][:2], wild["road"][:2]
+                lines.append(f"撤离人流推演  城心 {tuple(origin)} → 途经 {tuple(road)}")
+            else:
+                lines.append("已确认  " + ("泡泡外明火烧损" if src == "fire" else "原版烧迹"))
+            lines.append(f"有效第 {day} 天 +{minute} 分钟  ·  踩踏 {wild['tracks']} 格  ·  烧迹 {wild['burned']} 格")
+            lines.append(f"已恢复 {wild['recovered']} 格  ·  待恢复 {wild['remaining']} 格  ·  取消 {wild['cancelled']} 格")
+            lines.append(f"动物生成点避让 {wild['animals']} 处")
+            if wild["marks"]:
+                marks = "、".join(f"({x},{y})" for x, y, *_ in wild["marks"][:4])
+                lines.append(f"地块内坐标  {marks}" + (" 等" if len(wild["marks"]) > 4 else ""))
+        else:
+            lines.append("未记录踩踏或烧损")
+        lines.append("踩踏 7 天后消退，烧迹满 90 天且非冬季时回访复查")
     if r.get("legacy"):
         lines.append("… 旧版记录，保留已发生的结果")
     lines.append(f"已登记地块  建筑 {r.get('building_sites', 0)}  /  街区 {r['block_sites']}  /  "
                  f"区域 {r['sector_sites']}  /  城镇 {r['city_sites']}")
     if not r["enabled"]:
         lines.append("… 世界已关闭远处模拟")
-    if guard:
+    if wild:
+        lines.append("保留作物、设施和玩家改动" if wild["habitat"] else "现场改变，停止恢复")
+    elif guard:
         lines.append("… " + guard + "，不追加初访变化")
     else:
         events = allowed([("loot", "搜寻"), ("doors", "开门"), ("windows", "破窗"), ("movement", "生成点移动")])
@@ -174,6 +203,9 @@ def describe(label):
         return COMMANDS.get(arg, MENU.get(arg, arg))
     if kind == "choose":
         return "选择 " + arg if arg else "核对列表选项"
+    if kind == "wildfire":
+        mode, _, point = arg.partition(":")
+        return {"inspect": "选择测试草地", "ignite": "点燃草地", "extinguish": "扑灭火源"}.get(mode, "查看火场") + " " + point
     if kind == "screen":
         return "查看游戏画面"
     if kind == "text":

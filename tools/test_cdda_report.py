@@ -92,6 +92,17 @@ class ReportTests(unittest.TestCase):
         self.send("end")
         self.assertIn("通过 6 项", self.pages()["测试报告"])
 
+    def test_wild_terrain(self):
+        self.send("start", "荒野", checks=["wild_tracks=3", "wild_burned=2", "wild_recovered=1",
+                                        "wild_cancelled=1", "history_removed=0"])
+        for key, n in (("tracks", 3), ("burned", 2), ("recovered", 1), ("cancelled", 1)):
+            self.send("wilderness", "林道", pos=[1, 3, 0], effect=key, count=n, minute=4300)
+        self.send("end")
+        pages = self.pages()
+        self.assertIn("通过 5 项", pages["测试报告"])
+        self.assertIn("踩踏 3 格", pages["后台模拟"])
+        self.assertTrue(next(self.base.rglob("荒野变化.csv")).is_file())
+
     def test_site_history(self):
         self.send("start", "多年后进城", checks=["history_sites=1", "history_skipped=1", "history_days=1825",
                                           "history_removed=3", "history_visits=2", "history_broken=1"])

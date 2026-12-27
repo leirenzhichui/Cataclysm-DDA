@@ -21,6 +21,12 @@
 #include "catacharset.h"
 #include "coordinates.h"
 #include "creature.h"
+#include "creature_tracker.h"
+#include "field.h"
+#include "field_type.h"
+#include "map.h"
+#include "mapbuffer.h"
+#include "submap.h"
 #include "game.h"
 #include "imgui/imgui.h"
 #include "input.h"
@@ -28,6 +34,7 @@
 #include "input_enums.h"
 #include "json.h"
 #include "json_loader.h"
+#include "offscreen_wilderness.h"
 #include "offscreen_region.h"
 #include "output.h"
 #include "path_info.h"
@@ -660,6 +667,69 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
     // Never let an ordinary key (or a delayed menu reply) dismiss a diagnostic.
     if( ctxt.debug_id ) {
         respond( id, "wrong_context", &ctxt );
+        return nullptr;
+    }
+    if( action == "wildfire" ) {
+        const std::string mode = obj.get_string( "mode", "" );
+        if( !player || paused || !telemetry::in_case() ||
+            obj.get_string( "session", "" ) != session ||
+            ( mode != "inspect" && mode != "ignite" && mode != "extinguish" ) ) {
+            respond( id, paused ? "paused" : "wrong_context", &ctxt );
+            return nullptr;
+        }
+        map &here = get_map();
+        const tripoint_abs_ms avatar_pos = get_avatar().pos_abs();
+        const auto base = project_to<coords::ms>( get_avatar().pos_abs_omt() );
+        tripoint_abs_ms target = base;
+        bool valid = false;
+        if( mode != "inspect" ) {
+            if( !obj.read( "position", target ) || target.z() != 0 ||
+                project_to<coords::omt>( target ) != get_avatar().pos_abs_omt() ) {
+                respond( id, "invalid", &ctxt );
+                return nullptr;
+            }
+        }
+        for( int y = 3; y < 2 * SEEY - 3 && !valid; ++y ) {
+            for( int x = 3; x < 2 * SEEX - 3; ++x ) {
+                const auto p = base + point( x, y );
+                if( ( mode != "inspect" && p != target ) || !here.inbounds( p ) ||
+                    std::max( std::abs( avatar_pos.x() - p.x() ), std::abs( avatar_pos.y() - p.y() ) ) < 5 ) {
+                    continue;
+                }
+                const auto local = here.get_bub( p );
+                const auto offset = project_remain<coords::sm>( p.xy() ).remainder;
+                const submap *sm = MAPBUFFER.lookup_submap( project_to<coords::sm>( p ) );
+                if( !sm || !offscreen::wild::fuel( p, *sm, offset ) ||
+                    get_creature_tracker().creature_at<Creature>( p ) ) {
+                    continue;
+                }
+                if( mode == "extinguish" ) {
+                    if( !here.has_field_at( local, fd_fire ) ) {
+                        continue;
+                    }
+                    here.remove_field( local, fd_fire );
+                } else if( sm->get_field( offset ).field_count() != 0 ||
+                           ( mode == "ignite" && !here.add_field( local, fd_fire, 1 ) ) ) {
+                    continue;
+                }
+                target = p;
+                valid = true;
+                break;
+            }
+        }
+        if( !valid ) {
+            respond( id, "unavailable", &ctxt );
+            return nullptr;
+        }
+        record( "command", "wildfire:" + mode + ":" + target.to_string(), "ok", ++serial );
+        std::ostringstream buffer;
+        JsonOut out( buffer );
+        out.start_object();
+        out.member( "status", "ok" );
+        out.member( "position", target );
+        out.member( "burning", here.has_field_at( here.get_bub( target ), fd_fire ) );
+        out.end_object();
+        server::reply( id, buffer.str() );
         return nullptr;
     }
     if( action == "watch" || action == "unwatch" ) {

@@ -70,6 +70,9 @@ def main():
             cmd.add_argument("context")
         cmd.add_argument("name")
     sub.add_parser("move").add_argument("direction")
+    wildfire = sub.add_parser("wildfire", help="测试用例内选择草地、点火或扑灭单格明火")
+    wildfire.add_argument("mode", choices=("inspect", "ignite", "extinguish"))
+    wildfire.add_argument("position", type=int, nargs="*", metavar="XYZ")
     watch = sub.add_parser("watch", help="在地图和日志中标记对象")
     watch.add_argument("slot", choices="ABC")
     watch.add_argument("type", choices=("player", "npc", "monster", "fire"))
@@ -88,6 +91,10 @@ def main():
             from cdda_session import manage
             print(manage(request, **args))
             return 0
+        if args["action"] == "wildfire":
+            if len(args["position"]) != (0 if args["mode"] == "inspect" else 3):
+                parser.error("inspect 无需坐标，点火和扑灭需要三个绝对坐标")
+            args["session"] = request(args["port"], "events")["session"]
         if args["action"] == "debug":
             state = request(args["port"], "events")
             if state.get("debug_id") != args["debug_id"]:

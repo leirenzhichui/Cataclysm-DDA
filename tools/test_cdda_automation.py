@@ -50,6 +50,13 @@ class DebugLog(unittest.TestCase):
         for label in ("城镇撤离", "本格带走 1 堆，上限 4 堆", "途中发现  东", "失效 3", "含折返 20", "沿路"):
             self.assertIn(label, text)
 
+        sample.update(wild=dict(habitat="forest", enabled=True, source="traffic", origin=[1, 1, 0],
+                                road=[2, 3, 0], minute=4365, tracks=3, burned=0, recovered=1,
+                                remaining=1, cancelled=1, animals=1, marks=[[1, 3, 4365, 0]]))
+        for label in ("林地", "踩踏 3 格", "待恢复 1 格", "取消 1 格", "(1,3)"):
+            self.assertIn(label, region_text(sample))
+        self.assertIn("扑灭火源", describe("wildfire:extinguish:(4, 3, 0)"))
+
     def test_input_labels(self):
         self.assertEqual(describe("do:换弹"), "换弹")
         self.assertEqual(describe("choose:等待"), "选择 等待")
