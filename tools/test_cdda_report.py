@@ -26,6 +26,20 @@ class ReportTests(unittest.TestCase):
     def pages(self):
         return self.rec.update(self.reply)
 
+    def test_verified_teleports(self):
+        self.send("start", "落点", checks=["teleports=2", "redirects=1", "teleport_blocked=1", "blocked=0"])
+        self.send("note", "原定位置", status="arrived")
+        self.send("note", "附近落点", status="redirected")
+        self.send("note", "退回原地", status="blocked")
+        self.send("end")
+        self.assertIn("通过 4 项", self.pages()["测试报告"])
+
+    def test_unexpected_teleport_failure_cannot_pass(self):
+        self.send("start", "核验失败", checks=["errors=0"])
+        self.send("note", "无法落地", status="blocked")
+        self.send("end")
+        self.assertIn("失败 1 项", self.pages()["测试报告"])
+
     def test_migration_receipt(self):
         self.send("start", "迁居", checks=["arrivals=1", "collected=1", "migration_blocked=0"])
         self.send("linked", "迁入", effect="arrivals", actor="n6", occurred=self.turn)

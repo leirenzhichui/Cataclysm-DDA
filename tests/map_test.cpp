@@ -13,6 +13,7 @@
 #include "cata_catch.h"
 #include "cata_scope_helpers.h"
 #include "coordinates.h"
+#include "creature_tracker.h"
 #include "cuboid_rectangle.h"
 #include "enums.h"
 #include "game.h"
@@ -24,11 +25,13 @@
 #include "map_helpers.h"
 #include "map_scale_constants.h"
 #include "map_selector.h"
+#include "mapgen_helpers.h"
 #include "monster.h"
 #include "pocket_type.h"
 #include "point.h"
 #include "ret_val.h"
 #include "submap.h"
+#include "teleport.h"
 #include "type_id.h"
 #include "units.h"
 #include "value_ptr.h"
@@ -182,6 +185,102 @@ void map::check_submap_active_item_consistency()
         CAPTURE( rel );
         CHECK( map.contains( rel.xy() ) );
     }
+}
+
+TEST_CASE( "overmap_landing_is_checked_after_spawns", "[map][relocation]" )
+{
+    clear_map();
+    map &here = get_map();
+    avatar &u = get_avatar();
+    u.setpos( here, tripoint_bub_ms( HALF_MAPSIZE_X + 6, HALF_MAPSIZE_Y + 6, 0 ) );
+    const tripoint_abs_ms start = u.pos_abs();
+    const tripoint_abs_sm origin = here.get_abs_sub();
+    const tripoint_abs_omt target = u.pos_abs_omt() + point::east;
+    const tripoint_abs_ms preferred = project_to<coords::ms>( target ) + point( 6, 6 );
+    const tripoint_bub_ms tile = here.get_bub( preferred );
+    REQUIRE( here.inbounds( tile ) );
+    SECTION( "the same local coordinates on a new map need fresh visibility" ) {
+        here.build_map_cache( 0 );
+        here.update_visibility_cache( 0 );
+        REQUIRE_FALSE( here.get_visibility_variables_cache().visibility_cache_dirty );
+        REQUIRE( g->place_player_overmap( target ) );
+        CHECK( u.pos_abs() == preferred );
+        CHECK( here.get_visibility_variables_cache().visibility_cache_dirty );
+        REQUIRE( g->place_player_overmap( project_to<coords::omt>( start ) ) );
+    }
+    SECTION( "occupied landing does not displace the monster" ) {
+        REQUIRE( g->place_critter_at( mtype_id( "mon_zombie" ), tile ) );
+        REQUIRE( g->place_player_overmap( target ) );
+        CHECK( u.pos_abs_omt() == target );
+        CHECK( here.inbounds( u.pos_abs() ) );
+        CHECK( u.pos_abs() != preferred );
+        CHECK( get_creature_tracker().creature_at<monster>( preferred ) != nullptr );
+        REQUIRE( g->place_player_overmap( project_to<coords::omt>( start ) ) );
+    }
+    SECTION( "no landing restores the original bubble" ) {
+        for( const tripoint_bub_ms &p : here.points_in_radius( tile, 6 ) ) {
+            here.ter_set( p, ter_id( "t_wall" ) );
+        }
+        REQUIRE_FALSE( g->place_player_overmap( target ) );
+        CHECK( here.get_abs_sub() == origin );
+        CHECK( u.pos_abs() == start );
+        CHECK( here.inbounds( u.pos_abs() ) );
+        CHECK_FALSE( g->place_player_overmap( tripoint_abs_omt( target.xy(), OVERMAP_HEIGHT + 1 ) ) );
+        CHECK( here.get_abs_sub() == origin );
+    }
+    SECTION( "a rejected long-distance safe teleport also restores the bubble" ) {
+        const tripoint_abs_omt far = target + point( 7, 0 );
+        const tripoint_abs_ms wall = project_to<coords::ms>( far ) + point( 6, 6 );
+        tinymap tm;
+        tm.load( far, false );
+        tm.ter_set( tm.get_omt( wall ), ter_id( "t_wall" ) );
+        REQUIRE_FALSE( here.inbounds( wall ) );
+        CHECK_FALSE( teleport::teleport_to_point( u, here.get_bub( wall ), true, false, false ) );
+        CHECK( here.get_abs_sub() == origin );
+        CHECK( u.pos_abs() == start );
+        CHECK( here.inbounds( u.pos_abs() ) );
+    }
+    SECTION( "open air on a different level is not a landing" ) {
+        const tripoint_abs_omt high( target.xy(), 1 );
+        for( const tripoint_bub_ms &p : here.points_in_radius( tile + tripoint::above, 6 ) ) {
+            here.ter_set( p, ter_id( "t_open_air" ) );
+        }
+        REQUIRE_FALSE( g->place_player_overmap( high ) );
+        CHECK( here.get_abs_sub() == origin );
+        CHECK( u.pos_abs() == start );
+    }
+}
+
+TEST_CASE( "burned_upper_floor_skips_air_only", "[mapgen][relocation]" )
+{
+    clear_map();
+    map &here = get_map();
+    const tripoint_abs_omt site( get_avatar().pos_abs_omt().xy(), 1 );
+    const tripoint_bub_ms top = here.get_bub( project_to<coords::ms>( site ) );
+    const furn_id weed( "f_fireweed" );
+    int blooms = 0;
+    for( int pass = 0; pass < 12; ++pass ) {
+        for( int y = 0; y < 2 * SEEY; ++y ) {
+            for( int x = 0; x < 2 * SEEX; ++x ) {
+                const tripoint_bub_ms p = top + point( x, y );
+                REQUIRE( here.inbounds( p ) );
+                here.furn_set( p, furn_id( "f_null" ) );
+                here.ter_set( p, ter_id( x % 2 ? "t_rock_floor" : "t_open_air" ) );
+            }
+        }
+        manual_update_mapgen( site, update_mapgen_id( "mx_point_burned_ground" ) );
+        for( int y = 0; y < 2 * SEEY; ++y ) {
+            for( int x = 0; x < 2 * SEEX; ++x ) {
+                const tripoint_bub_ms p = top + point( x, y );
+                if( x % 2 == 0 ) {
+                    CHECK( here.furn( p ) != weed );
+                } else if( here.furn( p ) == weed ) {
+                    ++blooms;
+                }
+            }
+        }
+    }
+    CHECK( blooms > 0 );
 }
 
 TEST_CASE( "place_player_can_safely_move_multiple_submaps" )

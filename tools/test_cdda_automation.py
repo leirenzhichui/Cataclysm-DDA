@@ -210,6 +210,9 @@ class LocalController(unittest.TestCase):
         self.assertEqual(self.send("case-start", **data)["status"], "ok")
         try:
             self.assertEqual(self.send("case-start", **data)["status"], "wrong_context")
+            for pos in ([0, 0, 11], [0, 0, -11], [1000001, 0, 0]):
+                self.assertEqual(self.send("teleport", session=before["session"], position=pos)["status"], "invalid")
+            self.assertEqual(self.send("teleport", session="stale", position=[0, 0, 0])["status"], "wrong_context")
             self.assertEqual(self.send("state")["turn"], before["turn"])
             entries = self.send("events", session=before["session"], since=before["cursor"])
             self.assertTrue(entries["testing"])
@@ -309,6 +312,7 @@ class LocalController(unittest.TestCase):
 
     def test_fixture_requires_active_case(self):
         state = self.send("events")
+        self.assertEqual(self.send("teleport", position=[0, 0, 0], session=state["session"])["status"], "wrong_context")
         for mode in ("fire", "gunfire", "duel", "monsters", "home"):
             reply = self.send("encounter", mode=mode, session=state["session"])
             self.assertEqual(reply["status"], "wrong_context")
