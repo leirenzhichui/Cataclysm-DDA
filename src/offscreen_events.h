@@ -17,7 +17,8 @@ class item;
 namespace offscreen
 {
 // Only progress is stored here. Health, inventory and positions stay on the real creatures.
-enum class tactic : int { approach, melee, shoot, retreat, pursue, investigate, evacuate, shelter };
+enum class tactic : int { approach, melee, shoot, retreat, pursue, investigate, evacuate, shelter,
+                          survey, migrate, search, settled, scouted };
 
 struct action {
     std::string target;

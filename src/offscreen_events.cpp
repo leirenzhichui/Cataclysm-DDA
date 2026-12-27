@@ -256,12 +256,14 @@ void load( const JsonObject &obj )
                 continue; // An older record without positions cannot establish continued contact.
             }
             const int kind = a.get_int( 4 );
-            if( kind < 0 || kind > static_cast<int>( tactic::shelter ) ) {
+            if( kind < 0 || kind > static_cast<int>( tactic::scouted ) ) {
                 continue;
             }
             auto &state = c.actions[a.get_string( 0 )];
             if( version >= 2 && a.size() >= 10 ) {
-                state.duration = std::clamp( a.get_int( 8 ), 1, 30 );
+                const int maximum = kind == static_cast<int>( tactic::survey ) ? 1800 :
+                                    kind == static_cast<int>( tactic::search ) ? 600 : 30;
+                state.duration = std::clamp( a.get_int( 8 ), 1, maximum );
                 state.weapon = a.get_string( 9 );
             }
             state.target = a.get_string( 1 );

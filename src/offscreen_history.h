@@ -12,6 +12,7 @@
 class JsonObject;
 class JsonOut;
 class submap;
+class item;
 
 namespace offscreen::history
 {
@@ -50,6 +51,9 @@ site identify( const tripoint_abs_omt &pos, const std::string &terrain, int rota
 std::vector<int> visit_days( const site &place, unsigned seed, int days );
 result resolve( const site &place, const tripoint_abs_omt &pos, const footprint &parts,
                 unsigned seed, int days );
+// Only mark unclaimed food at a verified, unmodified site or in a test fixture.
+void mark_food( item &it, const tripoint_abs_ms &pos, int index );
+bool original_food( const item &it, const tripoint_abs_ms &pos );
 void remember( const tripoint_abs_omt &pos );
 bool is_start( const tripoint_abs_omt &pos );
 void protect_start( const tripoint_abs_omt &pos );

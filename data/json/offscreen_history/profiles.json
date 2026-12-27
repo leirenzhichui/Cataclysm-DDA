@@ -144,7 +144,16 @@
       "megastore_2_1_0",
       "megastore_2_2_0",
       "s_grocery",
-      "s_grocery_1"
+      "s_grocery_1",
+      "s_butcher",
+      "s_butcher_1",
+      "s_butcher_2",
+      "s_diner",
+      "s_pizza_parlor",
+      "s_pizza_parlor_1",
+      "s_restaurant_coffee",
+      "s_restaurant_coffee_1",
+      "s_restaurant_coffee_2"
     ],
     "properties": {
       "resource_richness": 90,

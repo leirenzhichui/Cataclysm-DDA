@@ -825,6 +825,26 @@ static void describe( JsonOut &out, const tripoint_abs_omt &pos, const record &r
     }
 }
 
+static bool portable_food( const item &it )
+{
+    return supplies( it ) && it.is_food() && !it.is_medication() && !it.count_by_charges() &&
+           !it.made_of( phase_id::LIQUID ) && !it.rotten() && it.all_items_ptr().empty() &&
+           !it.has_var( "__offscreen_transfer" );
+}
+
+void mark_food( item &it, const tripoint_abs_ms &pos, int index )
+{
+    if( portable_food( it ) ) {
+        it.set_var( "__offscreen_stock", pos.to_string() + "/" + std::to_string( index ) );
+    }
+}
+
+bool original_food( const item &it, const tripoint_abs_ms &pos )
+{
+    return it.has_var( "__offscreen_stock" ) && portable_food( it ) &&
+           it.get_var( "__offscreen_stock" ).find( pos.to_string() + "/" ) == 0;
+}
+
 void arrive( const tripoint_abs_omt &pos )
 {
     if( anomaly::protected_core( pos ) ) {
@@ -884,6 +904,16 @@ void arrive( const tripoint_abs_omt &pos )
             }
             row.outcome = execute( row.profile_id.empty() ? row.place : now, pos, parts,
                                    g->get_seed(), days, row.waves, row.regional, row.extended );
+            if( now.loot && now.kind != profile::perimeter && loc.type.source == "dda" &&
+                get_option<bool>( "OFFSCREEN_SCAVENGE" ) ) {
+                const auto origin = project_to<coords::ms>( pos );
+                for( int i = 0; i < size; ++i ) {
+                    int index = 0;
+                    for( item &it : part( parts, i ).get_items( local( i ) ) ) {
+                        mark_food( it, origin + xy( i ), index++ );
+                    }
+                }
+            }
         }
     }
     row.through = to_turn<int>( calendar::turn );

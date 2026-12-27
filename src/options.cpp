@@ -2809,6 +2809,14 @@ void options_manager::add_options_world_default()
              to_translation( "Continue simplified movement, combat and fire spread outside the reality bubble.  Creatures may die and buildings may burn while you are away." ),
              true
            );
+        add( "OFFSCREEN_NPC_CONFLICT", page_id, to_translation( "Distant NPC conflicts" ),
+             to_translation( "Hostile NPCs can fight one another outside the reality bubble." ), true );
+        add( "OFFSCREEN_MONSTER_CONFLICT", page_id, to_translation( "Distant monster conflicts" ),
+             to_translation( "Hostile monsters can approach and attack each other on known terrain." ), true );
+        add( "OFFSCREEN_MIGRATION", page_id, to_translation( "Distant survivors seek homes" ),
+             to_translation( "After half an hour of calm, idle survivors can move into nearby rooms." ), true );
+        add( "OFFSCREEN_SCAVENGE", page_id, to_translation( "Distant survivors gather food" ),
+             to_translation( "Survivors can collect unclaimed, verified food from their surroundings." ), true );
         add( "OFFSCREEN_GUNFIRE", page_id, to_translation( "Investigate distant gunfire" ),
              to_translation( "Nearby hostile monsters can walk toward shots fired outside the reality bubble." ),
              true

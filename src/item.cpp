@@ -6781,6 +6781,10 @@ void item::on_pickup( Character &p )
     if( p.is_fake() ) {
         return;
     }
+    // Once carried, this can never be mistaken for untouched mapgen stock.
+    if( has_var( "__offscreen_stock" ) ) {
+        erase_var( "__offscreen_stock" );
+    }
     // if game is loaded - don't want ownership assigned during char creation
     if( get_player_character().getID().is_valid() ) {
         handle_pickup_ownership( p );
