@@ -6,6 +6,7 @@
 #include <tuple>
 
 #include "activity_actor_definitions.h"
+#include "animal_needs.h"
 #include "avatar.h"
 #include "basecamp.h"
 #include "faction.h"
@@ -29,6 +30,7 @@
 #include "memory_fast.h"
 #include "mongroup.h"
 #include "monster.h"
+#include "mtype.h"
 #include "npc.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
@@ -393,6 +395,152 @@ TEST_CASE( "offscreen_pursuit_crosses_back_into_the_bubble", "[offscreen][overma
     overmap_buffer.process_offscreen( here.get_abs( edge ) );
     CHECK( om.monster_map.empty() );
     CHECK( get_creature_tracker().creature_at<monster>( edge ) != nullptr );
+}
+
+TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    override_option needs( "OFFSCREEN_ANIMAL_NEEDS", "true" );
+    std::stringstream original;
+    JsonOut state( original );
+    offscreen::save( state );
+    offscreen::clear();
+    on_out_of_scope reset_events( [&]() {
+        const JsonValue value = json_loader::from_string( original.str() );
+        offscreen::load( value.get_object() );
+    } );
+    const tripoint_abs_sm pos = get_map().get_abs_sub() + point( MAPSIZE + 10, 0 );
+    const tripoint_abs_ms start = project_to<coords::ms>( pos ) + point( 3, 4 );
+    overmap &om = overmap_buffer.get( project_to<coords::om>( pos.xy() ) );
+    restore_on_out_of_scope restore_monsters( std::move( om.monster_map ) );
+    restore_on_out_of_scope restore_schedule( std::move( om.offscreen_updates ) );
+    submap &sm = remote_ground( pos );
+    restore_on_out_of_scope restore_sm( std::move( sm ) );
+    sm = submap();
+    sm.set_all_ter( dirt.id() );
+    const time_point began = calendar::turn;
+    const auto place = [&]( const std::string &id, int dx ) -> monster & {
+        monster animal( mtype_id{ id } );
+        animal.spawn( start + point( dx, 0 ) );
+        animal.on_unload();
+        overmap_buffer.despawn_monster( animal );
+        for( auto &entry : om.monster_map ) {
+            if( entry.second.pos_abs() == start + point( dx, 0 ) ) {
+                return entry.second;
+            }
+        }
+        FAIL( "Animal was not stored" );
+        return om.monster_map.begin()->second;
+    };
+    const auto advance = [&]( time_duration elapsed ) {
+        calendar::turn += elapsed;
+        overmap_buffer.resume_submap( pos, sm );
+        overmap_buffer.track_offscreen( pos );
+    };
+    using animal_needs::inspect;
+    using animal_needs::diet;
+    const ter_str_id grass( "t_grass" );
+    const ter_str_id grazed( "t_grass_grazed" );
+    const point_sm_ms pen( 3, 4 );
+    SECTION( "typed animals only and no simulation when disabled" ) {
+        monster &rabbit = place( "mon_rabbit", 0 );
+        CHECK( inspect( rabbit ).kind == diet::herbivore );
+        CHECK( inspect( monster( zombie ) ).kind == diet::none );
+        override_option disabled( "OFFSCREEN_ANIMAL_NEEDS", "false" );
+        CHECK_FALSE( animal_needs::managed( rabbit ) );
+        advance( 30_days );
+        CHECK_FALSE( rabbit.is_dead() );
+    }
+    SECTION( "local and distant time share one remainder across a save" ) {
+        monster local( mtype_id( "mon_rabbit" ) );
+        local.spawn( start );
+        animal_needs::arrive( local );
+        calendar::turn += 6_hours - 1_seconds;
+        local.on_unload();
+        overmap_buffer.despawn_monster( local );
+        monster &animal = om.monster_map.begin()->second;
+        CHECK( inspect( animal ).fullness == 100 );
+        advance( 1_seconds );
+        REQUIRE( inspect( animal ).fullness == 75 );
+        advance( 6_hours );
+        CHECK( inspect( animal ).fullness == 50 );
+        std::stringstream serialized;
+        JsonOut out( serialized );
+        animal.serialize( out );
+        monster loaded;
+        const JsonValue value = json_loader::from_string( serialized.str() );
+        loaded.deserialize( value.get_object() );
+        animal_needs::arrive( loaded );
+        animal_needs::local_turn( loaded );
+        CHECK( inspect( loaded ).fullness == 50 );
+        calendar::turn += 6_hours;
+        animal_needs::local_turn( loaded );
+        CHECK( inspect( loaded ).fullness == 25 );
+        animal_needs::fed( loaded, calendar::turn );
+        CHECK( inspect( loaded ).fullness == 75 );
+    }
+    SECTION( "move to one real patch and stop when eaten" ) {
+        monster &rabbit = place( "mon_rabbit", 0 );
+        sm.set_ter( pen + point( 3, 0 ), grass.id() );
+        advance( 12_hours );
+        CHECK( rabbit.pos_abs() == start + point::east );
+        CHECK( inspect( rabbit ).fullness == 50 );
+        advance( 20_minutes - 1_seconds );
+        CHECK( sm.get_ter( pen + point( 3, 0 ) ) == grass );
+        advance( 1_seconds );
+        REQUIRE( sm.get_ter( pen + point( 3, 0 ) ) == grazed );
+        CHECK( inspect( rabbit ).fullness == 100 );
+        advance( 2_days );
+        CHECK( inspect( rabbit ).reserve < 100 );
+    }
+    SECTION( "sealed rabbit cannot eat through a wall and dies at its actual deadline" ) {
+        monster &rabbit = place( "mon_rabbit", 0 );
+        sm.set_all_ter( solid.id() );
+        sm.set_ter( pen, dirt.id() );
+        sm.set_ter( pen + point( 2, 0 ), grass.id() );
+        advance( 4_days - 1_seconds );
+        REQUIRE_FALSE( rabbit.is_dead() );
+        CHECK( inspect( rabbit ).fullness == 0 );
+        advance( 7300_days );
+        CHECK( rabbit.is_dead() );
+        CHECK( offscreen::death_time( rabbit ) == began + 4_days );
+        CHECK( sm.get_ter( pen + point( 2, 0 ) ) == grass );
+    }
+    SECTION( "one matching feed portion, favorite preserved" ) {
+        monster &hen = place( "mon_chicken", 0 );
+        REQUIRE( inspect( hen ).kind == diet::omnivore );
+        auto &pile = sm.get_items( pen );
+        item feed( itype_id( "kernels" ), calendar::turn, 1 );
+        pile.insert( feed );
+        feed.is_favorite = true;
+        pile.insert( feed );
+        advance( 12_hours );
+        CHECK( inspect( hen ).fullness == 100 );
+        REQUIRE( pile.size() == 1 );
+        CHECK( pile.begin()->is_favorite );
+        advance( 12_hours );
+        CHECK( inspect( hen ).fullness == 50 );
+        CHECK( pile.size() == 1 );
+    }
+    SECTION( "only a hungry wolf hunts and a kill feeds it once" ) {
+        override_option combat( "OFFSCREEN_MONSTER_CONFLICT", "true" );
+        monster &wolf = place( "mon_wolf", 0 );
+        monster &rabbit = place( "mon_wild_rabbit", 1 );
+        REQUIRE( inspect( wolf ).kind == diet::carnivore );
+        CHECK_FALSE( animal_needs::hunting( wolf, rabbit ) );
+        advance( 12_hours );
+        REQUIRE_FALSE( rabbit.is_dead() );
+        REQUIRE( animal_needs::hunting( wolf, rabbit ) );
+        advance( 29_seconds );
+        CHECK( rabbit.get_hp() == rabbit.get_hp_max() );
+        advance( 31_seconds );
+        REQUIRE( rabbit.is_dead() );
+        CHECK( inspect( wolf ).fullness == 100 );
+        advance( 6_hours );
+        animal_needs::kill( wolf, rabbit, calendar::turn );
+        CHECK( inspect( wolf ).fullness == 75 );
+    }
 }
 
 TEST_CASE( "offscreen_survival", "[offscreen][overmap][survival]" )
@@ -1274,6 +1422,49 @@ TEST_CASE( "offscreen_survival", "[offscreen][overmap][survival]" )
         CHECK( who->marked_for_death );
         CHECK( who->pos_abs() == start );
     }
+}
+
+TEST_CASE( "offscreen_wolf_revives_only_once", "[offscreen][overmap][animal]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option revive( "ZOMBIFY_INTO_ENABLED", "true" );
+    clear_map();
+    // The test harness leaves the world in the startup phase, where
+    // game::revive_corpse refuses to place monsters on a partial map.
+    restore_on_out_of_scope restore_startup( g->new_game );
+    g->new_game = false;
+    map &here = get_map();
+    const tripoint_bub_ms square = get_avatar().pos_bub() == tripoint_bub_ms( 61, 61, 0 ) ?
+                                   tripoint_bub_ms( 62, 61, 0 ) : tripoint_bub_ms( 61, 61, 0 );
+    here.ter_set( square, dirt.id() );
+    on_out_of_scope cleanup( [&]() {
+        here.i_clear( square );
+        clear_creatures();
+    } );
+    // The ordinary corpse burn roll can fail even for an unburnt body.
+    // Retry independent deaths only until the first successful revival.
+    const time_point died = calendar::turn;
+    calendar::turn += 30_days;
+    const monster *revived = nullptr;
+    for( int attempt = 0; !revived && attempt < 5; ++attempt ) {
+        here.i_clear( square );
+        monster wolf( mtype_id( "mon_wolf" ) );
+        wolf.spawn( here.get_abs( square ) );
+        wolf.set_hp( 0 );
+        offscreen::record_death( wolf, died );
+        REQUIRE( offscreen::death_time( wolf ) == died );
+        wolf.die( &here, nullptr );
+        revived = get_creature_tracker().creature_at<monster>( square );
+    }
+    REQUIRE( revived );
+    CHECK( revived->type->id == mtype_id( "mon_zolf" ) );
+    for( const item &body : here.i_at( square ) ) {
+        CHECK_FALSE( body.is_corpse() );
+    }
+    calendar::turn += 335_days;
+    here.process_items();
+    CHECK( get_creature_tracker().creature_at<monster>( square ) == revived );
+    CHECK( g->num_creatures() == 2 );
 }
 
 TEST_CASE( "offscreen_next_day_handoff", "[offscreen][overmap][survival]" )
