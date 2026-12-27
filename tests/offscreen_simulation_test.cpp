@@ -444,6 +444,162 @@ TEST_CASE( "offscreen_survival", "[offscreen][overmap][survival]" )
     gun.ammo_set( itype_id( "9mm" ), 2 );
     REQUIRE( gun.ammo_remaining() == 2 );
     who->set_wielded_item( gun );
+    SECTION( "gunfire alerts an existing listener only after a shot" ) {
+        override_option noise( "OFFSCREEN_GUNFIRE", "true" );
+        spawn( -1 );
+        spawn( 9 );
+        const auto found = std::find_if( om.monster_map.begin(), om.monster_map.end(),
+        [&]( const auto &pair ) {
+            return pair.second.pos_abs() == start + point( 9, 0 );
+        } );
+        REQUIRE( found != om.monster_map.end() );
+        auto &listener = found->second;
+        const auto initial = listener.pos_abs();
+        const auto id = offscreen::identity( listener );
+        const auto dest = listener.pos_abs_sm();
+        const auto actions = [&]() -> auto & {
+            return offscreen::progress( dest, calendar::turn ).actions;
+        };
+        advance( 29_seconds );
+        REQUIRE( listener.pos_abs() == initial );
+        CHECK_FALSE( actions().count( id ) );
+        SECTION( "late obstruction cancels a route already in progress" ) {
+            advance( 1_seconds );
+            REQUIRE( actions().count( id ) );
+            for( int y = 0; y < SEEY; ++y ) {
+                east.set_ter( point_sm_ms( 6, y ), solid.id() );
+            }
+            advance( 20_seconds );
+            CHECK( listener.pos_abs() == initial );
+            CHECK_FALSE( actions().count( id ) );
+        }
+        SECTION( "a listener continues when the first shot spent the last round" ) {
+            who->get_wielded_item()->ammo_set( itype_id( "9mm" ), 1 );
+            advance( 1_seconds );
+            REQUIRE( who->get_wielded_item()->ammo_remaining() == 0 );
+            REQUIRE( actions().count( id ) );
+            advance( time_duration::from_turns( actions().at( id ).duration ) );
+            CHECK( listener.pos_abs() == initial + point::west );
+        }
+        SECTION( "a closed wall prevents dispatch" ) {
+            for( int y = 0; y < SEEY; ++y ) {
+                east.set_ter( point_sm_ms( 6, y ), solid.id() );
+            }
+            advance( 1_seconds );
+            CHECK_FALSE( actions().count( id ) );
+        }
+        SECTION( "disabled sound does not cancel real combat" ) {
+            override_option quiet( "OFFSCREEN_GUNFIRE", "false" );
+            advance( 1_seconds );
+            CHECK( who->get_wielded_item()->ammo_remaining() == 1 );
+            CHECK_FALSE( actions().count( id ) );
+        }
+        SECTION( "progress survives serialization and only contact starts a new attack" ) {
+            advance( 1_seconds );
+            REQUIRE( actions().count( id ) );
+            CHECK( actions().at( id ).kind == offscreen::tactic::investigate );
+            REQUIRE( listener.pos_abs() == initial );
+            const int seconds = actions().at( id ).duration;
+            advance( time_duration::from_turns( seconds - 1 ) );
+            REQUIRE( listener.pos_abs() == initial );
+            std::ostringstream data;
+            JsonOut writer( data );
+            offscreen::save( writer );
+            offscreen::load( json_loader::from_string( data.str() ).get_object() );
+            REQUIRE( actions().at( id ).seconds == seconds - 1 );
+            advance( 1_seconds );
+            CHECK( listener.pos_abs() == initial + point::west );
+            advance( time_duration::from_turns( 2 * seconds + 1 ) );
+            CHECK( listener.pos_abs() == initial + point( -3, 0 ) );
+            REQUIRE( actions().count( id ) );
+            CHECK( actions().at( id ).kind == offscreen::tactic::pursue );
+            CHECK( who->get_part_hp_cur( body_part_torso ) > 0 );
+            CHECK( om.monster_map.size() == 2 );
+        }
+    }
+    SECTION( "a fresh shot redirects a real wandering group without adding monsters" ) {
+        override_option wandering( "WANDER_SPAWNS", "true" );
+        override_option sound( "OFFSCREEN_HORDE_SOUND", "true" );
+        const auto location = pos + point( 2, 0 );
+        mongroup group( mongroup_id( "GROUP_ZOMBIE" ), location, 0 );
+        group.horde = true;
+        group.monsters.emplace_back( zombie );
+        om.debug_force_add_group( group );
+        spawn( -1 );
+        advance( 29_seconds );
+        const auto groups = overmap_buffer.groups_at( location );
+        REQUIRE_FALSE( groups.empty() );
+        auto *horde = groups.back();
+        on_out_of_scope cleanup( [&]() {
+            horde->clear();
+        } );
+        REQUIRE( horde->target == location.xy() );
+        SECTION( "recent shot" ) {
+            advance( 1_seconds );
+            CHECK( horde->target == pos.xy() );
+            CHECK( horde->interest > 0 );
+        }
+        SECTION( "disabled group signal" ) {
+            override_option disabled( "OFFSCREEN_HORDE_SOUND", "false" );
+            advance( 1_seconds );
+            CHECK( horde->target == location.xy() );
+        }
+        SECTION( "do not wake a current group with yesterday's sound" ) {
+            advance( 1_days );
+            CHECK( horde->target == location.xy() );
+        }
+        CHECK( horde->monsters.size() == 1 );
+        CHECK( om.monster_map.size() == 1 );
+    }
+    SECTION( "a fire-only submap due first also wakes a neighboring resident" ) {
+        override_option evacuate( "OFFSCREEN_ESCAPE", "true" );
+        who->mission = NPC_MISSION_NULL;
+        who->spawn_at_precise( start + point::east );
+        overmap_buffer.track_offscreen( pos + point::east );
+        east.set_ter( point_sm_ms( 1, 5 ), floor_wood.id() );
+        REQUIRE( sm.get_field( point_sm_ms( SEEX - 1, 5 ) ).add_field( fd_fire, 1 ) );
+        ++sm.field_count;
+        advance( 10_seconds );
+        CHECK( who->pos_abs() == start + point( 2, 0 ) );
+    }
+    SECTION( "a civilian escapes a nearby fire through a real ordinary door" ) {
+        override_option evacuate( "OFFSCREEN_ESCAPE", "true" );
+        who->mission = NPC_MISSION_NULL;
+        sm.set_all_ter( solid.id() );
+        east.set_all_ter( solid.id() );
+        const point_sm_ms fire( SEEX - 2, 5 );
+        sm.set_ter( fire, dirt.id() );
+        sm.set_ter( point_sm_ms( SEEX - 1, 5 ), dirt.id() );
+        REQUIRE( sm.get_field( fire ).add_field( fd_fire, 1 ) );
+        ++sm.field_count;
+        const point_sm_ms door( 0, 5 );
+        east.set_ter( door, ter_str_id( "t_door_c" ).id() );
+        east.set_ter( point_sm_ms( 1, 5 ), floor_wood.id() );
+        const auto id = who->getID();
+        advance( 1_seconds );
+        REQUIRE( who->pos_abs() == start );
+        SECTION( "opening leaves a durable trace and the same survivor" ) {
+            advance( 1_days );
+            CHECK( who->pos_abs() == start + point( 2, 0 ) );
+            CHECK( east.get_ter( door ) == ter_str_id( "t_door_o" ).id() );
+            CHECK( overmap_buffer.find_npc( id ).get() == who.get() );
+            CHECK_FALSE( who->marked_for_death );
+            CHECK( who->get_wielded_item()->ammo_remaining() == 2 );
+        }
+        SECTION( "the planned exit catches fire before the first step" ) {
+            REQUIRE( east.get_field( door ).add_field( fd_fire, 1 ) );
+            ++east.field_count;
+            advance( 20_seconds );
+            CHECK( who->pos_abs() == start );
+            CHECK( east.get_ter( door ) == ter_str_id( "t_door_c" ).id() );
+        }
+        SECTION( "a locked entrance stays locked" ) {
+            east.set_ter( door, ter_str_id( "t_door_locked" ).id() );
+            advance( 20_seconds );
+            CHECK( who->pos_abs() == start );
+            CHECK( east.get_ter( door ) == ter_str_id( "t_door_locked" ).id() );
+        }
+    }
     SECTION( "cross-boundary shot waits for its deadline and consumes a real round" ) {
         monster &z = spawn( 4 );
         const int before = z.get_hp();
