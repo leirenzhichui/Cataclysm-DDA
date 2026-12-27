@@ -106,6 +106,21 @@ python tools/cdda_automation.py --port 18889 read-log
 
 跨区交战时，跟踪对象页注明实际发生时间、后台或补算、轮次和处理时间。若攻击者与受击者分别标记为 B、C，同一次攻击按动作编号只展示和计数一次，原始 CSV 保留双方记录。双方各攻击一次时 attacks 等于 2。后台模拟 CSV 另记待处理秒数和关闭期间秒数。
 
+### P4 关联事件测试
+
+**只在可丢弃的存档副本操作。** 先在地面空地用 `case-start` 开始测试，再从正常游戏界面发出下表中的指令。CLI 自动带上当前会话。场景会真实创建角色、物品或建筑并修改存档，结束用例不会撤销。若返回 `unavailable`，先检查附近是否有足够的空地和视野。
+
+| 命令 | 场景和返回的绝对坐标 |
+|---|---|
+| `python tools/cdda_automation.py --port 18889 encounter gunfire` | `npc` 为持两发子弹的守卫，`near` 为距守卫一格的残血丧尸，`far` 为九格外的普通丧尸 |
+| `python tools/cdda_automation.py --port 18889 encounter fire` | `npc` 为居民，`near` 为邻近火源，`far` 为东侧小屋内部。小屋在 3×3 空地上放置墙、普通木门与地板 |
+
+用 `watch` 标记可见的角色和火源。新墙挡住视线时先移动到能看到居民的方向。离开泡泡，分别在 29 秒、开枪后和次日回来核对。可同时观察“跟踪对象”和“后台模拟”，后者的事件按实际发生秒显示，另列处理时间。命令窗口关闭时游戏规则相同。
+
+`关联事件.csv` 保存参与者或声源编号、发生时间、位置与目标。用例可以检查 `listeners`（循声出发次数）、`investigating`（循声步数）、`contacts`（发现敌人）、`stopped`（停止循声）、`hordes`（尸潮转向）、`escape`（开始避险）、`blocked`（避险受阻）、`evacuating`（移动步数）、`doors`（开门）、`sheltered`（入室避险）。这些是整个用例的事件数，不按标记重复计数。射击与耗弹仍按已标记的战斗统计。
+
+### 地区历史测试
+
 P3.2 支持 `evac_waves`、`evac_buildings` 和 `evac_removed`，分别统计本用例已落地的撤离波次、每波实际搜索的建筑数合计、撤离带走的堆数。同一城心和日期计一波，同一波内按建筑原点去重。撤离带走量包含在 `history_removed` 内。第七页的“计划”只表示已预留机会，实际物资以地块回执为准。
 
 P3.5 在 `region` 中增加外围通行结果 `access`、磨损序号 `wear` 和最近来访日 `last_visit`。地块内序号按每行 24 格展开。报告可检查 `perimeter_sites` 和 `perimeter_wear`，明细见地点历史 CSV。运行 `python tools/cdda_region_audit.py --port 18889 地形核查.csv` 可导出当前世界的地形注册表和建筑首访分类。候选仍需通过现场保护检查。只读一栏仅针对建筑首访，不代表没有荒野或异常规则。
