@@ -55,6 +55,7 @@
 #include "monster.h"
 #include "mtype.h"
 #include "npc.h"
+#include "offscreen_save.h"
 #include "options.h"
 #include "output.h"
 #include "overmap_connection.h"
@@ -7875,6 +7876,7 @@ void overmap::save() const
         const cata_path overmaps_folder = PATH_INFO::world_base_save_path() / zzip_overmap_directory;
         assure_dir_exist( overmaps_folder );
         const cata_path zzip_path = overmaps_folder / terfilename_path + zzip_suffix;
+        offscreen::save_guard::protect( zzip_path.get_unrelative_path() );
         std::optional<zzip> z = zzip::load( zzip_path.get_unrelative_path(),
                                             ( PATH_INFO::world_base_save_path() / "overmaps.dict" ).get_unrelative_path()
                                           );
@@ -7897,11 +7899,14 @@ void overmap::save() const
         cata_path tmp_path = zzip_path + ".tmp";
         if( z->compact_to( tmp_path.get_unrelative_path(), 2.0 ) ) {
             z.reset();
-            rename_file( tmp_path, zzip_path );
+            if( !rename_file( tmp_path, zzip_path ) ) {
+                throw std::runtime_error( "Failed to replace overmap archive" );
+            }
         }
     } else {
-        write_to_file( PATH_INFO::world_base_save_path() / overmapbuffer::terrain_filename( loc ), [&](
-        std::ostream & stream ) {
+        const cata_path path = PATH_INFO::world_base_save_path() / overmapbuffer::terrain_filename( loc );
+        offscreen::save_guard::protect( path.get_unrelative_path() );
+        write_to_file( path, [&]( std::ostream & stream ) {
             serialize( stream );
         } );
     }

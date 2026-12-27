@@ -163,6 +163,7 @@
 #include "npc.h"
 #include "npctrade.h"
 #include "omdata.h"
+#include "offscreen_save.h"
 #include "options.h"
 #include "output.h"
 #include "offscreen_events.h"
@@ -897,8 +898,25 @@ void game::legacy_migrate_npctalk_var_prefix( global_variables::impl_t &map_of_v
 }
 
 // Set up all default values for a new game
+static bool recover_world_save()
+{
+    try {
+        if( offscreen::save_guard::recover( PATH_INFO::world_base_save_path().get_unrelative_path() ) ) {
+            DebugLog( D_WARNING, D_GAME ) << "Restored previous world state after interrupted save";
+            add_msg( m_warning, _( "Recovered the last complete save after an interrupted save." ) );
+        }
+        return true;
+    } catch( const std::exception &err ) {
+        popup( _( "Failed to recover world save: %s" ), err.what() );
+        return false;
+    }
+}
+
 bool game::start_game()
 {
+    if( !recover_world_save() ) {
+        return false;
+    }
     if( !gamemode ) {
         gamemode = std::make_unique<special_game>();
     }
@@ -3248,6 +3266,9 @@ bool game::load( const std::string &world )
 
 bool game::load( const save_t &name )
 {
+    if( !recover_world_save() ) {
+        return false;
+    }
     map &here = get_map();
 
     const cata_path worldpath = PATH_INFO::world_base_save_path();
@@ -3502,6 +3523,7 @@ void game::reset_npc_dispositions()
 bool game::save_factions_missions_npcs()
 {
     cata_path masterfile = PATH_INFO::world_base_save_path() / SAVE_MASTER;
+    offscreen::save_guard::protect( masterfile.get_unrelative_path() );
     return write_to_file( masterfile, [&]( std::ostream & fout ) {
         serialize_master( fout );
     }, _( "factions data" ) );
@@ -3534,7 +3556,11 @@ bool game::save_player_data()
                                             zzip_suffix ).get_unrelative_path();
         std::filesystem::path tmp_path = save_path;
         tmp_path.concat( ".tmp" ); // NOLINT(cata-u8-path)
+        offscreen::save_guard::protect( save_path );
         std::optional<zzip> z = zzip::load( save_path );
+        if( !z ) {
+            return false;
+        }
         saved_data = z->add_file( ( playerfile + SAVE_EXTENSION ).get_unrelative_path().filename(),
                                   save.str() );
         if( saved_data && z->compact_to( tmp_path, 2.0 ) ) {
@@ -3542,6 +3568,7 @@ bool game::save_player_data()
             saved_data = rename_file( tmp_path, save_path );
         }
     } else {
+        offscreen::save_guard::protect( ( playerfile + SAVE_EXTENSION ).get_unrelative_path() );
         saved_data = write_to_file( playerfile + SAVE_EXTENSION, [&]( std::ostream & fout ) {
             serialize_json( fout );
         }, _( "player data" ) );
@@ -3679,10 +3706,11 @@ bool game::save()
     std::chrono::seconds total_time_played = time_played_at_last_load + time_since_load;
     events().send<event_type::game_save>( time_since_load, total_time_played );
     try {
+        offscreen::save_guard guard( PATH_INFO::world_base_save_path().get_unrelative_path(),
+                                     get_option<bool>( "OFFSCREEN_SIMULATION" ) );
         if( !save_player_data() ||
             !save_achievements() ||
             !save_factions_missions_npcs() ||
-            !save_maps() ||
             !get_auto_pickup().save_character() ||
             !get_auto_notes_settings().save( true ) ||
             !get_safemode().save_character() ||
@@ -3691,10 +3719,11 @@ bool game::save()
         std::ostream & fout ) {
         JsonOut jsout( fout );
             uistate.serialize( jsout );
-        }, _( "uistate data" ) ) ) {
+        }, _( "uistate data" ) ) || !save_maps() ) {
             debugmsg( "game not saved" );
             return false;
         } else {
+            guard.commit();
             world_generator->last_world_name = world_generator->active_world->world_name;
             world_generator->last_character_name = u.name;
             world_generator->save_last_world_info();
@@ -3711,8 +3740,8 @@ bool game::save()
 #endif
             return true;
         }
-    } catch( std::ios::failure & ) {
-        popup( _( "Failed to save game data" ) );
+    } catch( const std::exception &err ) {
+        popup( _( "Failed to save game data: %s" ), err.what() );
         return false;
     }
 }

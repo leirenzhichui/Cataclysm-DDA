@@ -53,6 +53,7 @@
 #include "mtype.h"
 #include "music.h"
 #include "npc.h"
+#include "offscreen_save.h"
 #include "options.h"
 #include "output.h"
 #include "offscreen_events.h"
@@ -61,6 +62,7 @@
 #include "pimpl.h"
 #include "player_activity.h"
 #include "point.h"
+#include "path_info.h"
 #include "popup.h"
 #include "rng.h"
 #include "scent_map.h"
@@ -122,10 +124,17 @@ bool cleanup_at_end()
         g->reset_npc_dispositions();
         // Save the factions', missions and set the NPC's overmap coordinates
         // Npcs are saved in the overmap.
-        g->save_factions_missions_npcs(); //missions need to be saved as they are global for all saves.
-
-        // and the overmap, and the local map.
-        g->save_maps(); //Omap also contains the npcs who need to be saved.
+        try {
+            offscreen::save_guard guard( PATH_INFO::world_base_save_path().get_unrelative_path(),
+                                         get_option<bool>( "OFFSCREEN_SIMULATION" ) );
+            if( g->save_factions_missions_npcs() && g->save_maps() ) {
+                guard.commit();
+            } else {
+                debugmsg( "Failed to save world after death" );
+            }
+        } catch( const std::exception &err ) {
+            debugmsg( "Failed to save world after death: %s", err.what() );
+        }
 
         //save achievements entry
         g->save_achievements();

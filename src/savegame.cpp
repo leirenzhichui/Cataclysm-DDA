@@ -1735,7 +1735,7 @@ void game::serialize_master( std::ostream &fout )
 
         json.end_object();
     } catch( const JsonError &e ) {
-        debugmsg( "error saving to %s: %s", SAVE_MASTER, e.c_str() );
+        throw std::runtime_error( string_format( "Error saving %s: %s", SAVE_MASTER, e.c_str() ) );
     }
 }
 
