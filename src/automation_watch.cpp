@@ -71,6 +71,7 @@ struct target {
     bool needs_food = false;
     animal_needs::status nutrition;
     int wild_meals = 0;
+    animal_needs::totals ecology = {};
     bool current = false;
     bool asleep = false;
     bool fleeing = false;
@@ -155,6 +156,7 @@ void inspect_creature( target &t, const Creature &who )
         t.maximum = who.get_hp_max();
         t.fleeing = mon->is_fleeing( get_avatar() );
         t.nutrition = animal_needs::inspect( *mon );
+        t.ecology = animal_needs::history( *mon );
         t.wild_meals = animal_needs::natural_meals( *mon );
     } else {
         t.hp = who.get_part_hp_cur( body_part_torso );
@@ -265,6 +267,9 @@ void fields( JsonOut &out, const std::string &slot, const target &t, bool playin
         out.member( "reserve", t.nutrition.reserve );
         const auto area = animal_habitat::inspect( project_to<coords::sm>( t.pos ) );
         out.member( "wild_meals", t.wild_meals );
+        out.member( "migrations", t.ecology.crossings );
+        out.member( "births", t.ecology.births );
+        out.member( "small_prey", t.ecology.small_prey );
         out.member( "forage_stock", area.portions );
         out.member( "forage_limit", area.limit );
         out.member( "range_meals", area.meals );

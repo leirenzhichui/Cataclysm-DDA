@@ -29,6 +29,10 @@ class SurvivalDisplayTests(unittest.TestCase):
         self.assertIn("本区草料 121/336 份", info)
         self.assertIn("恢复中 2 格 · 已恢复 10 次", info)
         self.assertIn("越冬 45 份", info)
+        target.update(migrations=3, births=1, small_prey=15)
+        info = target_lines(target, True)[1]
+        self.assertIn("迁徙 3 次 · 产仔 1 只", info)
+        self.assertIn("小型猎物 15 份", info)
 
 
 @unittest.skipIf(tk is None, "Tk is not installed")

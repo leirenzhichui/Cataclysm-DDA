@@ -62,6 +62,14 @@ class ReportTests(unittest.TestCase):
         self.assertIn("取食 2 份", self.pages()["后台模拟"])
         self.assertIn("捕食成功 1 次", self.pages()["后台模拟"])
 
+    def test_population_is_separate_from_real_hunting(self):
+        self.send("start", "种群", checks=["animal_birth=1", "animal_migration=2", "animal_mature=1", "hunted=0"])
+        for effect in ("animal_birth", "animal_migration", "animal_migration", "animal_mature", "small_prey"):
+            self.send("linked", "动物", effect=effect, occurred=self.turn)
+        self.send("end")
+        self.assertIn("通过 4 项", self.pages()["测试报告"])
+        self.assertIn("缺粮迁徙 2 次  ·  出生 1 只  ·  长成 1 只", self.pages()["后台模拟"])
+
     def test_settlement_costs(self):
         self.send("start", "据点", checks=["founded=1", "water_made=4", "boarded=1", "raid=1",
                                          "population=1", "abandoned=1", "camp_kcal=690"])

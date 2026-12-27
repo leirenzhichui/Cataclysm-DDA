@@ -827,7 +827,8 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             ( mode != "gunfire" && mode != "fire" && mode != "duel" && mode != "monsters" &&
               mode != "home" && mode != "survival" && mode != "resupply" &&
               mode != "settlement" && mode != "pasture" && mode != "hunt" &&
-              mode != "feed" && mode != "fasting" && mode != "wild" && mode != "penned" ) || get_avatar().posz() != 0 ) {
+              mode != "feed" && mode != "fasting" && mode != "wild" && mode != "penned" &&
+              mode != "migration" && mode != "colony" && mode != "predator" ) || get_avatar().posz() != 0 ) {
             respond( id, paused ? "paused" : "wrong_context", &ctxt );
             return nullptr;
         }
@@ -835,7 +836,9 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         const bool duel = mode == "duel";
         const bool monsters = mode == "monsters";
         const bool hunt = mode == "hunt";
-        const bool wild = mode == "wild";
+        const bool crossing = mode == "migration";
+        const bool colony = mode == "colony";
+        const bool wild = mode == "wild" || crossing || colony || mode == "predator";
         const bool pen = mode == "pasture" || mode == "feed" || mode == "fasting" || hunt ||
                          mode == "penned";
         const bool settlement = mode == "settlement";
@@ -843,7 +846,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         const bool home = mode == "home" || mode == "survival" || resupply;
         const bool room = mode == "fire" || home;
         const int distance = pen ? ( mode == "pasture" ? 3 : 1 ) :
-                             settlement ? 1 : armed ? 9 : room ? 2 : 3;
+                             ( settlement || colony ) ? 1 : armed ? 9 : room ? 2 : 3;
         map &here = get_map();
         const auto center = get_avatar().pos_abs();
         const auto free_ground = [&]( const tripoint_abs_ms &pos ) {
@@ -868,7 +871,27 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
                     const int dx = n <= 12 ? n : 12 - n;
                     const auto pos = center + point( dx, dy );
                     const auto key = project_to<coords::sm>( pos );
+                    if( crossing ) {
+                        const auto off = project_remain<coords::sm>( pos.xy() ).remainder;
+                        const auto exit = pos + point( 3, 0 );
+                        bool clear = off.x() == SEEX - 3 && off.y() >= 2 && off.y() < SEEY - 2;
+                        for( int x = -1; clear && x <= 2; ++x ) {
+                            for( int y = -1; clear && y <= 1; ++y ) {
+                                clear = free_ground( pos + point( x, y ) );
+                            }
+                        }
+                        if( clear && free_ground( exit ) && animal_habitat::suitable_site( exit,
+                                *MAPBUFFER.lookup_submap( project_to<coords::sm>( exit ) ) ) ) {
+                            site = pos;
+                            break;
+                        }
+                        continue;
+                    }
                     if( wild ) {
+                        if( colony && ( key != project_to<coords::sm>( pos + point::east ) ||
+                                        !free_ground( pos + point::east ) ) ) {
+                            continue;
+                        }
                         if( free_ground( pos ) && here.ter( here.get_bub( pos ) ) == ter_str_id( "t_grass" ) &&
                             animal_habitat::suitable_site( pos, *MAPBUFFER.lookup_submap( key ) ) ) {
                             site = pos;
@@ -936,12 +959,30 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             return person;
         };
         if( wild ) {
-            monster *animal = g->place_critter_at( mtype_id( "mon_wild_rabbit" ), here.get_bub( site ) );
+            monster *animal = g->place_critter_at( mtype_id( mode == "predator" ? "mon_wolf" :
+                              "mon_wild_rabbit" ), here.get_bub( site ) );
             if( !animal ) {
                 respond( id, "unavailable", &ctxt );
                 return nullptr;
             }
             animal_needs::arrive( *animal );
+            if( colony ) {
+                monster *mate = g->place_critter_at( mtype_id( "mon_wild_rabbit" ), here.get_bub( far_pos ) );
+                if( !mate ) {
+                    g->remove_zombie( *animal );
+                    respond( id, "unavailable", &ctxt );
+                    return nullptr;
+                }
+                animal_needs::arrive( *mate );
+            }
+            if( crossing ) {
+                for( int x = -1; x <= 2; ++x ) {
+                    for( int y = -1; y <= 1; ++y ) {
+                        const char *terrain = x < 0 || y != 0 ? "t_reinforced_glass" : "t_dirt";
+                        here.ter_set( here.get_bub( site + point( x, y ) ), ter_str_id( terrain ).id() );
+                    }
+                }
+            }
         } else if( pen ) {
             monster *animal = g->place_critter_at( mtype_id( hunt ? "mon_wolf" :
                               mode == "feed" ? "mon_chicken" : mode == "penned" ? "mon_wild_rabbit" : "mon_rabbit" ), here.get_bub( site ) );
