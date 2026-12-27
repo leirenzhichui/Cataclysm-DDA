@@ -444,6 +444,153 @@ TEST_CASE( "offscreen_survival", "[offscreen][overmap][survival]" )
     gun.ammo_set( itype_id( "9mm" ), 2 );
     REQUIRE( gun.ammo_remaining() == 2 );
     who->set_wielded_item( gun );
+    SECTION( "hostile survivors use real ammunition across the edge" ) {
+        override_option conflict( "OFFSCREEN_NPC_CONFLICT", "true" );
+        auto rival = make_shared_fast<npc>();
+        rival->normalize();
+        rival->setID( g->assign_npc_id(), false );
+        rival->spawn_at_precise( start + point( 3, 0 ) );
+        rival->mission = NPC_MISSION_GUARD;
+        rival->set_wielded_item( gun );
+        who->set_fac( faction_id( "free_merchants" ) );
+        rival->set_fac( faction_id( "hells_raiders" ) );
+        om.insert_npc( rival );
+        on_out_of_scope remove( [&]() {
+            om.erase_npc( rival->getID() );
+        } );
+        overmap_buffer.track_offscreen( pos + point::east );
+        advance( 29_seconds );
+        REQUIRE( who->get_wielded_item()->ammo_remaining() == 2 );
+        SECTION( "real opponents" ) {
+            advance( 1_seconds );
+            CHECK( who->get_wielded_item()->ammo_remaining() == 1 );
+            CHECK( rival->get_wielded_item()->ammo_remaining() == 1 );
+        }
+        SECTION( "a friendly faction is not attacked" ) {
+            rival->set_fac( faction_id( "free_merchants" ) );
+            advance( 1_minutes );
+            CHECK( who->get_wielded_item()->ammo_remaining() == 2 );
+            CHECK( rival->get_wielded_item()->ammo_remaining() == 2 );
+        }
+        SECTION( "a new obstacle interrupts the exchange" ) {
+            east.set_ter( point_sm_ms( 0, 5 ), solid.id() );
+            advance( 1_minutes );
+            CHECK( who->get_wielded_item()->ammo_remaining() == 2 );
+            CHECK( rival->get_wielded_item()->ammo_remaining() == 2 );
+        }
+        SECTION( "protected NPC" ) {
+            rival->set_unique_id( "offscreen_unique_test" );
+            advance( 1_minutes );
+            CHECK( who->get_wielded_item()->ammo_remaining() == 2 );
+            CHECK( rival->get_wielded_item()->ammo_remaining() == 2 );
+        }
+        SECTION( "disabled" ) {
+            override_option off( "OFFSCREEN_NPC_CONFLICT", "false" );
+            advance( 1_minutes );
+            CHECK( who->get_wielded_item()->ammo_remaining() == 2 );
+            CHECK( rival->get_wielded_item()->ammo_remaining() == 2 );
+        }
+    }
+    SECTION( "an idle survivor moves and collects actual stock once" ) {
+        override_option homes( "OFFSCREEN_MIGRATION", "true" );
+        override_option food( "OFFSCREEN_SCAVENGE", "true" );
+        who->mission = NPC_MISSION_NULL;
+        who->set_wielded_item( item() );
+        const point_sm_ms door( 0, 5 );
+        const point_sm_ms room( 1, 5 );
+        const auto goal = start + point( 2, 0 );
+        east.set_all_ter( solid.id() );
+        east.set_ter( door, ter_str_id( "t_door_c" ).id() );
+        east.set_ter( room, floor_wood.id() );
+        auto &pile = east.get_items( room );
+        item apple( itype_id( "apple" ) );
+        offscreen::history::mark_food( apple, goal, 0 );
+        REQUIRE( offscreen::history::original_food( apple, goal ) );
+        REQUIRE_FALSE( offscreen::history::original_food( apple, start ) );
+        pile.insert( apple );
+        item unmarked( itype_id( "apple" ) );
+        pile.insert( unmarked );
+        item mission( apple );
+        mission.mission_id = 42;
+        pile.insert( mission );
+        const auto has_food = []( const npc &person ) {
+            return person.has_item_with( []( const item &it ) {
+                return it.has_var( "__offscreen_transfer" );
+            } );
+        };
+        const auto reload = []() {
+            std::ostringstream data;
+            JsonOut out( data );
+            offscreen::save( out );
+            offscreen::load( json_loader::from_string( data.str() ).get_object() );
+        };
+        SECTION( "a picked up item loses provenance" ) {
+            apple.on_pickup( get_avatar() );
+            CHECK_FALSE( offscreen::history::original_food( apple, goal ) );
+        }
+        SECTION( "migration disabled" ) {
+            override_option off( "OFFSCREEN_MIGRATION", "false" );
+            advance( 1_hours );
+            CHECK( who->pos_abs() != goal );
+            CHECK( pile.size() == 3 );
+        }
+        SECTION( "no storage" ) {
+            advance( 1_hours );
+            CHECK( who->pos_abs() == goal );
+            CHECK( pile.size() == 3 );
+            CHECK_FALSE( has_food( *who ) );
+        }
+        SECTION( "late obstruction" ) {
+            advance( 30_minutes );
+            east.set_ter( door, solid.id() );
+            advance( 5_seconds );
+            CHECK( who->pos_abs() == start );
+            CHECK( pile.size() == 3 );
+        }
+        SECTION( "stock disabled" ) {
+            override_option off( "OFFSCREEN_SCAVENGE", "false" );
+            REQUIRE( who->wear_item( item( itype_id( "backpack" ) ), false ) );
+            advance( 1_hours );
+            CHECK( who->pos_abs() == goal );
+            CHECK( pile.size() == 3 );
+        }
+        SECTION( "deadlines, handoff and next day" ) {
+            REQUIRE( who->wear_item( item( itype_id( "backpack" ) ), false ) );
+            advance( 1799_seconds );
+            REQUIRE( who->pos_abs() == start );
+            reload();
+            advance( 1_seconds );
+            CHECK( who->pos_abs() == start );
+            advance( 5_seconds );
+            REQUIRE( who->pos_abs() == start + point::east );
+            CHECK( east.get_ter( door ) == ter_str_id( "t_door_o" ).id() );
+            reload();
+            const auto update = [&]( time_duration elapsed ) {
+                calendar::turn += elapsed;
+                overmap_buffer.resume_submap( pos + point::east, east );
+                overmap_buffer.track_offscreen( pos + point::east );
+            };
+            update( 604_seconds );
+            REQUIRE( who->pos_abs() == goal );
+            CHECK( pile.size() == 3 );
+            reload();
+            update( 1_seconds );
+            REQUIRE( pile.size() == 2 );
+            CHECK( has_food( *who ) );
+            update( 1_days );
+            CHECK( pile.size() == 2 );
+            CHECK( who->pos_abs() == goal );
+            CHECK( overmap_buffer.find_npc( who->getID() ).get() == who.get() );
+            std::stringstream data;
+            om.serialize( data );
+            auto restored = std::make_unique<overmap>( om.pos() );
+            restored->unserialize( data );
+            const auto person = restored->find_npc( who->getID() );
+            REQUIRE( person );
+            CHECK( person->pos_abs() == goal );
+            CHECK( has_food( *person ) );
+        }
+    }
     SECTION( "gunfire alerts an existing listener only after a shot" ) {
         override_option noise( "OFFSCREEN_GUNFIRE", "true" );
         spawn( -1 );
@@ -855,6 +1002,41 @@ TEST_CASE( "offscreen_encounters_share_a_clock_across_boundaries", "[offscreen][
         }
         return -1;
     };
+    SECTION( "hostile monsters close the distance across submaps before melee" ) {
+        submap &east = remote_ground( base + point::east );
+        restore_on_out_of_scope restore_east( std::move( east ) );
+        east = submap();
+        east.set_all_ter( dirt.id() );
+        monster rival( mtype_id( "mon_triffid" ) );
+        rival.spawn( start + point( 3, 0 ) );
+        rival.anger = 100;
+        rival.on_unload();
+        overmap_buffer.despawn_monster( rival );
+        const auto total_hp = [&]() {
+            int total = 0;
+            for( const auto &entry : om.monster_map ) {
+                total += entry.second.get_hp();
+            }
+            return total;
+        };
+        const int initial = total_hp();
+        SECTION( "arrive and fight" ) {
+            calendar::turn += 12_seconds;
+            overmap_buffer.resume_submap( base, left );
+            CHECK( total_hp() == initial );
+            CHECK( hp( start ) == -1 );
+            calendar::turn += 30_seconds;
+            overmap_buffer.resume_submap( base + point::east, east );
+            CHECK( total_hp() < initial );
+            CHECK( om.monster_map.size() == 2 );
+        }
+        SECTION( "option off" ) {
+            override_option off( "OFFSCREEN_MONSTER_CONFLICT", "false" );
+            calendar::turn += 60_seconds;
+            overmap_buffer.resume_submap( base, left );
+            CHECK( total_hp() == initial );
+        }
+    }
     SECTION( "save and restore a half-finished exchange and generation record" ) {
         deploy( start + point::west );
         const auto tile = project_to<coords::omt>( base );
