@@ -62,6 +62,7 @@
 #include "npctalk.h"
 #include "npctrade.h"
 #include "npctrade_utils.h"
+#include "offscreen_life.h"
 #include "offscreen_simulation.h"
 #include "options.h"
 #include "output.h"
@@ -3270,23 +3271,31 @@ void npc::on_load( map *here )
 
     // Cap at some reasonable number, say 2 days
     const time_duration dt = std::min( calendar::turn - last_updated, 2_days );
-    // TODO: Sleeping, healing etc.
+    // Preserve effects, focus and item processing. Only replay physiology for
+    // the tail that was not already accounted for by the distant scheduler.
+    const time_point credited = offscreen::body_through( *this );
+    remove_value( "__offscreen_body_through" );
+    const auto catch_up_body = [&]( time_point from, time_point to ) {
+        if( to > credited ) {
+            update_body( std::max( from, credited ), to );
+        }
+    };
     last_updated = calendar::turn;
     time_point cur = calendar::turn - dt;
     add_msg_debug( debugmode::DF_NPC, "on_load() by %s, %d turns", get_name(), to_turns<int>( dt ) );
     // First update with 30 minute granularity, then 5 minutes, then turns
     for( ; cur < calendar::turn - 30_minutes; cur += 30_minutes + 1_turns ) {
-        update_body( cur, cur + 30_minutes );
+        catch_up_body( cur, cur + 30_minutes );
         advance_effects( 30_minutes );
         advance_focus( 30 );
     }
     for( ; cur < calendar::turn - 5_minutes; cur += 5_minutes + 1_turns ) {
-        update_body( cur, cur + 5_minutes );
+        catch_up_body( cur, cur + 5_minutes );
         advance_effects( 5_minutes );
         advance_focus( 5 );
     }
     for( ; cur < calendar::turn; cur += 1_turns ) {
-        update_body( cur, cur + 1_turns );
+        catch_up_body( cur, cur + 1_turns );
         process_effects();
         if( ( cur - calendar::turn_zero ) % 1_minutes == 0_turns ) {
             update_mental_focus();

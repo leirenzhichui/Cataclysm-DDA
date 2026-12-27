@@ -2817,6 +2817,9 @@ void options_manager::add_options_world_default()
              to_translation( "After half an hour of calm, idle survivors can move into nearby rooms." ), true );
         add( "OFFSCREEN_SCAVENGE", page_id, to_translation( "Distant survivors gather food" ),
              to_translation( "Survivors can collect unclaimed, verified food from their surroundings." ), true );
+        add( "OFFSCREEN_SURVIVAL", page_id, to_translation( "Distant survivor needs" ),
+             to_translation( "Independent survivors rest and recover.  If NPC needs are enabled, they also consume food and water and can die from shortages." ),
+             true );
         add( "OFFSCREEN_GUNFIRE", page_id, to_translation( "Investigate distant gunfire" ),
              to_translation( "Nearby hostile monsters can walk toward shots fired outside the reality bubble." ),
              true

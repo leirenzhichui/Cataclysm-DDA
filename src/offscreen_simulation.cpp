@@ -43,6 +43,7 @@
 #include "offscreen_wilderness.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
+#include "offscreen_life.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
 #include "player_activity.h"
@@ -311,6 +312,7 @@ struct participant {
     area_state *area;
     std::string id;
     area_state *original = nullptr;
+    bool survival = false;
 };
 
 struct encounter {
@@ -323,6 +325,7 @@ struct encounter {
     bool npc_conflict = get_option<bool>( "OFFSCREEN_NPC_CONFLICT" );
     bool monster_conflict = get_option<bool>( "OFFSCREEN_MONSTER_CONFLICT" );
     bool migration = get_option<bool>( "OFFSCREEN_MIGRATION" );
+    bool survival = get_option<bool>( "OFFSCREEN_SURVIVAL" );
     bool scavenge = get_option<bool>( "OFFSCREEN_SCAVENGE" );
 };
 
@@ -1261,6 +1264,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
     } );
     for( participant &p : batch.units ) {
         p.original = p.area;
+        p.survival = batch.survival && independent_survivor( p.unit );
         if( p.unit.mon ) {
             p.id = offscreen::identity( *p.unit.mon );
         }
@@ -1294,6 +1298,9 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         for( size_t i = 0; i < batch.units.size(); ++i ) {
             participant &p = batch.units[i];
             plans[i] = prepare( p, batch, at, now, edges, quiet_steps >= 64 && idle_steps >= 32 );
+            if( p.survival && available( p, at, edges ) ) {
+                dt = std::min( dt, offscreen::life_deadline( *p.unit.person ) );
+            }
             if( plans[i].action ) {
                 dt = std::min( dt, plans[i].action->duration - plans[i].action->seconds );
             }
@@ -1334,6 +1341,12 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         ++quiet_steps;
         for( size_t i = 0; i < damage.size(); ++i ) {
+            participant &p = batch.units[i];
+            if( p.survival && available( p, at, edges ) ) {
+                const bool danger = damage[i] > 0 || plans[i].target ||
+                                    exposed( batch, p.unit.creature().pos_abs(), at );
+                damage[i] += offscreen::advance_life( *p.unit.person, dt, time_point( now + at + dt ), danger );
+            }
             if( damage[i] ) {
                 quiet_steps = 0;
                 const actor &victim = batch.units[i].unit;

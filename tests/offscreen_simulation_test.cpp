@@ -29,6 +29,7 @@
 #include "npc.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
+#include "offscreen_life.h"
 #include "offscreen_anomaly.h"
 #include "offscreen_wilderness.h"
 #include "trap.h"
@@ -555,6 +556,7 @@ TEST_CASE( "offscreen_survival", "[offscreen][overmap][survival]" )
             CHECK( pile.size() == 3 );
         }
         SECTION( "deadlines, handoff and next day" ) {
+            override_option no_needs( "NO_NPC_FOOD", "true" );
             REQUIRE( who->wear_item( item( itype_id( "backpack" ) ), false ) );
             advance( 1799_seconds );
             REQUIRE( who->pos_abs() == start );
@@ -589,6 +591,99 @@ TEST_CASE( "offscreen_survival", "[offscreen][overmap][survival]" )
             REQUIRE( person );
             CHECK( person->pos_abs() == goal );
             CHECK( has_food( *person ) );
+        }
+    }
+    SECTION( "independent survivor physiology" ) {
+        override_option simulation( "OFFSCREEN_SURVIVAL", "true" );
+        override_option no_travel( "OFFSCREEN_MIGRATION", "false" );
+        override_option no_gather( "OFFSCREEN_SCAVENGE", "false" );
+        override_option needs( "NO_NPC_FOOD", "false" );
+        who->mission = NPC_MISSION_NULL;
+        who->set_fac( faction_id( "no_faction" ) );
+        who->set_thirst( 0 );
+        who->set_hunger( 0 );
+        who->set_sleepiness( 0 );
+        const int healthy = who->get_part_hp_max( body_part_torso );
+        who->set_part_hp_cur( body_part_torso, healthy - 10 );
+        const time_point began = calendar::turn;
+        const int kcal = who->get_stored_kcal();
+        REQUIRE( who->needs_food() );
+        SECTION( "partial intervals survive overmap serialization" ) {
+            advance( 8_hours - 1_seconds );
+            CHECK( who->get_thirst() == 0 );
+            CHECK( who->get_stored_kcal() == kcal );
+            std::stringstream data;
+            om.serialize( data );
+            auto restored = std::make_unique<overmap>( om.pos() );
+            restored->unserialize( data );
+            const auto person = restored->find_npc( who->getID() );
+            REQUIRE( person );
+            CHECK( offscreen::life_deadline( *person ) == 1 );
+            advance( 1_seconds );
+            CHECK( who->get_thirst() == 80 );
+            CHECK( who->get_hunger() == 60 );
+            CHECK( who->get_sleepiness() == 96 );
+            CHECK( who->get_stored_kcal() < kcal );
+            advance( 16_hours );
+            CHECK( who->get_sleepiness() == 0 );
+            CHECK( who->get_thirst() == 240 );
+            CHECK( who->get_part_hp_cur( body_part_torso ) == healthy - 9 );
+            CHECK( offscreen::body_through( *who ) == calendar::turn );
+        }
+        SECTION( "only real supplies can be consumed" ) {
+            REQUIRE( who->wear_item( item( itype_id( "backpack" ) ), false ) );
+            item apple( itype_id( "apple" ) );
+            item saved( apple );
+            saved.is_favorite = true;
+            REQUIRE( who->try_add( saved, nullptr, nullptr, false ) );
+            REQUIRE( who->try_add( apple, nullptr, nullptr, false ) );
+            item water( itype_id( "water_clean" ), calendar::turn, 2 );
+            REQUIRE( who->try_add( water.in_its_container(), nullptr, nullptr, false ) );
+            advance( 8_hours );
+            CHECK( who->get_thirst() <= 30 );
+            CHECK( who->get_hunger() < 60 );
+            CHECK( who->has_item_with( []( const item &it ) {
+                return it.is_favorite && it.typeId() == itype_id( "apple" );
+            } ) );
+            advance( 16_hours );
+            CHECK_FALSE( who->has_item_with( []( const item &it ) {
+                return it.typeId() == itype_id( "water_clean" );
+            } ) );
+            CHECK( who->get_thirst() >= 100 );
+        }
+        SECTION( "dehydration uses the same deadline even after twenty years" ) {
+            advance( 4_days );
+            CHECK_FALSE( who->marked_for_death );
+            CHECK( who->get_part_hp_cur( body_part_torso ) < healthy - 10 );
+            advance( 7296_days );
+            REQUIRE( who->marked_for_death );
+            CHECK( offscreen::death_time( *who ) == began + 5_days );
+        }
+        SECTION( "depleted energy can be lethal before thirst" ) {
+            who->set_stored_kcal( 300 );
+            advance( 8_hours );
+            CHECK( who->marked_for_death );
+        }
+        SECTION( "no NPC food still permits rest and healing" ) {
+            override_option exempt( "NO_NPC_FOOD", "true" );
+            advance( 7300_days );
+            CHECK_FALSE( who->marked_for_death );
+            CHECK( who->get_part_hp_cur( body_part_torso ) == healthy );
+            CHECK( who->get_thirst() == 0 );
+            CHECK( who->get_stored_kcal() == kcal );
+        }
+        SECTION( "assigned guard is protected" ) {
+            who->mission = NPC_MISSION_GUARD;
+            advance( 365_days );
+            CHECK( who->get_stored_kcal() == kcal );
+            CHECK_FALSE( who->marked_for_death );
+        }
+        SECTION( "disabled world option" ) {
+            override_option disable( "OFFSCREEN_SURVIVAL", "false" );
+            advance( 365_days );
+            CHECK_FALSE( who->marked_for_death );
+            CHECK( who->get_thirst() == 0 );
+            CHECK( who->get_stored_kcal() == kcal );
         }
     }
     SECTION( "gunfire alerts an existing listener only after a shot" ) {
