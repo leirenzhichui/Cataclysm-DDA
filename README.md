@@ -1,3 +1,11 @@
+# CDDA 世界模拟版 · World Simulation Fork
+
+我们的[世界模拟分支](https://github.com/leirenzhichui/Cataclysm-DDA/tree/feature/ito-1-world-simulation)基于《大灾变：黑暗之日》最新稳定版 [0.I-1（Ito-1）](https://github.com/CleverRaven/Cataclysm-DDA/releases/tag/0.I-1)。我们扩展了现实泡泡之外的模拟。离开后，幸存者可能迁居，战斗和火势也会改变现场。第一次到访的街区，也可能留下过去数月被搜寻和破坏的痕迹。
+
+Our [world simulation branch](https://github.com/leirenzhichui/Cataclysm-DDA/tree/feature/ito-1-world-simulation) builds on [0.I-1 (Ito-1)](https://github.com/CleverRaven/Cataclysm-DDA/releases/tag/0.I-1), the latest stable release of Cataclysm: Dark Days Ahead. We extended simulation beyond the reality bubble. Survivors can move away, and fights and fires can change a place while you're gone. Even on your first visit, a neighborhood may show signs of months of scavenging and damage.
+
+---
+
 # Cataclysm: Dark Days Ahead
 
 Cataclysm: Dark Days Ahead is a turn-based survival game set in a post-apocalyptic world. While some have described it as a "zombie game", there is far more to Cataclysm than that. Struggle to survive in a harsh, persistent, procedurally generated world. Scavenge the remnants of a dead civilization for food, equipment, or, if you are lucky, a vehicle with a full tank of gas to get you the hell out of Dodge. Fight to defeat or escape from a wide variety of powerful monstrosities, from zombies to giant insects to killer robots and things far stranger and deadlier, and against the others like yourself, who want what you have...
