@@ -525,24 +525,24 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
         REQUIRE( animal_habitat::feed( second, sm, began, false ) );
         auto area = animal_habitat::inspect( pos );
         REQUIRE( area.limit == 336 );
-        CHECK( area.portions == area.limit - 2 );
+        CHECK( area.portions == area.limit - 1 );
         std::stringstream saved;
         JsonOut writer( saved );
         offscreen::save( writer );
         offscreen::load( json_loader::from_string( saved.str() ).get_object() );
-        CHECK( animal_habitat::inspect( pos ).portions == area.limit - 2 );
+        CHECK( animal_habitat::inspect( pos ).portions == area.limit - 1 );
         second.friendly = -1;
         CHECK_FALSE( animal_habitat::feed( second, sm, began, false ) );
-        int remaining = area.limit - 2;
+        int remaining = ( area.limit - 1 ) * 2;
         while( remaining && animal_habitat::feed( wild, sm, began, false ) ) {
             --remaining;
         }
         CHECK_FALSE( animal_habitat::feed( wild, sm, began, false ) );
         const auto low = animal_habitat::inspect( pos );
-        CHECK( low.portions == remaining );
+        CHECK( low.portions == remaining / 2 );
         CHECK( low.portions <= low.winter_store + 1 );
         animal_habitat::grow( pos, sm, began + 1_days, false );
-        CHECK( animal_habitat::inspect( pos ).portions <= remaining + 6 );
+        CHECK( animal_habitat::inspect( pos ).portions <= remaining / 2 + 6 );
         sm.set_ter( pen, dirt.id() );
         for( const point &d : { point::north, point::south, point::east, point::west } ) {
             sm.set_ter( pen + d, solid.id() );
@@ -552,6 +552,140 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
         CHECK( wild.is_dead() );
         CHECK( offscreen::death_time( wild ) == began + 4_days );
         CHECK( animal_needs::natural_meals( wild ) == 0 );
+    }
+    SECTION( "hungering animals cross once on foot and keep their identity" ) {
+        const auto dest = pos + point::east;
+        submap &east = remote_ground( dest );
+        restore_on_out_of_scope restore_east( std::move( east ) );
+        east = submap();
+        east.set_all_ter( grass.id() );
+        const auto tile = project_to<coords::omt>( dest );
+        const auto old = overmap_buffer.ter( tile );
+        on_out_of_scope restore_tile( [&]() {
+            overmap_buffer.ter_set( tile, old );
+        } );
+        overmap_buffer.ter_set( tile, oter_str_id( "field" ).id() );
+        sm.set_all_ter( solid.id() );
+        for( int x = 9; x < SEEX; ++x ) {
+            sm.set_ter( point_sm_ms( x, 4 ), dirt.id() );
+        }
+        monster &rabbit = place( "mon_wild_rabbit", 6 );
+        const std::string id = offscreen::identity( rabbit );
+        SECTION( "a wall blocks even a starving rabbit" ) {
+            sm.set_ter( point_sm_ms( 11, 4 ), solid.id() );
+            advance( 5_days );
+            CHECK( rabbit.is_dead() );
+            CHECK( animal_needs::history( rabbit ).crossings == 0 );
+        }
+        SECTION( "a reachable patch across the boundary saves the rabbit" ) {
+            advance( 18_hours );
+            REQUIRE( rabbit.pos_abs() == start + point( 7, 0 ) );
+            advance( 10_minutes );
+            CHECK( rabbit.pos_abs_sm() == pos );
+            advance( 7_hours );
+            REQUIRE( rabbit.pos_abs_sm() == dest );
+            CHECK( animal_needs::history( rabbit ).crossings == 1 );
+            CHECK( animal_needs::natural_meals( rabbit ) > 0 );
+            CHECK( om.monster_map.size() == 1 );
+            CHECK( offscreen::identity( rabbit ) == id );
+        }
+    }
+    SECTION( "small prey are finite and independent of plant stock" ) {
+        const auto tile = project_to<coords::omt>( pos );
+        const auto old = overmap_buffer.ter( tile );
+        on_out_of_scope restore_tile( [&]() {
+            overmap_buffer.ter_set( tile, old );
+        } );
+        overmap_buffer.ter_set( tile, oter_str_id( "forest" ).id() );
+        sm.set_all_ter( grass.id() );
+        monster &wolf = place( "mon_wolf", 0 );
+        advance( 12_hours );
+        CHECK( animal_needs::history( wolf ).small_prey == 0 );
+        advance( 6_hours );
+        REQUIRE( animal_needs::history( wolf ).small_prey == 1 );
+        const int stock = animal_habitat::food_score( pos, calendar::turn, true );
+        REQUIRE( stock == 167 );
+        for( int i = 0; i < stock; ++i ) {
+            REQUIRE( animal_habitat::small_prey( wolf, sm, calendar::turn ) );
+        }
+        CHECK_FALSE( animal_habitat::small_prey( wolf, sm, calendar::turn ) );
+        std::stringstream saved;
+        JsonOut writer( saved );
+        offscreen::save( writer );
+        offscreen::load( json_loader::from_string( saved.str() ).get_object() );
+        CHECK( animal_habitat::food_score( pos, calendar::turn, true ) == 0 );
+        CHECK( animal_habitat::food_score( pos, calendar::turn, false ) > 0 );
+        CHECK( animal_habitat::food_score( pos, calendar::turn + 1_days, true ) <= 3 );
+    }
+    for( const std::string &terrain : { std::string( "field" ), std::string( "forest" ),
+                                       std::string( "farm_1_north" ) } ) {
+        for( const bool damaged : { false, true } ) {
+            DYNAMIC_SECTION( terrain << " habitat loss " << damaged ) {
+                const auto tile = project_to<coords::omt>( pos );
+                const auto old = overmap_buffer.ter( tile );
+                on_out_of_scope restore_tile( [&]() {
+                    overmap_buffer.ter_set( tile, old );
+                } );
+                overmap_buffer.ter_set( tile, oter_str_id( terrain ).id() );
+                sm.set_all_ter( grass.id() );
+                monster &a = place( "mon_wild_rabbit", 0 );
+                monster &b = place( "mon_wild_rabbit", 1 );
+                REQUIRE( animal_needs::controls_birth( a ) );
+                advance( 28_days - 1_seconds );
+                REQUIRE( om.monster_map.size() == 2 );
+                advance( 1_seconds );
+                REQUIRE( animal_needs::history( a ).births + animal_needs::history( b ).births == 1 );
+                REQUIRE( om.monster_map.size() == 3 );
+                const auto babies = [&]() {
+                    return std::count_if( om.monster_map.begin(), om.monster_map.end(), []( const auto &it ) {
+                        return !it.second.is_dead() && animal_needs::juvenile( it.second );
+                    } );
+                };
+                CHECK( babies() == 1 );
+                advance( 23_days );
+                CHECK( babies() == 0 );
+                REQUIRE( om.monster_map.size() == 3 );
+                if( damaged ) {
+                    // Remove half the cover and exhaust the available plant reserve.
+                    for( int y = SEEY / 2; y < SEEY; ++y ) {
+                        for( int x = 0; x < SEEX; ++x ) {
+                            sm.set_ter( point_sm_ms( x, y ), dirt.id() );
+                        }
+                    }
+                    for( int n = 0; n < 672 && animal_habitat::feed( a, sm, calendar::turn, false ); ++n ) {
+                    }
+                }
+                for( const int year : { 1, 5, 10, 20 } ) {
+                    advance( calendar::season_length() * ( 4 * year ) - ( calendar::turn - began ) );
+                    int dead = 0;
+                    int births = 0;
+                    int moves = 0;
+                    for( const auto &entry : om.monster_map ) {
+                        dead += entry.second.is_dead();
+                        const auto history = animal_needs::history( entry.second );
+                        births += history.births;
+                        moves += history.crossings;
+                    }
+                    const auto area = animal_habitat::inspect( pos );
+                    int cover = 0;
+                    for( int y = 0; y < SEEY; ++y ) {
+                        for( int x = 0; x < SEEX; ++x ) {
+                            cover += sm.get_ter( point_sm_ms( x, y ) ) == grass;
+                        }
+                    }
+                    const int alive = static_cast<int>( om.monster_map.size() ) - dead;
+                    std::printf( "P545 %s loss=%d y=%d adults=%d young=%d births=%d dead=%d moves=%d cover=%d stock=%d\n",
+                                 terrain.c_str(), damaged, year, alive - static_cast<int>( babies() ),
+                                 static_cast<int>( babies() ), births, dead, moves, cover, area.portions );
+                    CHECK( alive + dead == 2 + births );
+                    CHECK( alive >= ( damaged ? 1 : 2 ) );
+                    CHECK( alive <= 3 );
+                    CHECK( area.limit == ( damaged ? 168 : 336 ) );
+                    CHECK( cover >= ( damaged ? 72 : 144 ) - 8 );
+                    CHECK( area.portions <= area.limit );
+                }
+            }
+        }
     }
     SECTION( "high stocking density cannot strip a natural field" ) {
         const auto tile = project_to<coords::omt>( pos );
