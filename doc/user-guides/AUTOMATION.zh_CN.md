@@ -119,6 +119,16 @@ python tools/cdda_automation.py --port 18889 read-log
 
 `关联事件.csv` 保存参与者或声源编号、发生时间、位置与目标。用例可以检查 `listeners`（循声出发次数）、`investigating`（循声步数）、`contacts`（发现敌人）、`stopped`（停止循声）、`hordes`（尸潮转向）、`escape`（开始避险）、`blocked`（避险受阻）、`evacuating`（移动步数）、`doors`（开门）、`sheltered`（入室避险）。这些是整个用例的事件数，不按标记重复计数。射击与耗弹仍按已标记的战斗统计。
 
+P4 第二批在同一测试入口增加三个场景。先用 `case-start` 开启用例，使用空地上的测试副本。场景会真实修改存档。
+
+| 模式 | 布置与核验 |
+|---|---|
+| `encounter duel` | 商队守卫与劫掠者各持两发弹药，相隔三格，返回 `npc` 和 `far`。检查 29 秒和 30 秒的余弹、生命及射击记录 |
+| `encounter monsters` | 放置丧尸和三尖树，返回 `monster` 和 `far`。追踪跨子地图接近和抵达以后的第一次攻击 |
+| `encounter home` | 为居民提供背包。小屋里放一枚模拟原始库存的苹果和一枚收藏苹果。返回 `npc` 和 `far`。核对离场半小时、迁途中、搜寻完毕及次日的身份、坐标、原地库存和背包 |
+
+后台模拟页和 `关联事件.csv` 分别统计 `npc_conflicts`、`monster_conflicts`（各攻击方的接敌记录，非战斗场数）、`departures`、`migrating`、`home_doors`、`arrivals`、`migration_blocked`、`collected` 和 `empty_search`。食品转移记录还包含物品类型、交接编号和接收者。
+
 ### 地区历史测试
 
 P3.2 支持 `evac_waves`、`evac_buildings` 和 `evac_removed`，分别统计本用例已落地的撤离波次、每波实际搜索的建筑数合计、撤离带走的堆数。同一城心和日期计一波，同一波内按建筑原点去重。撤离带走量包含在 `history_removed` 内。第七页的“计划”只表示已预留机会，实际物资以地块回执为准。
