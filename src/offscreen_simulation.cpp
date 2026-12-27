@@ -1724,11 +1724,17 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                 tripoint_abs_ms step = mon.pos_abs();
                 const time_point end( now + at + dt );
                 if( !animal_needs::remote_turn( mon, dt, end, *p.area->sm, batch.occupied, danger, step,
-                                                p.approaching ) ) {
+                                                p.approaching, [&]( const tripoint_abs_ms &to ) {
+                    const auto it = batch.areas.find( project_to<coords::sm>( to ) );
+                    return ( it == batch.areas.end() || it->second.start <= at ) &&
+                           passable( batch, to, edges != nullptr ) && !exposed( batch, to, at );
+                } ) ) {
                     damage[i] += mon.get_hp();
                 }
                 if( step != mon.pos_abs() && p.unit.mobile() ) {
+                    const auto from = mon.pos_abs_sm();
                     relocate_actor( p, step, batch, false, end );
+                    animal_needs::crossed( mon, from, end );
                 }
             }
             if( damage[i] ) {
@@ -1839,6 +1845,47 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         if( walked ) {
             ++idle_steps;
+        }
+        // Resolve births after damage and fire, when no more plans hold
+        // references into units. New animals join the next time slice.
+        const size_t adults = batch.units.size();
+        for( size_t i = 0; i < adults; ++i ) {
+            participant &p = batch.units[i];
+            if( !p.animal || !p.unit.mon->maybe_get_value( "__eco_due" ) || !available( p, at, edges ) ) {
+                continue;
+            }
+            monster &parent = *p.unit.mon;
+            area_state *area = p.area;
+            if( damage[i] || exposed( batch, parent.pos_abs(), at + dt ) ) {
+                parent.remove_value( "__eco_due" );
+                continue;
+            }
+            std::vector<monster *> neighbors;
+            for( const auto &other : batch.units ) {
+                if( other.area == area && other.animal && available( other, at, edges ) ) {
+                    neighbors.push_back( other.unit.mon );
+                }
+            }
+            const time_point when( now + at + dt );
+            const auto pos = animal_needs::nest( parent, when, *area->sm, neighbors, batch.occupied );
+            if( !pos || exposed( batch, *pos, at + dt ) ) {
+                continue;
+            }
+            monster &child = area->om->monster_map.emplace( area->key,
+                             monster( parent.type->baby_type.baby_monster ) )->second;
+            child.spawn( *pos );
+            animal_needs::born( parent, child, when );
+            batch.occupied.insert( *pos );
+            ++area->monsters;
+            batch.units.push_back( { { &child, nullptr }, area, offscreen::identity( child ), area } );
+            batch.units.back().animal = animal_needs::managed( child );
+        }
+        if( adults != batch.units.size() ) {
+            plans.resize( batch.units.size() );
+            damage.resize( batch.units.size() );
+            noises.resize( batch.units.size() );
+            hunters.resize( batch.units.size() );
+            quiet_steps = 0;
         }
         at += dt;
     }

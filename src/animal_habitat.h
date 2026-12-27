@@ -24,8 +24,11 @@ struct observation {
 
 observation inspect( const tripoint_abs_sm &key );
 bool open_range( const monster &mon, const submap &sm );
+bool natural_step( const tripoint_abs_ms &pos, const submap &sm );
 bool suitable_site( const tripoint_abs_ms &pos, const submap &sm );
 bool feed( const monster &mon, submap &sm, time_point when, bool local );
+int food_score( const tripoint_abs_sm &key, time_point when, bool predator );
+bool small_prey( const monster &mon, const submap &sm, time_point when );
 bool protected_grass( const tripoint_abs_ms &at );
 bool graze( submap &sm, const tripoint_abs_ms &at, time_point when, bool local );
 void grow( const tripoint_abs_sm &key, submap &sm, time_point when, bool local );

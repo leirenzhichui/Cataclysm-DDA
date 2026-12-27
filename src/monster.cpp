@@ -454,6 +454,9 @@ int monster::next_upgrade_time()
 
 void monster::try_upgrade( bool pin_time )
 {
+    if( animal_needs::juvenile( *this ) ) {
+        return;
+    }
     map &here = get_map();
 
     if( !can_upgrade() ) {
@@ -563,6 +566,18 @@ void monster::try_reproduce()
     // This can happen if the monster type has changed (from reproducing to non-reproducing monster)
     if( !type->baby_timer ) {
         return;
+    }
+
+    if( animal_needs::controls_birth( *this ) ) {
+        return;
+    }
+    if( animal_needs::managed( *this ) && baby_timer && *baby_timer <= calendar::turn ) {
+        const auto state = animal_needs::inspect( *this );
+        baby_timer = calendar::turn;
+        if( state.reserve < 75 || state.fullness < 50 ) {
+            *baby_timer += *type->baby_timer;
+            return;
+        }
     }
 
     bool season_spawn = false;

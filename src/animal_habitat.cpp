@@ -43,6 +43,8 @@ struct patch {
 };
 struct range {
     int stock = 0;
+    int prey = 0;
+    int prey_last = -1;
     int rate = 0;
     int last = -1;
     int meals = 0;
@@ -100,6 +102,25 @@ int rate_at( const tripoint_abs_sm &key )
     return name == "wetland" || name == "shore" ? 3 : 0;
 }
 
+int plant_rate( const tripoint_abs_sm &key, const submap &sm )
+{
+    const int rate = rate_at( key );
+    if( !rate ) {
+        return 0;
+    }
+    int cover = 0;
+    for( int y = 0; y < SEEY; ++y ) {
+        for( int x = 0; x < SEEX; ++x ) {
+            if( sm.get_ter( point_sm_ms( x, y ) )->has_flag( ter_furn_flag::TFLAG_GRAZABLE ) ) {
+                ++cover;
+            }
+        }
+    }
+    // Allow room for sparse trees and normal grazing marks. Extensive loss
+    // of vegetation reduces both capacity and the rate of replenishment.
+    return cover < SEEX * SEEY * 2 / 3 ? std::min( rate, 2 ) : rate;
+}
+
 int capacity( int rate )
 {
     return rate * 84 * portion;
@@ -107,7 +128,7 @@ int capacity( int rate )
 
 // Dormant roots and seeds become available gradually in winter. This is
 // part of existing stock, never a second source of food. Reserve the winter
-// deficit of one small grazer, capped at three quarters of the local stock limit.
+// deficit of two small grazers, capped at three quarters of the local stock limit.
 int dormant( int rate, time_point when )
 {
     if( !rate || calendar::eternal_season() ) {
@@ -207,6 +228,15 @@ bool corridor( const tripoint_abs_ms &pos, const submap &sm )
 
 } // namespace
 
+bool natural_step( const tripoint_abs_ms &pos, const submap &sm )
+{
+    const auto p = project_remain<coords::sm>( pos.xy() ).remainder;
+    const ter_t &ter = sm.get_ter( p ).obj();
+    return pos.z() == 0 && !sm.camp && sm.vehicles.empty() && sm.partial_constructions.empty() &&
+           ter.movecost > 0 && ter.has_flag( ter_furn_flag::TFLAG_DIGGABLE ) &&
+           !ter.has_flag( ter_furn_flag::TFLAG_INDOORS ) && clear_surface( sm, p );
+}
+
 bool suitable_site( const tripoint_abs_ms &pos, const submap &sm )
 {
     return corridor( pos, sm ) && rate_at( project_to<coords::sm>( pos ) ) > 0;
@@ -290,7 +320,7 @@ bool feed( const monster &mon, submap &sm, time_point when, bool local )
     auto found = ranges.find( key );
     const int check = to_turn<int>( calendar::turn );
     if( found == ranges.end() || found->second.checked != check ) {
-        const int rate = rate_at( key );
+        const int rate = plant_rate( key, sm );
         if( !rate ) {
             if( found != ranges.end() ) {
                 found->second.stock = 0;
@@ -309,7 +339,9 @@ bool feed( const monster &mon, submap &sm, time_point when, bool local )
         found = ranges.find( key );
     }
     range &r = found->second;
-    const int cost = mon.get_size() >= creature_size::large ? 2 * portion : portion;
+    // A rabbit and a deer do not consume the same share of a meadow.
+    const int cost = mon.get_size() <= creature_size::small ? portion / 2 :
+                     mon.get_size() >= creature_size::large ? 2 * portion : portion;
     replenish( r, to_turn<int>( when ) );
     if( r.stock - cost < dormant( r.rate, when ) ) {
         return false;
@@ -324,6 +356,64 @@ bool feed( const monster &mon, submap &sm, time_point when, bool local )
             graze( sm, at, when, local );
         }
     }
+    return true;
+}
+
+// Small prey are a separate finite resource. A lean field supplies one
+// portion per summer day. Forest cover supports twice that rate.
+static int prey_rate( const tripoint_abs_sm &key )
+{
+    if( !rate_at( key ) ) {
+        return 0;
+    }
+    const auto loc = offscreen::region::inspect( project_to<coords::omt>( key ) );
+    const auto name = offscreen::wild::habitat( loc );
+    return name == "forest" || name == "forest_thick" ? 2 : 1;
+}
+
+int food_score( const tripoint_abs_sm &key, time_point when, bool predator )
+{
+    const submap *sm = MAPBUFFER.lookup_submap( key );
+    const int rate = predator ? prey_rate( key ) : sm ? plant_rate( key, *sm ) : 0;
+    if( !rate ) {
+        return 0;
+    }
+    const auto it = ranges.find( key );
+    int64_t stock = capacity( rate );
+    if( it != ranges.end() ) {
+        const range &r = it->second;
+        const int last = predator ? r.prey_last : r.last;
+        if( last >= 0 ) {
+            stock = std::min<int64_t>( stock, ( predator ? r.prey : r.stock ) +
+                                       growth( last, to_turn<int>( when ) ) * rate );
+        }
+    }
+    return static_cast<int>( std::max<int64_t>( 0, stock - ( predator ? 0 :
+                             dormant( rate, when ) ) ) / portion );
+}
+
+bool small_prey( const monster &mon, const submap &sm, time_point when )
+{
+    const auto key = mon.pos_abs_sm();
+    if( !open_range( mon, sm ) ) {
+        return false;
+    }
+    const int rate = prey_rate( key );
+    if( !rate ) {
+        return false;
+    }
+    range &r = ranges[key];
+    const int now = to_turn<int>( when );
+    if( r.prey_last < 0 ) {
+        r.prey = capacity( rate );
+    } else {
+        r.prey = std::min<int64_t>( capacity( rate ), r.prey + growth( r.prey_last, now ) * rate );
+    }
+    r.prey_last = std::max( r.prey_last, now );
+    if( r.prey < portion ) {
+        return false;
+    }
+    r.prey -= portion;
     return true;
 }
 
@@ -389,6 +479,8 @@ void save( JsonOut &out )
         out.start_object();
         out.member( "pos", key );
         out.member( "stock", r.stock );
+        out.member( "prey", r.prey );
+        out.member( "prey_last", r.prey_last );
         out.member( "rate", r.rate );
         out.member( "last", r.last );
         out.member( "meals", r.meals );
@@ -413,6 +505,8 @@ void load( const JsonObject &obj )
         r.rate = std::clamp( entry.get_int( "rate" ), 0, 4 );
         r.stock = std::clamp( entry.get_int( "stock" ), 0, capacity( r.rate ) );
         r.last = std::max( -1, entry.get_int( "last" ) );
+        r.prey = std::clamp( entry.get_int( "prey", 0 ), 0, capacity( 2 ) );
+        r.prey_last = std::max( -1, entry.get_int( "prey_last", -1 ) );
         r.meals = entry.get_int( "meals" );
         r.restored = entry.get_int( "restored" );
         for( JsonArray row : entry.get_array( "grass" ) ) {

@@ -58,6 +58,7 @@
 #include "output.h"
 #include "offscreen_events.h"
 #include "animal_habitat.h"
+#include "animal_needs.h"
 #include "overmap_ui.h"
 #include "overmapbuffer.h"
 #include "pimpl.h"
@@ -681,6 +682,7 @@ bool do_turn()
     // Update vision caches for monsters. If this turns out to be expensive,
     // consider a stripped down cache just for monsters.
     m.build_map_cache( levz, true );
+    animal_needs::local_population();
     monmove();
     animal_habitat::tick( m );
     if( calendar::once_every( time_between_npc_OM_moves ) ) {
