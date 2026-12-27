@@ -4,6 +4,7 @@ import re
 import threading
 import tkinter as tk
 from datetime import datetime
+from math import lcm
 
 from cdda_automation import request
 from cdda_report import Recorder
@@ -322,10 +323,9 @@ class LogWindow:
                                activebackground=SELECTED, activeforeground=MINT,
                                command=lambda n=index: self.select_page(n))
             self.buttons.append(button)
-            self.tabs.columnconfigure(index, weight=1, uniform="nav")
             root.bind(f"<Control-Key-{index+1}>", lambda event, n=index: self.select_page(n))
-        self.navigation_width = max(btn.winfo_reqwidth() + 10 for btn in self.buttons) * len(PAGES)
-        self.columns = None
+        self.tab_width = max(btn.winfo_reqwidth() for btn in self.buttons) + 10
+        self.tab_rows = 0
         self.tabs.bind("<Configure>", lambda event: self.layout_tabs(event.width))
         self.layout_tabs(558)
         self.highlight_tab()
@@ -372,17 +372,25 @@ class LogWindow:
         return PAGES[self.page]
 
     def layout_tabs(self, width):
-        columns = len(PAGES) if width >= self.navigation_width else 4
-        if self.columns == columns:
+        capacity = max(1, width // self.tab_width)
+        rows = (len(self.buttons) + capacity - 1) // capacity
+        if self.tab_rows == rows:
             return
-        self.columns = columns
-        # Narrow windows use four equal buttons, then three, with no empty column.
-        for i in range(12):
-            self.tabs.columnconfigure(i, weight=int(i < (7 if columns == 7 else 12)), uniform="nav")
-        for index, button in enumerate(self.buttons):
-            row, col = divmod(index, columns)
-            span = 1 if columns == 7 else (3 if row == 0 else 4)
-            button.grid(row=row, column=col * span, columnspan=span, sticky="ew")
+        self.tab_rows = rows
+        # Balance the rows (e.g. 4 + 3) and let each row use the full width.
+        size, extra = divmod(len(self.buttons), rows)
+        counts = [size + (row < extra) for row in range(rows)]
+        columns = lcm(*counts)
+        # Tk still reserves space for zero-weight columns in a uniform group.
+        for i in range(max(columns, self.tabs.grid_size()[0])):
+            active = i < columns
+            self.tabs.columnconfigure(i, weight=int(active), uniform="nav" if active else "")
+        buttons = iter(self.buttons)
+        for row, count in enumerate(counts):
+            span = columns // count
+            for col in range(count):
+                next(buttons).grid(row=row, column=col * span, columnspan=span, sticky="ew")
+        self.update_minimum_size()
 
     def highlight_tab(self):
         for i, btn in enumerate(self.buttons):
@@ -467,6 +475,7 @@ class LogWindow:
     def update_minimum_size(self):
         # Preserve room for the status, diagnosis controls and at least a few log lines.
         minimum = 398 + 34 * len(self.blocks) + (46 if self.alert.winfo_manager() else 0)
+        minimum += (self.tab_rows - 1) * self.buttons[0].winfo_reqheight()
         self.root.minsize(380, minimum)
 
     def toggle_pause(self):
