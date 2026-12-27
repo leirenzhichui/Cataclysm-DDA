@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "basecamp.h"
+#include "calendar.h"
 #include "cata_variant.h"
 #include "city.h"
 #include "colony.h"
@@ -480,6 +481,8 @@ class overmap
          * This stores each submap worth of monsters in a different bucket of the multimap.
          */
         std::unordered_multimap<tripoint_om_sm, monster> monster_map;
+        // Only submaps with off-screen activity. Independent of item/plant last_touched.
+        std::map<tripoint_om_sm, time_point> offscreen_updates;
 
         // parse data in an opened overmap file
         void unserialize( const cata_path &file_name, std::istream &fin );

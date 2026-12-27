@@ -34,6 +34,7 @@
 #include "npc.h"
 #include "omdata.h"
 #include "options.h"
+#include "offscreen_events.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
 #include "overmap_types.h"
@@ -610,6 +611,13 @@ void overmap::unserialize( const JsonObject &jsobj )
                     }
                 }
                 radios.push_back( new_radio );
+            }
+        } else if( name == "offscreen_updates" ) {
+            JsonArray entries = om_member;
+            while( entries.has_more() ) {
+                tripoint_om_sm key;
+                key.deserialize( entries.next_value() );
+                offscreen_updates.emplace( key, time_point( entries.next_int() ) );
             }
         } else if( name == "monster_map" ) {
             JsonArray monster_map_json = om_member;
@@ -1340,6 +1348,15 @@ void overmap::serialize( std::ostream &fout ) const
     json.end_array();
     fout << std::endl;
 
+    if( !offscreen_updates.empty() ) {
+        json.member( "offscreen_updates" );
+        json.start_array();
+        for( const auto &entry : offscreen_updates ) {
+            entry.first.serialize( json );
+            json.write( to_turn<int>( entry.second ) );
+        }
+        json.end_array();
+    }
     json.member( "monster_map" );
     json.start_array();
     for( const auto &i : monster_map ) {
@@ -1843,6 +1860,8 @@ void creature_tracker::serialize( JsonOut &jsout ) const
 void overmapbuffer::serialize_overmap_global_state( JsonOut &json ) const
 {
     json.start_object();
+    json.member( "offscreen_events" );
+    offscreen::save( json );
     json.member( "placed_unique_specials" );
     json.write_as_array( placed_unique_specials );
     json.member( "overmap_count", overmap_buffer.overmap_count );
@@ -1852,6 +1871,10 @@ void overmapbuffer::serialize_overmap_global_state( JsonOut &json ) const
 
 void overmapbuffer::deserialize_overmap_global_state( const JsonObject &json )
 {
+    offscreen::clear();
+    if( json.has_object( "offscreen_events" ) ) {
+        offscreen::load( json.get_object( "offscreen_events" ) );
+    }
     placed_unique_specials.clear();
     JsonArray ja = json.get_array( "placed_unique_specials" );
     for( const JsonValue &special : ja ) {

@@ -22,6 +22,7 @@
 #include <variant>
 
 #include "action.h"
+#include "automation_watch.h"
 #include "avatar.h"
 #include "cached_options.h"
 #include "calendar.h"
@@ -1734,6 +1735,13 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
     }
     overlay_strings = here.overlay_strings_cache;
     color_blocks = here.color_blocks_cache;
+    for( const auto &[where, letter] : automation::tracking::markers() ) {
+        if( where.z() == center.z() ) {
+            overlay_strings.emplace( player_to_screen( where.xy() ) + point( 1, 1 ),
+                                     formatted_text( "[" + letter + "]", 8 + catacurses::yellow,
+                                             direction::EAST ) );
+        }
+    }
 
     // List all layers for a single z-level
     const std::array<decltype( &cata_tiles::draw_furniture ), 11> drawing_layers = {{

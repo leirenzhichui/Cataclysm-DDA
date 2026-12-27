@@ -1,0 +1,904 @@
+#include "automation.h"
+
+#include <algorithm>
+#include <chrono>
+#include <deque>
+#include <exception>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "action.h"
+#include "automation_server.h"
+#include "automation_telemetry.h"
+#include "automation_watch.h"
+#include "avatar.h"
+#include "bodypart.h"
+#include "calendar.h"
+#include "cata_scope_helpers.h"
+#include "catacharset.h"
+#include "coordinates.h"
+#include "creature.h"
+#include "game.h"
+#include "imgui/imgui.h"
+#include "input.h"
+#include "input_context.h"
+#include "input_enums.h"
+#include "json.h"
+#include "json_loader.h"
+#include "output.h"
+#include "path_info.h"
+#include "point.h"
+#include "sdltiles.h"
+#include "type_id.h"
+#include "ui_manager.h"
+#include "uilist.h"
+
+namespace automation
+{
+namespace
+{
+bool active = false;
+bool paused = false;
+input_context *player_context = nullptr;
+struct list_view {
+    input_context &context;
+    uilist &menu;
+    const std::vector<int> &filtered;
+};
+list_view *current_list = nullptr;
+const input_event *pointer = nullptr;
+std::string session;
+int serial = 0;
+int sequence = 0;
+
+struct entry {
+    int seq;
+    int number;
+    std::string kind;
+    std::string text;
+    std::string status;
+    int turn;
+    long long wall_ms;
+    int game_seconds;
+    long long elapsed_ms;
+};
+std::deque<entry> history;
+std::string plan;
+std::string latest_message;
+std::string last_warning;
+bool ignoring_threat = false;
+bool stop_reported = false;
+int safety_count = 0;
+
+void record( const std::string &kind, const std::string &text, const std::string &status = "",
+             int number = 0, int seconds = 0, long long elapsed = 0 )
+{
+    history.push_back( { ++sequence, number, kind, text, status, to_turn<int>( calendar::turn ),
+                         telemetry::wall_ms(), seconds, elapsed } );
+    telemetry::emit( kind, text, [&]( JsonOut &out ) {
+        out.member( "status", status );
+        out.member( "number", number );
+        out.member( "seq", sequence );
+        if( kind == "result" ) {
+            out.member( "game_seconds", seconds );
+            out.member( "elapsed_ms", elapsed );
+        }
+    } );
+    if( history.size() > 512 ) {
+        history.pop_front();
+    }
+}
+
+int turn()
+{
+    return to_turn<int>( calendar::turn );
+}
+
+std::vector<int> position( const Creature &who )
+{
+    const auto p = who.pos_abs();
+    return { p.x(), p.y(), p.z() };
+}
+
+struct pending_input {
+    int id = 0;
+    std::string action;
+    int before = 0;
+    std::vector<int> origin;
+    std::chrono::steady_clock::time_point started;
+    int timeout_ms = 0;
+};
+pending_input pending;
+struct delivery {
+    int number = 0;
+    int before = 0;
+    std::chrono::steady_clock::time_point started;
+};
+delivery sent;
+
+void respond( int id, const std::string &status, const prompt *ctxt = nullptr,
+              int number = 0, int since = -1, bool observe = false )
+{
+    std::ostringstream buffer;
+    JsonOut out( buffer );
+    out.start_object();
+    out.member( "status", status );
+    out.member( "session", session );
+    out.member( "paused", paused );
+    if( number ) {
+        out.member( "number", number );
+    }
+    if( ctxt ) {
+        out.member( "context", ctxt->category );
+        if( ctxt->debug_id ) {
+            out.member( "debug_id", ctxt->debug_id );
+        }
+        out.member( "playing", &ctxt->ctxt == player_context );
+        if( &ctxt->ctxt == player_context ) {
+            out.member( "safe_mode", g->safe_mode == SAFE_MODE_STOP ? "stop" :
+                        g->safe_mode == SAFE_MODE_ON ? "on" : "off" );
+            out.member( "threats", g->mostseen );
+            out.member( "safety_ignored", safety_count );
+            out.member( "last_message", latest_message );
+            out.member( "last_warning", last_warning );
+        }
+    }
+    if( since >= 0 ) {
+        out.member( "turn", turn() );
+        out.member( "telemetry", telemetry::path() );
+        out.member( "testing", telemetry::in_case() );
+        out.member( "cursor", sequence );
+        out.member( "plan", plan );
+        tracking::write( out, ctxt && &ctxt->ctxt == player_context );
+        out.member( "events" );
+        out.start_array();
+        for( const entry &e : history ) {
+            if( e.seq <= since ) {
+                continue;
+            }
+            out.start_object();
+            out.member( "seq", e.seq );
+            out.member( "number", e.number );
+            out.member( "kind", e.kind );
+            out.member( "text", e.text );
+            out.member( "status", e.status );
+            out.member( "turn", e.turn );
+            out.member( "wall_ms", e.wall_ms );
+            if( e.kind == "result" ) {
+                out.member( "game_seconds", e.game_seconds );
+                out.member( "elapsed_ms", e.elapsed_ms );
+            }
+            out.end_object();
+        }
+        out.end_array();
+    } else if( ctxt && &ctxt->ctxt == player_context ) {
+        const avatar &u = get_avatar();
+        out.member( "position", position( u ) );
+        out.member( "turn", turn() );
+        out.member( "torso_hp", u.get_part_hp_cur( body_part_torso ) );
+        out.member( "stamina", u.get_stamina() );
+        out.member( "thirst", u.get_thirst() );
+        out.member( "hunger", u.get_hunger() );
+        if( observe ) {
+            out.member( "visible" );
+            out.start_array();
+            for( const Creature *other : u.get_visible_creatures( 60 ) ) {
+                out.start_object();
+                out.member( "name", other->get_name() );
+                out.member( "type", other->as_npc() ? "npc" : "monster" );
+                out.member( "position", position( *other ) );
+                out.end_object();
+            }
+            out.end_array();
+        }
+    }
+    if( since < 0 && ctxt && ( &ctxt->ctxt != player_context || status == "read" ) ) {
+        out.member( "actions", ctxt->actions );
+    }
+    out.end_object();
+    server::reply( id, buffer.str() );
+}
+
+// A new input prompt is the first point at which we can verify the last action.
+void finish( const prompt *ctxt )
+{
+    if( sent.number ) {
+        const auto duration = std::chrono::steady_clock::now() - sent.started;
+        record( "result", "", "sent", sent.number, turn() - sent.before,
+                std::chrono::duration_cast<std::chrono::milliseconds>( duration ).count() );
+        sent = {};
+    }
+    if( !pending.id ) {
+        return;
+    }
+    std::string status = "ended";
+    if( ctxt ) {
+        if( &ctxt->ctxt != player_context ) {
+            status = "needs_input";
+        } else if( g->safe_mode == SAFE_MODE_STOP && pending.before == turn() &&
+                   ( pending.action == "move" || pending.action == "wait" ) ) {
+            status = "safety_stop";
+        } else if( pending.action == "move" ) {
+            status = position( get_avatar() ) != pending.origin ? "moved" : "unchanged";
+        } else if( pending.action == "wait" ) {
+            status = turn() != pending.before ? "waited" : "same_turn";
+        } else {
+            status = "dispatched";
+        }
+    }
+    const auto duration = std::chrono::steady_clock::now() - pending.started;
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>( duration ).count();
+    record( "result", "", status, serial, turn() - pending.before, ms );
+    if( pending.timeout_ms > 0 && ms >= pending.timeout_ms ) {
+        telemetry::emit( "timeout", "指令 " + std::to_string( serial ) + " 超过等待时间，实际用时 " +
+                         std::to_string( ms ) + " 毫秒" );
+    }
+    respond( pending.id, status, ctxt, serial );
+    pending = {};
+}
+
+// Bind commands to the actual input context. These two names describe input
+// capabilities, not actions that can be triggered without a physical event.
+bool direct_action( const std::string &name )
+{
+    return name != "ANY_INPUT" && name != "COORDINATE" && name != "MOUSE_MOVE" &&
+           name != "CLICK_AND_DRAG" && name != "SELECT" && name != "SEC_SELECT";
+}
+
+bool has_list( const prompt &p )
+{
+    return current_list && &current_list->context == &p.ctxt;
+}
+
+bool text_field( const prompt &p )
+{
+    // WantTextInput can refer to a filter that was closed on the previous frame.
+    return !p.debug_id && &p.ctxt != player_context &&
+           ( p.ctxt.is_registered_action( "TEXT.BACKSPACE" ) ||
+             ( p.ctxt.is_registered_action( "TEXT.CONFIRM" ) &&
+               ( p.category == "STRING_INPUT" ||
+                 ( ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput ) ) ) );
+}
+
+void describe_prompt( int id, const prompt &p, const JsonObject &obj )
+{
+    const int offset = obj.get_int( "offset", 0 );
+    if( offset < 0 ) {
+        respond( id, "invalid" );
+        return;
+    }
+    std::ostringstream buf;
+    JsonOut out( buf );
+    out.start_object();
+    out.member( "status", "read" );
+    out.member( "session", session );
+    out.member( "context", p.category );
+    out.member( "playing", &p.ctxt == player_context );
+    out.member( "paused", paused );
+    out.member( "text_input", text_field( p ) );
+    if( p.debug_id ) {
+        out.member( "debug_id", p.debug_id );
+    }
+#if defined(TILES)
+    out.member( "width", get_window_width() );
+    out.member( "height", get_window_height() );
+#endif
+    out.member( "actions", p.actions );
+    out.member( "bindings" );
+    out.start_array();
+    for( const std::string &name : p.actions ) {
+        out.start_object();
+        out.member( "name", name );
+        out.member( "label", p.ctxt.get_action_name( name ) );
+        out.member( "direct", direct_action( name ) );
+        out.member( "keys" );
+        out.start_array();
+        for( const input_event &k : p.ctxt.keys_bound_to( name, -1, false, false ) ) {
+            out.write( k.long_description() );
+        }
+        out.end_array();
+        // The physical device filter hides gamepad bindings on machines without
+        // a controller. Synthetic events still use these bindings.
+        out.member( "gamepad" );
+        out.start_array();
+        for( const input_event &k : inp_mngr.get_input_for_action( name, p.category ) ) {
+            if( k.type == input_event_t::gamepad && k.sequence.size() == 1 ) {
+                out.write( inp_mngr.get_keyname( k.get_first_input(), k.type, true ) );
+            }
+        }
+        out.end_array();
+        out.end_object();
+    }
+    out.end_array();
+    if( has_list( p ) ) {
+        const uilist &list = current_list->menu;
+        const auto &indices = current_list->filtered;
+        out.member( "title", remove_color_tags( list.title ) );
+        out.member( "selected", list.fselected );
+        out.member( "total", static_cast<int>( indices.size() ) );
+        out.member( "rows" );
+        out.start_array();
+        for( size_t i = offset; i < indices.size() && i < static_cast<size_t>( offset ) + 80; ++i ) {
+            const auto &entry = list.entries.at( indices[i] );
+            out.start_object();
+            out.member( "index", static_cast<int>( i ) );
+            out.member( "text", remove_color_tags( entry.txt ) );
+            out.member( "enabled", entry.enabled && list.allow_confirm );
+            if( entry.hotkey && !entry.hotkey->sequence.empty() ) {
+                out.member( "key", entry.hotkey->long_description() );
+            }
+            out.end_object();
+        }
+        out.end_array();
+    }
+    out.end_object();
+    server::reply( id, buf.str() );
+}
+
+void screen( int id, const prompt &p )
+{
+#if defined(TILES)
+    // A fixed, session-local path. The protocol never accepts a destination path.
+    const std::string path = PATH_INFO::user_dir() + "automation-" + session + ".png";
+    if( save_screenshot( path ) ) {
+        std::ostringstream buf;
+        JsonOut out( buf );
+        out.start_object();
+        out.member( "status", "read" );
+        out.member( "session", session );
+        out.member( "context", p.category );
+        out.member( "path", path );
+        out.member( "width", get_window_width() );
+        out.member( "height", get_window_height() );
+        out.end_object();
+        record( "command", "screen", "read", ++serial );
+        server::reply( id, buf.str() );
+        return;
+    }
+#endif
+    respond( id, "unavailable", &p );
+}
+
+bool plain( const std::string &value, size_t limit )
+{
+    return !value.empty() && value.size() <= limit &&
+           std::none_of( value.begin(), value.end(), []( unsigned char c ) {
+        return c < 32 || c == 127;
+    } );
+}
+
+input_event keyboard_event( const input_context &ctxt, std::string name )
+{
+    if( !plain( name, 64 ) ) {
+        return {};
+    }
+    const bool codes = ctxt.is_event_type_enabled( input_event_t::keyboard_code );
+    const auto type = codes ? input_event_t::keyboard_code : input_event_t::keyboard_char;
+    std::set<keymod_t> mods;
+    while( name.size() > 1 ) {
+        const auto pos = name.find( '+' );
+        if( pos == std::string::npos ) {
+            break;
+        }
+        const std::string mod = name.substr( 0, pos );
+        if( mod == "CTRL" ) {
+            mods.insert( keymod_t::ctrl );
+        } else if( mod == "ALT" ) {
+            mods.insert( keymod_t::alt );
+        } else if( mod == "SHIFT" ) {
+            mods.insert( keymod_t::shift );
+        } else {
+            return {};
+        }
+        name.erase( 0, pos + 1 );
+    }
+    if( name == "ENTER" ) {
+        name = "RETURN";
+    } else if( name == "ESCAPE" ) {
+        name = "ESC";
+    } else if( name == "PAGE_UP" ) {
+        name = "PPAGE";
+    } else if( name == "PAGE_DOWN" ) {
+        name = "NPAGE";
+    }
+    if( name.empty() || name.compare( 0, 8, "UNKNOWN_" ) == 0 ) {
+        return {};
+    }
+    if( !codes && mods.count( keymod_t::ctrl ) && name.size() == 1 ) {
+        const char c = name.front();
+        if( ( c >= 'A' && c <= 'Z' ) || ( c >= 'a' && c <= 'z' ) ) {
+            mods.erase( keymod_t::ctrl );
+            return input_event( mods, c & 31, type );
+        }
+    }
+    const auto chars = utf8_to_utf32( name );
+    int code = chars.size() == 1 ? static_cast<int>( chars.front() ) :
+               inp_mngr.get_keycode( type, name );
+    if( code == 0 ) {
+        return {};
+    }
+    if( codes && code >= 'A' && code <= 'Z' ) {
+        mods.insert( keymod_t::shift );
+        code += 'a' - 'A';
+    } else if( !codes && mods.count( keymod_t::shift ) ) {
+        if( code >= 'a' && code <= 'z' ) {
+            code -= 'a' - 'A';
+            mods.erase( keymod_t::shift );
+            name.assign( 1, static_cast<char>( code ) );
+        } else if( name == "TAB" ) {
+            mods.erase( keymod_t::shift );
+            code = inp_mngr.get_keycode( type, "BACKTAB" );
+        }
+    }
+    input_event event( mods, code, type );
+    if( !codes && mods.empty() ) {
+        event.text = name == "SPACE" ? " " : chars.size() == 1 ? name : "";
+    }
+    return event;
+}
+
+input_event pointer_event( const JsonObject &obj, const std::string &name )
+{
+#if defined(TILES)
+    const point pos( obj.get_int( "x" ), obj.get_int( "y" ) );
+    if( pos.x < 0 || pos.y < 0 || pos.x >= get_window_width() || pos.y >= get_window_height() ||
+        name.compare( 0, 8, "UNKNOWN_" ) == 0 ) {
+        return {};
+    }
+    const int code = inp_mngr.get_keycode( input_event_t::mouse, name );
+    if( code ) {
+        input_event event( code, input_event_t::mouse );
+        event.mouse_pos = pos;
+        return event;
+    }
+#else
+    ( void )obj;
+    ( void )name;
+#endif
+    return {};
+}
+
+// Some dialogs edit a Dear ImGui buffer instead of consuming input_event::text.
+// Feed only the game's active GUI. No OS events or cursor movement are involved.
+void forward_gui( const input_event &event, const prompt &p )
+{
+    if( !ImGui::GetCurrentContext() ) {
+        return;
+    }
+    ImGuiIO &io = ImGui::GetIO();
+    if( event.type == input_event_t::mouse ) {
+        if( ui_adaptor::has_imgui() && !pointer ) {
+            // Render the widget's response before its input loop checks for a click.
+            restore_on_out_of_scope<const input_event *> restore( pointer );
+            restore_on_out_of_scope<ImGuiConfigFlags> flags( io.ConfigFlags );
+            if( event.get_first_input() == static_cast<int>( MouseInput::LeftButtonPressed ) ) {
+                input_event hover( static_cast<int>( MouseInput::Move ), input_event_t::mouse );
+                hover.mouse_pos = event.mouse_pos;
+                pointer = &hover;
+                ui_manager::redraw();
+            }
+            pointer = &event;
+            ui_manager::redraw();
+        }
+    } else if( text_field( p ) && !p.ctxt.is_registered_action( "TEXT.BACKSPACE" ) ) {
+        if( !event.text.empty() ) {
+            io.AddInputCharactersUTF8( event.text.c_str() );
+        } else if( event.type == input_event_t::keyboard_char || event.type == input_event_t::keyboard_code ) {
+            static const std::map<std::string, ImGuiKey> keys = {
+                { "BACKSPACE", ImGuiKey_Backspace }, { "DELETE", ImGuiKey_Delete },
+                { "HOME", ImGuiKey_Home }, { "END", ImGuiKey_End }, { "TAB", ImGuiKey_Tab },
+                { "LEFT", ImGuiKey_LeftArrow }, { "RIGHT", ImGuiKey_RightArrow },
+                { "UP", ImGuiKey_UpArrow }, { "DOWN", ImGuiKey_DownArrow }
+            };
+            const auto found = keys.find( inp_mngr.get_keyname( event.get_first_input(), event.type, true ) );
+            if( found != keys.end() ) {
+                io.AddKeyEvent( found->second, true );
+                io.AddKeyEvent( found->second, false );
+            }
+        }
+    }
+}
+
+void raw_input( int id, const JsonObject &obj, const prompt &p, const std::string &action,
+                input_event &key )
+{
+    const std::string name = obj.get_string( "name", "" );
+    std::string status;
+    std::string label = action == "text" ? "text" :
+                        action + ":" + ( plain( name, 64 ) ? name : "?" );
+    input_event event;
+    if( paused ) {
+        status = "paused";
+    } else if( obj.get_string( "context", "" ) != p.category ) {
+        status = "wrong_context";
+    } else if( action == "text" ) {
+        const std::string text = obj.get_string( "text" );
+        if( !text_field( p ) ) {
+            status = "wrong_context";
+        } else if( plain( text, 3000 ) ) {
+            // No leading hotkey: the entire string is a single text insertion.
+            event = input_event( 0, input_event_t::keyboard_char );
+            event.text = text;
+        }
+    } else if( action == "key" ) {
+        event = keyboard_event( p.ctxt, name );
+    } else if( action == "mouse" ) {
+        event = pointer_event( obj, name );
+        if( event.type == input_event_t::mouse ) {
+            label += ":" + std::to_string( event.mouse_pos.x ) + "," + std::to_string( event.mouse_pos.y );
+        }
+    } else if( plain( name, 48 ) && name.compare( 0, 8, "UNKNOWN_" ) != 0 ) {
+        const int code = inp_mngr.get_keycode( input_event_t::gamepad, name );
+        if( code || name == "JOY_0" ) {
+            event = input_event( code, input_event_t::gamepad );
+        }
+    }
+    if( status.empty() ) {
+        if( event.type == input_event_t::error ) {
+            status = "invalid";
+        } else {
+            key = event;
+            forward_gui( event, p );
+            status = "sent";
+        }
+    }
+    record( "command", label, status, ++serial );
+    respond( id, status, &p, serial );
+}
+
+const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, input_event &key )
+{
+    obj.allow_omitted_members();
+    const std::string action = obj.get_string( "action" );
+    if( action != "events" && action != "debug" &&
+        obj.get_string( "session", session ) != session ) {
+        respond( id, "wrong_context", &ctxt );
+        return nullptr;
+    }
+    if( action == "events" ) {
+        int since = obj.get_int( "since", 0 );
+        if( obj.get_string( "session", "" ) != session || since > sequence || since < 0 ) {
+            since = 0;
+        }
+        respond( id, "ok", &ctxt, 0, since );
+        return nullptr;
+    }
+    if( action == "plan" || action == "note" ) {
+        const std::string text = obj.get_string( "text" );
+        if( text.empty() || text.size() > 900 ||
+            text.find_first_of( "\r\n\t" ) != std::string::npos ) {
+            respond( id, "invalid" );
+            return nullptr;
+        }
+        if( action == "plan" ) {
+            plan = text;
+        }
+        record( action, text );
+        respond( id, "ok" );
+        return nullptr;
+    }
+    if( action == "pause" || action == "resume" ) {
+        paused = action == "pause";
+        record( "control", action );
+        respond( id, "ok" );
+        return nullptr;
+    }
+    if( action == "actions" ) {
+        describe_prompt( id, ctxt, obj );
+        return nullptr;
+    }
+    if( action == "screen" ) {
+        screen( id, ctxt );
+        return nullptr;
+    }
+    if( action == "state" || action == "observe" ) {
+        record( "command", action, "read", ++serial );
+        respond( id, "read", &ctxt, serial, -1, action == "observe" );
+        return nullptr;
+    }
+
+    const bool player = &ctxt.ctxt == player_context;
+    if( action == "case-start" || action == "case-end" ) {
+        const bool begin = action == "case-start";
+        if( paused || !player || begin == telemetry::in_case() ) {
+            respond( id, paused ? "paused" : "wrong_context", &ctxt );
+            return nullptr;
+        }
+        if( begin ) {
+            const std::string title = obj.get_string( "name" );
+            const std::string goal = obj.get_string( "goal" );
+            const auto checks = obj.get_string_array( "checks" );
+            if( !plain( title, 120 ) || !plain( goal, 900 ) || checks.empty() || checks.size() > 32 ||
+                std::any_of( checks.begin(), checks.end(), []( const std::string &condition ) {
+                    return !plain( condition, 80 );
+                } ) ) {
+                respond( id, "invalid" );
+                return nullptr;
+            }
+            telemetry::begin( title, goal, checks );
+            plan = goal;
+            record( "plan", goal );
+        } else {
+            tracking::sample_changes( true );
+            record( "note", "测试结束，判定结果见测试报告。" );
+            telemetry::end();
+        }
+        respond( id, "ok", &ctxt, 0, sequence );
+        return nullptr;
+    }
+    if( action == "debug" ) {
+        const std::string mode = obj.get_string( "mode" );
+        if( mode != "continue" && mode != "ignore" ) {
+            respond( id, "invalid" );
+            return nullptr;
+        }
+        const bool current = ctxt.debug_id && obj.get_int( "debug_id", 0 ) == ctxt.debug_id &&
+                             obj.get_string( "session", "" ) == session;
+        const std::string result = paused ? "paused" : current ? "sent" : "wrong_context";
+        record( "command", "debug:" + mode, result, ++serial );
+        respond( id, result, &ctxt, serial );
+        if( current && !paused ) {
+            key = input_event( mode == "ignore" ? 'i' : ' ', input_event_t::keyboard_char );
+        }
+        return nullptr;
+    }
+    // Never let an ordinary key (or a delayed menu reply) dismiss a diagnostic.
+    if( ctxt.debug_id ) {
+        respond( id, "wrong_context", &ctxt );
+        return nullptr;
+    }
+    if( action == "watch" || action == "unwatch" ) {
+        std::string description;
+        const std::string status = player ? tracking::change( obj, action == "unwatch",
+                                   description ) : "wrong_context";
+        if( status == "ok" ) {
+            record( action, description );
+        }
+        respond( id, status, &ctxt, 0, sequence );
+        return nullptr;
+    }
+    if( action == "key" || action == "mouse" || action == "text" || action == "gamepad" ) {
+        raw_input( id, obj, ctxt, action, key );
+        return nullptr;
+    }
+    const bool menu = action == "menu" || action == "choose";
+    std::string name;
+    std::string label = action;
+    if( action == "move" ) {
+        static const std::map<std::string, point> directions = {
+            { "north", { 0, -1 } }, { "south", { 0, 1 } }, { "east", { 1, 0 } }, { "west", { -1, 0 } },
+            { "northeast", { 1, -1 } }, { "northwest", { -1, -1 } },
+            { "southeast", { 1, 1 } }, { "southwest", { -1, 1 } }
+        };
+        const auto it = directions.find( obj.get_string( "direction" ) );
+        if( it == directions.end() || obj.get_int( "steps", 1 ) != 1 ) {
+            respond( id, "invalid" );
+            return nullptr;
+        }
+        label += ":" + it->first;
+        name = action_ident( get_movement_action_from_delta(
+                                 tripoint_rel_ms( it->second.x, it->second.y, 0 ), iso_rotate::yes ) );
+    } else if( action == "wait" ) {
+        name = "pause";
+    } else if( action == "choose" ) {
+        name = "CONFIRM";
+    } else if( action == "command" || menu ) {
+        name = obj.get_string( "name" );
+        if( !plain( name, 160 ) || !direct_action( name ) ||
+            ( action == "command" && !ctxt.ctxt.is_registered_action( name ) ) ) {
+            respond( id, "invalid" );
+            return nullptr;
+        }
+        label += ":" + name;
+    } else {
+        respond( id, "invalid" );
+        return nullptr;
+    }
+
+    const auto &actions = ctxt.actions;
+    const auto found = std::find( actions.begin(), actions.end(), name );
+    std::string rejection;
+    if( paused ) {
+        rejection = "paused";
+    } else if( player == menu || obj.get_string( "context", menu ? "" : ctxt.category ) != ctxt.category ) {
+        rejection = "wrong_context";
+    } else if( found == actions.end() ) {
+        rejection = "unavailable";
+    } else if( action == "choose" ) {
+        const int index = obj.get_int( "index" );
+        if( !has_list( ctxt ) || index < 0 || static_cast<size_t>( index ) >= current_list->filtered.size() ) {
+            rejection = "unavailable";
+        } else {
+            uilist &list = current_list->menu;
+            const int row = current_list->filtered[index];
+            const uilist_entry &entry = list.entries.at( row );
+            const std::string text = remove_color_tags( entry.txt );
+            if( text != obj.get_string( "text" ) ) {
+                rejection = "wrong_context";
+            } else if( !entry.enabled || !list.allow_confirm ) {
+                rejection = "unavailable";
+            } else {
+                list.set_selected( row );
+                list.fselected = index;
+                label = "choose:" + text;
+            }
+        }
+    } else if( action == "command" || menu ) {
+        label = "do:" + ctxt.ctxt.get_action_name( name );
+    }
+    ++serial;
+    if( !rejection.empty() ) {
+        record( "command", label, rejection, serial );
+        respond( id, rejection, &ctxt, serial );
+        return nullptr;
+    }
+    if( menu ) {
+        record( "command", label, "sent", serial );
+        respond( id, "sent", &ctxt, serial );
+    } else {
+        const std::string operation = action == "command" ? "command:" + name : action;
+        pending = { id, operation, turn(), position( get_avatar() ), std::chrono::steady_clock::now(),
+                    obj.get_int( "timeout_ms", 0 ) };
+        record( "command", label, "pending", serial );
+    }
+    return &*found;
+}
+} // namespace
+
+bool start( int port )
+{
+    active = server::listen_local( port );
+    session = std::to_string( std::chrono::system_clock::now().time_since_epoch().count() );
+    if( active ) {
+        telemetry::initialize( session );
+    }
+    return active;
+}
+
+bool enabled()
+{
+    return active;
+}
+
+void game_message( const std::string &text, int count, bool warning )
+{
+    latest_message = remove_color_tags( text );
+    if( warning ) {
+        last_warning = latest_message;
+    }
+    record( "message", latest_message, warning ? "warning" : "info", count );
+}
+
+bool debug_menu_requested()
+{
+    return active && pending.id && pending.action == "command:debug";
+}
+
+bool drawing_pointer()
+{
+    return pointer != nullptr;
+}
+
+// SDL refreshes the physical mouse position each frame. Apply this input afterwards.
+void apply_pointer()
+{
+    if( !pointer ) {
+        return;
+    }
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+    io.AddMousePosEvent( pointer->mouse_pos.x, pointer->mouse_pos.y );
+    const auto button = static_cast<MouseInput>( pointer->get_first_input() );
+    if( button == MouseInput::ScrollWheelUp || button == MouseInput::ScrollWheelDown ) {
+        io.AddMouseWheelEvent( 0, button == MouseInput::ScrollWheelUp ? 1 : -1 );
+    } else if( button == MouseInput::LeftButtonPressed || button == MouseInput::LeftButtonReleased ) {
+        io.AddMouseButtonEvent( 0, button == MouseInput::LeftButtonPressed );
+    } else if( button == MouseInput::RightButtonPressed || button == MouseInput::RightButtonReleased ) {
+        io.AddMouseButtonEvent( 1, button == MouseInput::RightButtonPressed );
+    }
+}
+
+int report_error( const std::string &message, bool ignored )
+{
+    // Bound the event history even when a diagnostic includes an entire data file.
+    size_t end = std::min<size_t>( message.size(), 1200 );
+    while( end && end < message.size() && ( message[end] & 0xc0 ) == 0x80 ) {
+        --end;
+    }
+    record( "error", message.substr( 0, end ) +
+            ( end < message.size() ? "… (debug.log)" : "" ), ignored ? "ignored" : "pending" );
+    return sequence;
+}
+
+void error_handled( int id, bool ignored )
+{
+    record( "error_result", "", ignored ? "ignored" : "continued", id );
+}
+
+std::string player_input( input_context &ctxt )
+{
+    tracking::sample_changes();
+    restore_on_out_of_scope<input_context *> restore( player_context );
+    player_context = &ctxt;
+    return ctxt.handle_input();
+}
+
+std::string list_input( input_context &ctxt, int timeout, uilist &menu,
+                        const std::vector<int> &filtered )
+{
+    restore_on_out_of_scope<list_view *> restore( current_list );
+    list_view view{ ctxt, menu, filtered };
+    current_list = &view;
+    return ctxt.handle_input( timeout );
+}
+
+const std::string *poll( const prompt &ctxt, input_event &key )
+{
+    // Use the real ignore action, once per stop. Never toggle the safety option,
+    // whitelist a creature, or dismiss a laser lock, debug screen or user pause.
+    if( &ctxt.ctxt == player_context ) {
+        const bool stopped = g->safe_mode == SAFE_MODE_STOP;
+        if( ignoring_threat ) {
+            ignoring_threat = false;
+            if( !stopped ) {
+                ++safety_count;
+                record( "safety", "已忽略当前威胁，安全模式仍开启。", "cleared" );
+            } else {
+                record( "safety", "安全提示未解除，停止自动重试。", "blocked" );
+            }
+        }
+        if( !stopped ) {
+            stop_reported = false;
+        } else if( !paused && !stop_reported && ( telemetry::in_case() || pending.id || sent.number ) ) {
+            static const efftype_id laser( "laserlocked" );
+            const auto it = std::find( ctxt.actions.begin(), ctxt.actions.end(), "ignore_enemy" );
+            if( it != ctxt.actions.end() && !get_avatar().has_effect( laser ) &&
+                !g->check_safe_mode_allowed() ) {
+                stop_reported = true;
+                ignoring_threat = true;
+                record( "safety", "检测到安全暂停，执行「忽略当前敌人」。", "detected" );
+                return &*it;
+            }
+        }
+    }
+    finish( &ctxt );
+    // Bound work per frame so local input remains responsive.
+    for( int i = 0; i < 8; ++i ) {
+        const server::request req = server::receive();
+        if( !req.id ) {
+            break;
+        }
+        try {
+            const auto obj = json_loader::from_string( req.line ).get_object();
+            const std::string *result = dispatch( req.id, obj, ctxt, key );
+            if( result || key.type != input_event_t::error ) {
+                if( !pending.id && !ctxt.debug_id ) {
+                    sent = { serial, turn(), std::chrono::steady_clock::now() };
+                }
+                return result;
+            }
+        } catch( const std::exception & ) {
+            respond( req.id, "invalid" );
+        }
+    }
+    return nullptr;
+}
+
+void game_ended()
+{
+    if( active ) {
+        finish( nullptr );
+        tracking::clear();
+        latest_message.clear();
+        last_warning.clear();
+        ignoring_threat = stop_reported = false;
+        safety_count = 0;
+        plan.clear();
+        record( "control", "ended" );
+        telemetry::reset();
+    }
+}
+} // namespace automation

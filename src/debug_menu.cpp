@@ -29,6 +29,7 @@
 #include "achievement.h"
 #include "action.h"
 #include "activity_tracker.h"
+#include "automation.h"
 #include "avatar.h"
 #include "bionics.h"
 #include "bodypart.h"
@@ -4029,7 +4030,7 @@ void do_debug_quick_setup()
 
 void debug()
 {
-    bool debug_menu_has_hotkey = hotkey_for_action( ACTION_DEBUG,
+    bool debug_menu_has_hotkey = automation::debug_menu_requested() || hotkey_for_action( ACTION_DEBUG,
                                  /*maximum_modifier_count=*/ -1, false ).has_value();
     std::optional<debug_menu_index> action = debug_menu_uilist( debug_menu_has_hotkey );
 

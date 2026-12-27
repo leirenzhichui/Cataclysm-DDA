@@ -38,6 +38,7 @@
 #include "addiction.h"
 #include "assign.h"
 #include "auto_pickup.h"
+#include "automation_watch.h"
 #include "avatar.h"
 #include "basecamp.h"
 #include "bionics.h"
@@ -3839,7 +3840,14 @@ void Creature::store( JsonOut &jsout ) const
     jsout.member( "effects", *effects );
 
     jsout.member( "damage_over_time_map", damage_over_time_map );
-    jsout.member( "values", values );
+    // Test markers follow copies across map shifts but never enter a save.
+    if( values.count( automation::tracking::monster_key ) ) {
+        auto saved = values;
+        saved.erase( automation::tracking::monster_key );
+        jsout.member( "values", saved );
+    } else {
+        jsout.member( "values", values );
+    }
 
     jsout.member( "blocks_left", num_blocks );
     jsout.member( "dodges_left", num_dodges );

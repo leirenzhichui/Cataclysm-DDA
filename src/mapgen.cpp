@@ -76,6 +76,7 @@
 #include "omdata.h"
 #include "options.h"
 #include "output.h"
+#include "offscreen_events.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
 #include "pocket_type.h"
@@ -992,6 +993,11 @@ void map::generate( const tripoint_abs_omt &p, const time_point &when, bool save
                     const size_t grid_pos = get_nonant( pos );
                     if( !generated.at( grid_pos ) ) {
                         if( gridx <= 1 && gridy <= 1 ) {
+                            // Only new, persisted quadrants. Previews and existing overlays are not history.
+                            if( !getsubmap( grid_pos )->is_uniform() ) {
+                                offscreen::generated( tripoint_abs_omt( p.xy(), gridz ), calendar::turn,
+                                                      1U << ( gridx + 2 * gridy ) );
+                            }
                             saven( { gridx, gridy, gridz } );
                         } else {
                             delete getsubmap( grid_pos );

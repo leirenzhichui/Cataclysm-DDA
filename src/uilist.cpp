@@ -8,6 +8,7 @@
 #include <memory>
 #include <set>
 
+#include "automation.h"
 #include "avatar.h"
 #include "cached_options.h" // IWYU pragma: keep
 #include "cata_assert.h"
@@ -69,7 +70,7 @@ void uilist_impl::draw_controls()
     hide_if_hidden();
     using cata::options::mouse;
     bool cursor_shown = SDL_ShowCursor( SDL_QUERY ) == SDL_ENABLE;
-    if( mouse.hidekb && !cursor_shown ) {
+    if( mouse.hidekb && !cursor_shown && !automation::drawing_pointer() ) {
         ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouse;
     } else {
         ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
@@ -962,7 +963,8 @@ shared_ptr_fast<uilist_impl> uilist::query( bool loop, int timeout,
     do {
         ui_manager::redraw();
 
-        ret_act = ctxt.handle_input( timeout );
+        ret_act = automation::enabled() ? automation::list_input( ctxt, timeout, *this, fentries ) :
+                  ctxt.handle_input( timeout );
         const input_event event = ctxt.get_raw_input();
         ret_evt = event;
         const auto iter = keymap.find( ret_evt );

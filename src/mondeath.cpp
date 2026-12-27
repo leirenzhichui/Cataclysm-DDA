@@ -1,4 +1,5 @@
 #include "mondeath.h"
+#include "offscreen_events.h"
 
 #include <algorithm>
 #include <cmath>
@@ -180,6 +181,7 @@ item_location mdeath::splatter( map *here, monster &z )
         }
         // add corpse with gib flag
         item corpse = item::make_corpse( z.type->id, calendar::turn, z.unique_name, z.get_upgrade_time() );
+        offscreen::date_corpse( z, corpse );
         if( corpse.is_null() ) {
             return {};
         }
@@ -280,6 +282,7 @@ item_location make_mon_corpse( map *here, monster &z, int damageLvl )
         corpse.set_item_temperature( units::from_celsius( 37 ) );
     }
     corpse.set_damage( damageLvl );
+    offscreen::date_corpse( z, corpse );
     if( z.has_effect( effect_no_ammo ) ) {
         corpse.set_var( "no_ammo", "no_ammo" );
     }

@@ -1,4 +1,6 @@
 #include "character.h"
+#include "automation_watch.h"
+#include "offscreen_events.h"
 
 #include <algorithm>
 #include <array>
@@ -10554,6 +10556,7 @@ void Character::place_corpse( map *here )
     std::vector<item *> tmp = inv_dump();
     item body = item::make_corpse( mtype_id::NULL_ID(), calendar::turn, get_name() );
     body.set_item_temperature( units::from_celsius( 37 ) );
+    offscreen::date_corpse( *this, body );
     for( item *itm : tmp ) {
         body.force_insert_item( *itm, pocket_type::CONTAINER );
     }
@@ -10571,7 +10574,8 @@ void Character::place_corpse( map *here )
         }
     }
 
-    here->add_item_or_charges( pos_bub( *here ), body );
+    const item &placed = here->add_item_or_charges( pos_bub( *here ), body );
+    automation::tracking::remains( *this, placed );
 }
 
 void Character::place_corpse( const tripoint_abs_omt &om_target )

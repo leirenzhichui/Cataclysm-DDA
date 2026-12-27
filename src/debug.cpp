@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "automation.h"
 #include "cached_options.h"
 #include "cata_assert.h"
 #include "cata_scope_helpers.h"
@@ -35,6 +36,7 @@
 #include "filesystem.h"
 #include "get_version.h"
 #include "input.h"
+#include "input_context.h"
 #include "loading_ui.h"
 #include "mod_manager.h"
 #include "options.h"
@@ -82,7 +84,6 @@
 #if defined(__ANDROID__)
 // used by android_version() function for __system_property_get().
 #include <sys/system_properties.h>
-#include "input_context.h"
 #endif
 
 #if (defined(__DragonFly__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)) && !defined(CATA_IS_ON_BSD)
@@ -309,7 +310,10 @@ static void debug_error_prompt(
     std::string msg_key( filename );
     msg_key += line;
 
-    if( !force && ignored_messages.count( msg_key ) > 0 ) {
+    const bool ignored = !force && ignored_messages.count( msg_key ) > 0;
+    const int debug_id = automation::enabled() ? automation::report_error(
+                             std::string( filename ) + ":" + line + "  " + funcname + "\n" + text, ignored ) : 0;
+    if( ignored ) {
         return;
     }
     // gui loading screen might be drawing an image, we need to clean it up
@@ -383,9 +387,30 @@ static void debug_error_prompt(
     ctxt.register_manual_key( 'I' );
     ctxt.register_manual_key( ' ' );
 #endif
+    // This screen normally reads raw keys outside input_context::handle_input.
+    // Keep the raw keyboard path, polling the local controller only when enabled.
+    std::optional<input_context> remote;
+    if( debug_id ) {
+        remote.emplace( "DEBUG_MSG" );
+    }
     for( bool stop = false; !stop; ) {
         ui_manager::redraw();
-        switch( inp_mngr.get_input_event().get_first_input() ) {
+        input_event event;
+        if( remote ) {
+            automation::poll( { *remote, "DEBUG_MSG", {}, debug_id }, event );
+        }
+        if( event.type == input_event_t::error ) {
+            const int old_timeout = inp_mngr.get_timeout();
+            if( remote ) {
+                inp_mngr.set_timeout( 50 );
+            }
+            event = inp_mngr.get_input_event();
+            if( remote ) {
+                inp_mngr.set_timeout( old_timeout );
+            }
+        }
+        const int key = event.get_first_input();
+        switch( key ) {
 #if defined(TILES)
             case 'c':
             case 'C':
@@ -397,6 +422,9 @@ static void debug_error_prompt(
                 ignored_messages.insert( msg_key );
                 [[fallthrough]];
             case ' ':
+                if( debug_id ) {
+                    automation::error_handled( debug_id, key != ' ' );
+                }
                 stop = true;
                 message = error_message;
                 ui_manager::redraw();

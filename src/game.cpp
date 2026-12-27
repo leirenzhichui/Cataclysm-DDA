@@ -44,6 +44,8 @@
 #include "ascii_art.h"
 #include "auto_note.h"
 #include "auto_pickup.h"
+#include "automation.h"
+#include "automation_watch.h"
 #include "avatar.h"
 #include "avatar_action.h"
 #include "basecamp.h"
@@ -163,6 +165,7 @@
 #include "omdata.h"
 #include "options.h"
 #include "output.h"
+#include "offscreen_events.h"
 #include "overmap.h"
 #include "overmap_ui.h"
 #include "overmapbuffer.h"
@@ -1274,7 +1277,9 @@ void game::load_npcs()
 
         add_msg_debug( debugmode::DF_NPC, "game::load_npcs: Spawning static NPC, %s %s",
                        abs_sub.to_string_writable(), sm_loc.to_string_writable() );
-        temp->place_on_map( &here );
+        if( !temp->marked_for_death ) {
+            temp->place_on_map( &here );
+        }
         if( !reality_bubble().inbounds( temp->pos_bub() ) ) {
             continue;
         }
@@ -1282,6 +1287,10 @@ void game::load_npcs()
         // it was on the overmap. Kill it.
         if( temp->marked_for_death ) {
             temp->die( &here, nullptr );
+            if( temp->is_dead() ) {
+                remove_npc_follower( id );
+                overmap_buffer.remove_npc( id );
+            }
         } else {
             critter_tracker->active_npc.push_back( temp );
             just_added.push_back( temp );
@@ -1298,7 +1307,9 @@ void game::load_npcs()
 void game::load_npcs( map *here )
 {
     const int mapsize = here->getmapsize();
-    const int radius = mapsize / 2 - 1;
+    // Cover the entire destination bubble, including its outer submaps.
+    // Temporary maps used for explosions keep their existing search bounds.
+    const int radius = here == &reality_bubble() ? mapsize / 2 : mapsize / 2 - 1;
     const tripoint_abs_sm abs_sub( here->get_abs_sub() );
     const tripoint_abs_sm center = abs_sub + point_rel_sm{radius, radius};
     const half_open_rectangle<point_abs_sm> map_bounds( abs_sub.xy(), abs_sub.xy() + point( mapsize,
@@ -1331,7 +1342,9 @@ void game::load_npcs( map *here )
 
         add_msg_debug( debugmode::DF_NPC, "game::load_npcs: Spawning static NPC, %s %s",
                        abs_sub.to_string_writable(), sm_loc.to_string_writable() );
-        temp->place_on_map( here );
+        if( !temp->marked_for_death ) {
+            temp->place_on_map( here );
+        }
         if( !here->inbounds( temp->pos_abs() ) ) {
             continue;
         }
@@ -1339,6 +1352,10 @@ void game::load_npcs( map *here )
         // it was on the overmap. Kill it.
         if( temp->marked_for_death ) {
             temp->die( here, nullptr );
+            if( temp->is_dead() ) {
+                remove_npc_follower( id );
+                overmap_buffer.remove_npc( id );
+            }
         } else {
             critter_tracker->active_npc.push_back( temp );
             just_added.push_back( temp );
@@ -2565,7 +2582,8 @@ bool game::handle_mouseview( input_context &ctxt, std::string &action )
     std::optional<tripoint_bub_ms> liveview_pos;
 
     do {
-        action = ctxt.handle_input();
+        action = automation::enabled() && uquit != QUIT_WATCH ?
+                 automation::player_input( ctxt ) : ctxt.handle_input();
         if( action == "MOUSE_MOVE" ) {
             const std::optional<tripoint_bub_ms> mouse_pos = ctxt.get_coordinates( w_terrain,
                     ter_view_p.raw().xy(),
@@ -3010,6 +3028,7 @@ bool game::is_game_over()
         if( !u.is_dead_state() ) {
             return false;
         }
+        automation::tracking::death( u );
         Messages::deactivate();
         if( get_option<std::string>( "DEATHCAM" ) == "always" ) {
             uquit = QUIT_WATCH;
@@ -11473,6 +11492,17 @@ void game::place_player_overmap( const tripoint_abs_omt &om_dest, bool move_play
         u.mounted_creature->remove_effect( effect_ridden );
         u.mounted_creature = nullptr;
     }
+    // A long-distance relocation replaces the entire map without map::shift.
+    if( get_option<bool>( "OFFSCREEN_SIMULATION" ) ) {
+        for( const auto &entry : MAPBUFFER ) {
+            if( entry.second && here.inbounds( project_to<coords::ms>( entry.first ) ) ) {
+                overmap_buffer.track_offscreen_fire( entry.first, *entry.second );
+            }
+        }
+        for( const npc &who : all_npcs() ) {
+            overmap_buffer.track_offscreen( who.pos_abs_sm() );
+        }
+    }
     // offload the active npcs.
     unload_npcs();
     for( monster &critter : all_monsters() ) {
@@ -11493,7 +11523,9 @@ void game::place_player_overmap( const tripoint_abs_omt &om_dest, bool move_play
         project_to<coords::sm>( om_dest ) - point( HALF_MAPSIZE, HALF_MAPSIZE );
     const tripoint_bub_ms player_pos( u.pos_bub().xy(), map_sm_pos.z() );
     load_map( map_sm_pos );
-    load_npcs();
+    // The avatar still has the departure coordinates. Find NPCs on the
+    // destination map before placing monsters, even when the caller moves us later.
+    load_npcs( &here );
     here.spawn_monsters( true ); // Static monsters
     update_overmap_seen();
     // update weather now as it could be different on the new location
@@ -12021,6 +12053,7 @@ void game::on_move_effects()
 
 void game::on_options_changed()
 {
+    offscreen::sync_option();
 #if defined(TILES)
     tilecontext->on_options_changed();
 #endif
@@ -13115,6 +13148,7 @@ point_rel_sm game::update_map( int &x, int &y, bool z_level_changed )
         if( pos.x() < 0 || pos.x() >= MAPSIZE_X ||
             pos.y() < 0 || pos.y() >= MAPSIZE_Y ) {
             //Remove the npc from the active list. It remains in the overmap list.
+            overmap_buffer.track_offscreen( ( *it )->pos_abs_sm() );
             ( *it )->on_unload();
             it = critter_tracker->active_npc.erase( it );
         } else {

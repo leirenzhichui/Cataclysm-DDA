@@ -4548,8 +4548,8 @@ void overmap::move_hordes()
             const tripoint_om_sm &p = monster_map_it->first;
             monster &this_monster = monster_map_it->second;
 
-            // Only zombies on z-level 0 may join hordes.
-            if( p.z() != 0 ) {
+            // A casualty awaiting death effects must not rejoin a horde.
+            if( p.z() != 0 || this_monster.is_dead() ) {
                 ++monster_map_it;
                 continue;
             }

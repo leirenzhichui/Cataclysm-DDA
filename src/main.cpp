@@ -9,6 +9,7 @@
 // IWYU pragma: no_include <sys/signal.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
@@ -30,6 +31,7 @@
 
 #include <flatbuffers/util.h>
 
+#include "automation.h"
 #include "cached_options.h"
 #include "cata_path.h"
 #include "color.h"
@@ -270,6 +272,8 @@ void process_args( const char **argv, int argc, const std::vector<arg_handler> &
 }
 
 struct cli_opts {
+    bool automation = false;
+    int port = 18888;
     int seed = time( nullptr );
     bool verifyexit = false;
     bool noverify = false;
@@ -288,6 +292,24 @@ cli_opts parse_commandline( int argc, const char **argv )
     constexpr std::string_view section_user_directory = "User directories";
     constexpr std::string_view section_accessibility = "Accessibility";
     const std::vector<arg_handler> first_pass_arguments = {{
+            {
+                "--automation", {}, "Enable the local test controller (127.0.0.1 only)",
+                section_default, 0,
+                [&result]( int, const char ** ) -> int {
+                    result.automation = true;
+                    return 0;
+                }
+            },
+            {
+                "--port", "<1-65535>", "Local test controller port (default 18888)",
+                section_default, 1,
+                [&result]( int, const char **params ) -> int {
+                    const char *end = params[0] + std::strlen( params[0] );
+                    const auto parsed = std::from_chars( params[0], end, result.port );
+                    return parsed.ec == std::errc() && parsed.ptr == end &&
+                           result.port >= 1 && result.port <= 65535 ? 1 : -1;
+                }
+            },
             {
                 "--seed", "<string of letters and or numbers>",
                 "Sets the random number generator's seed value",
@@ -686,6 +708,10 @@ int main( int argc, const char *argv[] )
     MAP_SHARING::setDefaults();
 
     cli_opts cli = parse_commandline( argc, const_cast<const char **>( argv ) );
+    if( cli.automation && !automation::start( cli.port ) ) {
+        std::cerr << "Could not open automation listener on 127.0.0.1:" << cli.port << std::endl;
+        return 1;
+    }
 
     if( !dir_exist( PATH_INFO::datadir() ) ) {
         printf( "Fatal: Can't find data directory \"%s\"\nPlease ensure the current working directory is correct or specify data directory with --datadir.  Perhaps you meant to start \"cataclysm-launcher\"?\n",
@@ -862,6 +888,7 @@ int main( int argc, const char *argv[] )
         shared_ptr_fast<ui_adaptor> ui = g->create_or_get_main_ui_adaptor();
         get_event_bus().send<event_type::game_begin>( getVersionString() );
         while( !do_turn() ) {}
+        automation::game_ended();
     }
 
     exit_handler( -999 );

@@ -1,0 +1,1266 @@
+#include "offscreen_simulation.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "automation_telemetry.h"
+#include "automation_watch.h"
+#include "bodypart.h"
+#include "calendar.h"
+#include "character.h"
+#include "character_id.h"
+#include "coordinates.h"
+#include "creature.h"
+#include "creature_tracker.h"
+#include "field.h"
+#include "field_type.h"
+#include "damage.h"
+#include "flag.h"
+#include "game.h"
+#include "item.h"
+#include "item_location.h"
+#include "line.h"
+#include "map.h"
+#include "map_scale_constants.h"
+#include "mapbuffer.h"
+#include "mapdata.h"
+#include "memory_fast.h"
+#include "mongroup.h"
+#include "monster.h"
+#include "mtype.h"
+#include "npc.h"
+#include "omdata.h"
+#include "options.h"
+#include "offscreen_events.h"
+#include "overmap.h"
+#include "overmapbuffer.h"
+#include "player_activity.h"
+#include "point.h"
+#include "submap.h"
+#include "type_id.h"
+
+bool offscreen_timed_work( const npc &worker )
+{
+    static const activity_id chop_logs( "ACT_CHOP_LOGS" );
+    static const activity_id chop_planks( "ACT_CHOP_PLANKS" );
+    static const activity_id chop_tree( "ACT_CHOP_TREE" );
+    const activity_id &id = worker.activity.id();
+    return ( id == chop_logs || id == chop_planks || id == chop_tree ) &&
+           get_option<bool>( "OFFSCREEN_SIMULATION" );
+}
+
+namespace
+{
+using offscreen::tactic;
+constexpr int sight = 6;
+constexpr int near_range = 500;
+constexpr int regional_range = 2000;
+constexpr int work_budget = 64;
+constexpr time_duration tick = 30_seconds;
+constexpr time_duration regional_tick = 5_minutes;
+constexpr std::array<point, 4> directions = { point::north, point::east, point::south, point::west };
+
+const ter_str_id dirt( "t_dirt" );
+const ter_str_id open_air( "t_open_air" );
+const efftype_id tied( "tied" );
+const efftype_id ridden( "ridden" );
+
+bool inside( const point_sm_ms &p )
+{
+    return p.x() >= 0 && p.y() >= 0 && p.x() < SEEX && p.y() < SEEY;
+}
+
+point_sm_ms offset( const tripoint_abs_ms &p )
+{
+    return project_remain<coords::sm>( p.xy() ).remainder;
+}
+
+bool protected_tile( const submap &sm, const point_sm_ms &p )
+{
+    const ter_t &ter = sm.get_ter( p ).obj();
+    const furn_t &furn = sm.get_furn( p ).obj();
+    return ter.has_flag( ter_furn_flag::TFLAG_FIRE_CONTAINER ) ||
+           furn.has_flag( ter_furn_flag::TFLAG_FIRE_CONTAINER ) ||
+           ter.has_flag( ter_furn_flag::TFLAG_SWIMMABLE ) ||
+           furn.has_flag( ter_furn_flag::TFLAG_SEALED );
+}
+
+bool can_enter( const submap &sm, const point_sm_ms &p )
+{
+    const ter_t &ter = sm.get_ter( p ).obj();
+    return ter.movecost > 0 && sm.get_furn( p ).obj().movecost >= 0 &&
+           !ter.has_flag( ter_furn_flag::TFLAG_NO_FLOOR ) &&
+           !ter.has_flag( ter_furn_flag::TFLAG_DEEP_WATER ) &&
+           !sm.get_field( p ).find_field( fd_fire );
+}
+
+std::vector<point_sm_ms> fires_in( const submap &sm )
+{
+    std::vector<point_sm_ms> result;
+    if( sm.field_count > 0 ) {
+        for( int x = 0; x < SEEX; ++x ) {
+            for( int y = 0; y < SEEY; ++y ) {
+                const point_sm_ms p( x, y );
+                if( sm.get_field( p ).find_field( fd_fire ) ) {
+                    result.push_back( p );
+                }
+            }
+        }
+    }
+    return result;
+}
+
+bool ignite( submap &sm, const point_sm_ms &p )
+{
+    if( protected_tile( sm, p ) || sm.get_field( p ).find_field( fd_fire ) ||
+        !( sm.get_ter( p ).obj().is_flammable() || sm.get_furn( p ).obj().is_flammable() ) ) {
+        return false;
+    }
+    sm.ensure_nonuniform();
+    if( sm.get_field( p ).add_field( fd_fire, 1 ) ) {
+        ++sm.field_count;
+    }
+    return true;
+}
+
+// Hand off between buckets only after the whole batch. Inserting while iterating
+// monster_map could rehash it or let a traveller act twice in a single tick.
+struct transfers {
+    std::map<monster *, tripoint_abs_ms> moves;
+    std::set<tripoint_abs_ms> sparks;
+};
+
+void burn( submap &sm, const tripoint_abs_ms &origin, time_duration elapsed, transfers *edges,
+           bool fire_tick )
+{
+    // Snapshot first: new flames cannot propagate again in the same step.
+    const auto fires = fires_in( sm );
+    std::set<point_sm_ms> sparks;
+    for( const point_sm_ms &p : fires ) {
+        field &fields = sm.get_field( p );
+        field_entry &fire = *fields.find_field( fd_fire );
+        const time_duration age = fire.mod_field_age( elapsed );
+        const bool contained = protected_tile( sm, p );
+        const ter_t &ter = sm.get_ter( p ).obj();
+        const furn_t &furn = sm.get_furn( p ).obj();
+        const bool fuel = !contained && ( ter.is_flammable() || furn.is_flammable() );
+        if( fire_tick && !contained && ( fuel || fire.get_field_intensity() >= 2 ) ) {
+            for( const point &dir : directions ) {
+                const point_sm_ms dest = p + dir;
+                if( inside( dest ) ) {
+                    sparks.insert( dest );
+                } else if( edges ) {
+                    edges->sparks.insert( origin + dest.raw() );
+                }
+            }
+        }
+        if( age < ( fuel ? 4_minutes : 2_minutes ) ) {
+            continue;
+        }
+        if( fuel && furn.is_flammable() ) {
+            sm.set_furn( p, furn_str_id::NULL_ID() );
+        }
+        if( fuel && ter.is_flammable() ) {
+            // Use the data-defined wreckage when possible. A null bash target
+            // means that the old floor is gone, never put t_null into the map.
+            ter_id result = sm.get_ter( p );
+            for( int i = 0; i < 5 && result.obj().is_flammable(); ++i ) {
+                const auto &bash = result.obj().bash;
+                if( !bash || bash->ter_set.is_null() ) {
+                    result = origin.z() > 0 ? open_air.id() : dirt.id();
+                    break;
+                }
+                result = bash->ter_set.id();
+            }
+            sm.set_ter( p, result );
+        }
+        if( fields.remove_field( fd_fire ) ) {
+            --sm.field_count;
+        }
+    }
+    for( const point_sm_ms &p : sparks ) {
+        ignite( sm, p );
+    }
+}
+
+struct actor {
+    monster *mon;
+    npc *person;
+
+    Creature &creature() const {
+        return mon ? static_cast<Creature &>( *mon ) : static_cast<Creature &>( *person );
+    }
+
+    bool alive() const {
+        return mon ? !mon->is_dead() : !person->marked_for_death && !person->is_dead();
+    }
+
+    bool hostile( const actor &other ) const {
+        if( person && other.mon ) {
+            return other.mon->attitude_to( *person ) == Creature::Attitude::HOSTILE;
+        }
+        return creature().attitude_to( other.creature() ) == Creature::Attitude::HOSTILE;
+    }
+
+    void hurt( int amount ) const {
+        if( mon ) {
+            mon->set_hp( std::max( 0, mon->get_hp() - amount ) );
+        } else {
+            const int hp = std::max( 0, person->get_part_hp_cur( body_part_torso ) - amount );
+            person->set_part_hp_cur( body_part_torso, hp );
+            if( hp == 0 ) {
+                person->marked_for_death = true;
+            }
+        }
+    }
+
+    int attack() const {
+        if( mon ) {
+            return mon->type->melee_dice * ( mon->type->melee_sides + 1 ) / 2;
+        }
+        return std::max( 1, person->get_str() / 2 );
+    }
+
+    bool mobile() const {
+        if( mon ) {
+            return !mon->has_flag( mon_flag_IMMOBILE ) && !mon->has_flag( mon_flag_AQUATIC ) &&
+                   !mon->has_flag( mon_flag_NEVER_WANDER ) && !mon->has_effect( tied ) &&
+                   !mon->has_effect( ridden ) && !mon->movement_impaired() && !mon->is_pet();
+        }
+        return !person->is_stationary() && !person->activity && !person->in_sleep_state() &&
+               !person->in_vehicle && !person->is_mounted();
+    }
+
+    void move( const tripoint_abs_ms &to ) const {
+        if( mon ) {
+            const tripoint_abs_ms goal = mon->get_dest();
+            const bool keep = mon->has_dest() && goal != to;
+            mon->spawn( to );
+            if( keep ) {
+                mon->set_dest( goal );
+            }
+        } else {
+            person->spawn_at_precise( to );
+        }
+    }
+};
+
+int distance_xy( const tripoint_abs_ms &a, const tripoint_abs_ms &b )
+{
+    return std::abs( a.x() - b.x() ) + std::abs( a.y() - b.y() );
+}
+
+// A batch contains one submap and the occupied edges that touch it. References
+// stay valid until all actions finish and the caller applies map transfers.
+struct area_state {
+    overmap *om;
+    tripoint_om_sm key;
+    submap *sm;
+    time_point last;
+    offscreen::clock *clock;
+    int start;
+    int people = 0;
+    int monsters = 0;
+    int steps = 0;
+};
+
+struct participant {
+    actor unit;
+    area_state *area;
+    std::string id;
+    area_state *original = nullptr;
+};
+
+struct encounter {
+    time_point until;
+    std::map<tripoint_abs_sm, area_state> areas;
+    std::vector<participant> units;
+    std::set<tripoint_abs_ms> occupied;
+};
+
+int separation( const tripoint_abs_ms &a, const tripoint_abs_ms &b )
+{
+    return std::max( std::abs( a.x() - b.x() ), std::abs( a.y() - b.y() ) );
+}
+
+bool adjacent( const tripoint_abs_ms &a, const tripoint_abs_ms &b )
+{
+    return a.z() == b.z() && std::abs( a.x() - b.x() ) <= 1 && std::abs( a.y() - b.y() ) <= 1 &&
+           a != b;
+}
+
+bool open_square( const tripoint_abs_ms &pos )
+{
+    const submap *sm = MAPBUFFER.lookup_submap( project_to<coords::sm>( pos ) );
+    if( !sm ) {
+        return false;
+    }
+    const point_sm_ms p = offset( pos );
+    const ter_t &ter = sm->get_ter( p ).obj();
+    return ter.movecost > 0 && sm->get_furn( p ).obj().movecost >= 0 &&
+           !ter.has_flag( ter_furn_flag::TFLAG_NO_FLOOR );
+}
+
+// A diagonal through a closed corner must not bypass walls. Unknown terrain
+// does not count as a route. This query never generates an unexplored map.
+bool contact( const tripoint_abs_ms &a, const tripoint_abs_ms &b )
+{
+    if( !adjacent( a, b ) || !open_square( a ) || !open_square( b ) ) {
+        return false;
+    }
+    return a.x() == b.x() || a.y() == b.y() ||
+           open_square( tripoint_abs_ms( a.x(), b.y(), a.z() ) ) ||
+           open_square( tripoint_abs_ms( b.x(), a.y(), a.z() ) );
+}
+
+void gather( encounter &batch, overmap &om, const tripoint_om_sm &key, submap &sm,
+             time_point last, time_point until )
+{
+    const tripoint_abs_sm pos = project_combine( om.pos(), key );
+    const int start = -to_turns<int>( offscreen::enabled_elapsed( last, until ) );
+    auto result = batch.areas.emplace( pos, area_state{ &om, key, &sm, last,
+                                        &offscreen::progress( pos, last ), start } );
+    area_state &area = result.first->second;
+    auto range = om.monster_map.equal_range( key );
+    for( auto it = range.first; it != range.second; ++it ) {
+        monster &mon = it->second;
+        batch.occupied.insert( mon.pos_abs() );
+        if( !mon.is_dead() && mon.pos_abs_sm() == pos && !mon.is_hallucination() &&
+            mon.mission_ids.empty() && !mon.has_flag( mon_flag_QUEEN ) ) {
+            batch.units.push_back( { { &mon, nullptr }, &area, {} } );
+            ++area.monsters;
+        }
+    }
+    for( const auto &who : om.get_npcs() ) {
+        if( !who || who->pos_abs_sm() != pos ) {
+            continue;
+        }
+        batch.occupied.insert( who->pos_abs() );
+        if( !who->is_active() && !who->has_companion_mission() && who->mission != NPC_MISSION_TRAVELLING &&
+            !who->is_dead() && !who->marked_for_death ) {
+            batch.units.push_back( { { nullptr, who.get() }, &area,
+                                     "n" + std::to_string( who->getID().get_value() ) } );
+            ++area.people;
+        }
+    }
+}
+
+void include_neighbors( overmapbuffer &buffer, encounter &batch, time_point until )
+{
+    // Only extend contact range for encounters involving a human.
+    // An index is used because gather can grow the vector.
+    for( size_t i = 0; i < batch.units.size(); ++i ) {
+        const tripoint_abs_ms p = batch.units[i].unit.creature().pos_abs();
+        const bool human = batch.units[i].unit.person != nullptr;
+        const auto first = project_to<coords::sm>( p - point( sight, sight ) );
+        const auto last = project_to<coords::sm>( p + point( sight, sight ) );
+        for( int x = first.x(); x <= last.x(); ++x ) {
+            for( int y = first.y(); y <= last.y(); ++y ) {
+                const tripoint_abs_sm dest( x, y, p.z() );
+                if( batch.areas.count( dest ) ) {
+                    continue;
+                }
+                point_abs_om region;
+                tripoint_om_sm key;
+                std::tie( region, key ) = project_remain<coords::om>( dest );
+                overmap *om = buffer.get_existing( region );
+                if( !om ) {
+                    continue;
+                }
+                auto pending = om->offscreen_updates.find( key );
+                if( pending == om->offscreen_updates.end() || pending->second >= until ) {
+                    continue;
+                }
+                const auto range = om->monster_map.equal_range( key );
+                const auto &npcs = om->get_npcs();
+                if( !std::any_of( range.first, range.second, [&]( const auto &m ) {
+                    return !m.second.is_dead() && ( human ? separation( p, m.second.pos_abs() ) <= sight :
+                                                   adjacent( p, m.second.pos_abs() ) );
+                } ) && !std::any_of( npcs.begin(), npcs.end(), [&]( const auto &n ) {
+                    return n && n->pos_abs_sm() == dest && !n->is_active() && !n->is_dead() &&
+                           separation( p, n->pos_abs() ) <= sight;
+                } ) ) {
+                    continue;
+                }
+                if( submap *other = MAPBUFFER.lookup_submap( dest ) ) {
+                    gather( batch, *om, key, *other, pending->second, until );
+                }
+            }
+        }
+    }
+}
+
+void move_actor( participant &person, const participant *target, encounter &batch,
+                 int phase, transfers *edges )
+{
+    const actor &a = person.unit;
+    if( !a.mobile() || ( edges && a.mon && edges->moves.count( a.mon ) ) ) {
+        return;
+    }
+    const tripoint_abs_ms pos = a.creature().pos_abs();
+    const bool following = target || ( a.mon && a.mon->has_dest() );
+    const tripoint_abs_ms goal = target ? target->unit.creature().pos_abs() :
+                                 a.mon ? a.mon->get_dest() : pos;
+    if( !following && a.person && a.person->mission != NPC_MISSION_NULL ) {
+        return;
+    }
+    const unsigned start = ( static_cast<unsigned>( phase ) * 2654435761U +
+                             static_cast<unsigned>( pos.x() ) * 374761393U +
+                             static_cast<unsigned>( pos.y() ) * 668265263U ) >> 30;
+    for( unsigned i = 0; i < directions.size(); ++i ) {
+        const point dir = directions[( start + i ) % directions.size()];
+        const tripoint_abs_ms to = pos + dir;
+        if( batch.occupied.count( to ) ||
+            ( following && distance_xy( to, goal ) >= distance_xy( pos, goal ) ) ) {
+            continue;
+        }
+        const point_sm_ms dest = offset( pos ) + dir;
+        if( !inside( dest ) ) {
+            if( edges && a.mon ) {
+                edges->moves.emplace( a.mon, to );
+                break;
+            }
+            continue;
+        }
+        if( can_enter( *person.area->sm, dest ) ) {
+            batch.occupied.erase( pos );
+            batch.occupied.insert( to );
+            a.move( to );
+            break;
+        }
+    }
+}
+struct intent {
+    participant *target = nullptr;
+    offscreen::action *action = nullptr;
+    bool work = false;
+};
+
+bool available( const participant &p, int at, transfers *edges )
+{
+    return p.area->start <= at && p.unit.alive() &&
+           !( edges && p.unit.mon && edges->moves.count( p.unit.mon ) );
+}
+
+// Keep the first pass conservative: unknown tiles, sealed corners, occupied
+// firing lanes and vehicles never count as clear. Do not invoke live-map AI.
+bool clear_lane( const encounter &batch, const tripoint_abs_ms &from, const tripoint_abs_ms &to )
+{
+    if( from.z() != to.z() || from == to || separation( from, to ) > sight ) {
+        return false;
+    }
+    tripoint_abs_ms prev = from;
+    for( const tripoint &raw : line_to( from.raw(), to.raw() ) ) {
+        const tripoint_abs_ms tile( raw );
+        if( !contact( prev, tile ) || ( tile != to && batch.occupied.count( tile ) ) ) {
+            return false;
+        }
+        const submap *sm = MAPBUFFER.lookup_submap( project_to<coords::sm>( tile ) );
+        const auto pt = offset( tile );
+        if( !sm || !sm->vehicles.empty() || !sm->get_ter( pt ).obj().transparent ||
+            ( sm->get_furn( pt ) != furn_str_id::NULL_ID() && !sm->get_furn( pt ).obj().transparent ) ) {
+            return false;
+        }
+        prev = tile;
+    }
+    return true;
+}
+
+// Draw by action identity, independently of scheduler cadence and global RNG.
+int roll_percent( const std::string &id, const offscreen::action &action, unsigned purpose )
+{
+    unsigned value = g->get_seed() ^ purpose;
+    for( unsigned char ch : id + "/" + action.target ) {
+        value = ( value ^ ch ) * 16777619U;
+    }
+    value ^= static_cast<unsigned>( action.began ) + 2654435761U * action.round;
+    value ^= value >> 16;
+    value *= 2246822519U;
+    value ^= value >> 13;
+    return static_cast<int>( value % 100 );
+}
+
+item *loaded_gun( npc &who, int range )
+{
+    item *gun = who.get_wielded_item().get_item();
+    if( !gun || !gun->is_gun() || gun->is_broken() || gun->has_link_data() ||
+        gun->get_gun_energy_drain() > 0_kJ || gun->has_flag( flag_USE_UPS ) ||
+        gun->ammo_required() <= 0 || gun->ammo_remaining() < gun->ammo_required() ||
+        !gun->ammo_data() || gun->gun_range() < range ||
+        ( who.is_player_ally() && !who.rules.has_flag( ally_rule::use_guns ) ) ) {
+        return nullptr;
+    }
+    // Auto-ejection needs an active map. Don't discard an ejecting magazine.
+    const item *mag = gun->magazine_current();
+    return mag && mag->has_flag( flag_MAG_EJECT ) ? nullptr : gun;
+}
+
+bool occupied_at( const overmap &om, const tripoint_om_sm &key, const tripoint_abs_ms &pos );
+
+// A crossing is allowed into an existing, unoccupied neighboring submap.
+// Do not claim a live area or silently advance an unrelated pending event.
+bool passable( const encounter &batch, const tripoint_abs_ms &to, bool background )
+{
+    if( batch.occupied.count( to ) ) {
+        return false;
+    }
+    const auto dest = project_to<coords::sm>( to );
+    const auto area = batch.areas.find( dest );
+    const submap *sm = nullptr;
+    if( area == batch.areas.end() ) {
+        if( get_map().inbounds( to ) && ( background || get_creature_tracker().creature_at( to ) ) ) {
+            return false;
+        }
+        point_abs_om region;
+        tripoint_om_sm key;
+        std::tie( region, key ) = project_remain<coords::om>( dest );
+        overmap *om = overmap_buffer.get_existing( region );
+        if( !om || om->offscreen_updates.count( key ) || om->monster_map.count( key ) ||
+            occupied_at( *om, key, to ) ) {
+            return false;
+        }
+        sm = MAPBUFFER.lookup_submap( dest );
+        if( !sm || sm->field_count ) {
+            return false;
+        }
+    } else {
+        sm = area->second.sm;
+    }
+    return sm->vehicles.empty() && can_enter( *sm, offset( to ) );
+}
+
+// Compare the same set of hostile actors for every possible exit. A strictly
+// improving score prevents oscillation when the nearest threat changes sides.
+// Maximize distance from the closest enemy first, then favor an open flank.
+std::pair<int, int> safety( const participant &p, const tripoint_abs_ms &tile,
+                            const encounter &batch, int at, transfers *edges )
+{
+    int nearest = sight + 1;
+    int pressure = 0;
+    for( const participant &other : batch.units ) {
+        if( !other.unit.mon || !available( other, at, edges ) || !p.unit.hostile( other.unit ) ) {
+            continue;
+        }
+        const auto enemy = other.unit.creature().pos_abs();
+        if( separation( p.unit.creature().pos_abs(), enemy ) > sight ) {
+            continue;
+        }
+        const int d = separation( tile, enemy );
+        nearest = std::min( nearest, d );
+        pressure += ( sight + 1 - d ) * ( sight + 1 - d ) * 4 +
+                    2 * ( sight + 1 ) - distance_xy( tile, enemy );
+    }
+    return { nearest, -pressure };
+}
+
+tripoint_abs_ms next_step( const participant &p, const participant &target, const encounter &batch,
+                           bool fleeing, int at, transfers *edges )
+{
+    const auto pos = p.unit.creature().pos_abs();
+    const auto threat = target.unit.creature().pos_abs();
+    auto result = pos;
+    const auto score = [&]( const tripoint_abs_ms &tile ) {
+        return fleeing ? safety( p, tile, batch, at, edges ) :
+               std::make_pair( -distance_xy( tile, threat ), -separation( tile, threat ) );
+    };
+    auto best = score( pos );
+    for( const point &dir : directions ) {
+        const auto dest = pos + dir;
+        const auto candidate = score( dest );
+        if( candidate <= best || ( fleeing && candidate.first <= 1 ) ||
+            !passable( batch, dest, edges != nullptr ) ) {
+            continue;
+        }
+        result = dest;
+        best = candidate;
+    }
+    return result;
+}
+
+void step( participant &p, const participant &target, encounter &batch, bool fleeing,
+           transfers *edges, time_point when )
+{
+    const auto from = p.unit.creature().pos_abs();
+    const auto to = next_step( p, target, batch, fleeing, to_turns<int>( when - batch.until ), edges );
+    if( to == from ) {
+        return;
+    }
+    const auto dest = project_to<coords::sm>( to );
+    auto found = batch.areas.find( dest );
+    if( found == batch.areas.end() ) {
+        point_abs_om region;
+        tripoint_om_sm key;
+        std::tie( region, key ) = project_remain<coords::om>( dest );
+        found = batch.areas.emplace( dest, area_state{ overmap_buffer.get_existing( region ), key,
+                                   MAPBUFFER.lookup_submap( dest ), when, &offscreen::progress( dest, when ),
+                                   to_turns<int>( when - batch.until ) } ).first;
+        // simulated() opens coverage at the actual arrival time. Registering
+        // at calendar::turn here would incorrectly report a time overlap.
+    }
+    batch.occupied.erase( from );
+    batch.occupied.insert( to );
+    if( p.area != &found->second ) {
+        --( p.unit.mon ? p.area->monsters : p.area->people );
+        p.area = &found->second;
+        ++( p.unit.mon ? p.area->monsters : p.area->people );
+    }
+    p.unit.move( to );
+    automation::tracking::travel( p.unit.creature(), from, to, to_turn<int>( when ), fleeing );
+}
+
+intent prepare( participant &p, encounter &batch, int at, int now, transfers *edges,
+                bool stalled )
+{
+    const actor &a = p.unit;
+    if( !available( p, at, edges ) || ( a.person && a.person->in_sleep_state() ) ) {
+        return {};
+    }
+    const auto pos = a.creature().pos_abs();
+    int best = SEEX + SEEY;
+    int enemies = 0;
+    int support = 0;
+    participant *target = nullptr;
+    for( participant &other : batch.units ) {
+        if( &p == &other || !available( other, at, edges ) ) {
+            continue;
+        }
+        const auto dest = other.unit.creature().pos_abs();
+        const bool close = adjacent( pos, dest );
+        const bool mixed = ( a.person != nullptr ) != ( other.unit.person != nullptr );
+        if( !close && !mixed && other.area != p.area ) {
+            continue;
+        }
+        const int distance = close ? 1 : mixed ? separation( pos, dest ) : distance_xy( pos, dest );
+        if( ( mixed && distance > sight ) || ( close && !contact( pos, dest ) ) ||
+            ( mixed && !close && !clear_lane( batch, pos, dest ) ) ) {
+            continue;
+        }
+        if( !a.hostile( other.unit ) ) {
+            support += a.person && other.unit.person && distance <= sight;
+            continue;
+        }
+        ++enemies;
+        if( distance < best || ( distance == best && target && other.id < target->id ) ) {
+            best = distance;
+            target = &other;
+        }
+    }
+    auto &actions = p.area->clock->actions;
+    if( !target ) {
+        const auto old = actions.find( p.id );
+        if( old != actions.end() && old->second.kind == tactic::retreat ) {
+            automation::tracking::escaped( a.creature(), now + at );
+        }
+        actions.erase( p.id );
+        return { nullptr, nullptr, a.person && offscreen_timed_work( *a.person ) };
+    }
+    const auto dest = target->unit.creature().pos_abs();
+    auto &state = actions[p.id];
+    tactic kind = best == 1 ? tactic::melee : tactic::approach;
+    int duration = 30;
+    std::string weapon;
+    if( a.person && target->unit.mon ) {
+        npc &who = *a.person;
+        item *gun = loaded_gun( who, best );
+        const int health = 100 * who.get_part_hp_cur( body_part_torso ) /
+                           std::max( 1, who.get_part_hp_max( body_part_torso ) );
+        const int danger = ( 70 - health ) + 30 * ( enemies - support - 1 ) -
+                           2 * who.personality.bravery +
+                           ( gun ? -20 : 0 ) + ( who.get_sleepiness() > 300 ? 15 : 0 );
+        const offscreen::action decision{ target->id, 0, 0, tactic::retreat, now + at, pos, dest, 30, {} };
+        const bool retreat = a.mobile() && ( health <= 25 || who.get_attitude() == NPCATT_FLEE ||
+                             who.get_attitude() == NPCATT_FLEE_TEMP ||
+                             ( state.target == target->id && state.kind == tactic::retreat ) ||
+                             ( danger > 0 && roll_percent( p.id, state.target == target->id ? state :
+                                     decision, 12 ) < danger ) );
+        if( retreat && next_step( p, *target, batch, true, at, edges ) != pos ) {
+            kind = tactic::retreat;
+            duration = std::clamp( 300 / std::max( 1, who.get_speed() ), 2, 15 );
+        } else if( gun && clear_lane( batch, pos, dest ) ) {
+            kind = tactic::shoot;
+            weapon = gun->typeId().str() + "/" + gun->ammo_current().str();
+        }
+    } else if( a.mon && target->unit.person && best > 1 ) {
+        kind = tactic::pursue;
+        duration = std::clamp( 360 / std::max( 1, a.mon->get_speed() ), 2, 20 );
+    }
+    if( ( kind == tactic::pursue || kind == tactic::approach ) && ( a.person || target->unit.person ) &&
+        ( !a.mobile() || next_step( p, *target, batch, false, at, edges ) == pos ) ) {
+        actions.erase( p.id );
+        return {};
+    }
+    // A blocked chase or two harmless attackers can otherwise schedule
+    // millions of identical deadlines when revisiting after several years.
+    // Keep actual shots and damaging strikes, even in very long battles.
+    if( stalled && kind != tactic::shoot && ( kind != tactic::melee || a.attack() <= 0 ) ) {
+        actions.erase( p.id );
+        return {};
+    }
+    if( state.target != target->id || state.kind != kind || state.weapon != weapon ||
+        ( ( kind == tactic::melee || kind == tactic::shoot ) &&
+          ( state.attacker_pos != pos || state.target_pos != dest ) ) ) {
+        state = offscreen::action{ target->id, 0, 0, kind, now + at, pos, dest, duration, weapon };
+    }
+    return { target, &state, false };
+}
+
+int strike( participant &p, participant &target, const offscreen::action &state,
+            int when, bool catch_up )
+{
+    const actor &a = p.unit;
+    Creature &victim = target.unit.creature();
+    static const damage_type_id bash( "bash" );
+    static const damage_type_id bullet( "bullet" );
+    const bool shoot = state.kind == tactic::shoot;
+    int amount = a.attack();
+    int spent = 0;
+    int left = -1;
+    if( shoot ) {
+        npc &who = *a.person;
+        const int range = separation( who.pos_abs(), victim.pos_abs() );
+        item *gun = loaded_gun( who, range );
+        if( !gun ) {
+            return 0;
+        }
+        const int rounds = gun->ammo_required();
+        const int skill = static_cast<int>( who.get_skill_level( gun->gun_skill() ) );
+        const int chance = std::clamp( 87 + 4 * skill - range * 5 -
+                                       ( who.get_sleepiness() > 300 ? 15 : 0 ), 15, 98 );
+        amount = std::max( 1, static_cast<int>( gun->gun_damage().total_damage() ) );
+        spent = gun->ammo_consume( rounds, who.pos_bub(), &who );
+        if( spent != rounds ) {
+            return 0;
+        }
+        left = gun->ammo_remaining();
+        if( roll_percent( p.id, state, 43 ) >= chance ) {
+            amount = 0;
+        }
+    } else if( a.person && a.person->get_sleepiness() > 300 ) {
+        amount = std::max( 1, amount * 3 / 4 );
+    }
+    if( amount > 0 && ( a.person || target.unit.person ) ) {
+        const int armor = victim.get_armor_type( shoot ? bullet : bash, body_part_torso.id() );
+        amount = std::max( 1, amount - std::max( 0, armor ) / 2 );
+    }
+    automation::tracking::combat( a.creature(), victim, amount,
+                                  p.id + "/" + state.target + "/" + std::to_string( state.began ),
+                                  when, state.round + 1, catch_up, spent, left );
+    return amount;
+}
+
+void advance_until( encounter &batch, time_point until, int walk_interval, transfers *edges )
+{
+    const int now = to_turn<int>( until );
+    int at = 0;
+    for( const auto &entry : batch.areas ) {
+        at = std::min( at, entry.second.start );
+    }
+    std::sort( batch.units.begin(), batch.units.end(), []( const participant &a, const participant &b ) {
+        return a.unit.creature().pos_abs() < b.unit.creature().pos_abs();
+    } );
+    for( participant &p : batch.units ) {
+        p.original = p.area;
+        if( p.unit.mon ) {
+            p.id = offscreen::identity( *p.unit.mon );
+        }
+    }
+    std::vector<intent> plans( batch.units.size() );
+    std::vector<int> damage( batch.units.size() );
+    int idle_steps = 0;
+    int quiet_steps = 0;
+    while( at < 0 ) {
+        int dt = -at;
+        // Stop at each join, fire tick, or action deadline. Idle travel is
+        // coarsened on long absences, never the time credit for a fight or job.
+        for( const auto &entry : batch.areas ) {
+            const area_state &area = entry.second;
+            if( area.start > at ) {
+                dt = std::min( dt, area.start - at );
+                continue;
+            }
+            if( area.start == at ) {
+                quiet_steps = 0;
+            }
+            if( area.sm->field_count && !fires_in( *area.sm ).empty() ) {
+                quiet_steps = 0;
+                dt = std::min( dt, 30 - area.clock->fire_seconds );
+            }
+            if( idle_steps < 32 && ( area.people || area.monsters ) ) {
+                dt = std::min( dt, walk_interval - area.clock->walk_seconds % walk_interval );
+            }
+        }
+        for( size_t i = 0; i < batch.units.size(); ++i ) {
+            participant &p = batch.units[i];
+            plans[i] = prepare( p, batch, at, now, edges, quiet_steps >= 64 && idle_steps >= 32 );
+            if( plans[i].action ) {
+                dt = std::min( dt, plans[i].action->duration - plans[i].action->seconds );
+            }
+        }
+        // Reserve all hits before changing anyone's health. A mutual lethal
+        // hit is independent of map order and unordered monster buckets.
+        std::fill( damage.begin(), damage.end(), 0 );
+        for( size_t i = 0; i < plans.size(); ++i ) {
+            participant &p = batch.units[i];
+            if( !available( p, at, edges ) ) {
+                continue;
+            }
+            const actor &a = p.unit;
+            if( p.area->clock->fire_seconds + dt >= 30 &&
+                p.area->sm->get_field( offset( a.creature().pos_abs() ) ).find_field( fd_fire ) &&
+                !( a.mon && a.mon->has_flag( mon_flag_FIREPROOF ) ) ) {
+                damage[i] += 8;
+                automation::tracking::combat( a.creature(), a.creature(), 8 );
+            }
+            const intent &plan = plans[i];
+            if( plan.work ) {
+                int &left = a.person->activity.moves_left;
+                if( left > 1 ) {
+                    left -= std::min( left - 1, std::min( dt, 86400 ) * 100 );
+                }
+            }
+            if( !plan.action ) {
+                continue;
+            }
+            auto &state = *plan.action;
+            state.seconds += dt;
+            if( state.seconds == state.duration &&
+                ( state.kind == tactic::melee || state.kind == tactic::shoot ) ) {
+                damage[plan.target - batch.units.data()] += strike( p, *plan.target, state,
+                        now + at + dt, !edges );
+            }
+        }
+        ++quiet_steps;
+        for( size_t i = 0; i < damage.size(); ++i ) {
+            if( damage[i] ) {
+                quiet_steps = 0;
+                const actor &victim = batch.units[i].unit;
+                victim.hurt( damage[i] );
+                if( !victim.alive() ) {
+                    offscreen::record_death( victim.creature(), time_point( now + at + dt ) );
+                    automation::tracking::death( victim.creature() );
+                }
+            }
+        }
+        for( size_t i = 0; i < plans.size(); ++i ) {
+            participant &p = batch.units[i];
+            const intent &plan = plans[i];
+            if( !available( p, at, edges ) || plan.work ||
+                ( p.unit.person && p.unit.person->in_sleep_state() ) ) {
+                continue;
+            }
+            if( plan.action ) {
+                if( plan.action->seconds != plan.action->duration ) {
+                    continue;
+                }
+                plan.action->seconds = 0;
+                ++plan.action->round;
+                if( plan.action->kind == tactic::melee || plan.action->kind == tactic::shoot ||
+                    !plan.target->unit.alive() ) {
+                    continue;
+                }
+                if( p.unit.person || plan.target->unit.person ) {
+                    area_state *old = p.area;
+                    step( p, *plan.target, batch, plan.action->kind == tactic::retreat,
+                          edges, time_point( now + at + dt ) );
+                    if( old != p.area ) {
+                        p.area->clock->actions[p.id] = *plan.action;
+                        old->clock->actions.erase( p.id );
+                        plans[i].action = nullptr;
+                    }
+                    continue;
+                }
+            } else if( idle_steps >= 32 ||
+                       p.area->clock->walk_seconds % walk_interval + dt < walk_interval ) {
+                continue;
+            }
+            move_actor( p, plan.target, batch, ( now + at + dt ) / 30, edges );
+        }
+        // Movement by a tracked opponent during this interval is known. A
+        // later external relocation still invalidates the pending shot.
+        for( const intent &plan : plans ) {
+            if( plan.action && plan.action->kind == tactic::shoot ) {
+                plan.action->target_pos = plan.target->unit.creature().pos_abs();
+            }
+        }
+        bool walked = false;
+        for( auto &entry : batch.areas ) {
+            area_state &area = entry.second;
+            if( area.start > at ) {
+                continue;
+            }
+            offscreen::clock &c = *area.clock;
+            walked |= c.walk_seconds % walk_interval + dt >= walk_interval;
+            c.walk_seconds = ( c.walk_seconds + dt ) % 300;
+            const bool fire_tick = c.fire_seconds + dt >= 30;
+            c.fire_seconds = ( c.fire_seconds + dt ) % 30;
+            if( area.sm->field_count ) {
+                burn( *area.sm, project_to<coords::ms>( entry.first ), time_duration::from_turns( dt ),
+                      edges, fire_tick );
+            }
+            ++area.steps;
+        }
+        if( walked ) {
+            ++idle_steps;
+        }
+        at += dt;
+    }
+}
+
+void simulate( overmapbuffer &buffer, overmap &om, const tripoint_om_sm &key, submap &sm,
+               time_point last, time_point until, time_duration interval, transfers *edges )
+{
+    encounter batch;
+    batch.until = until;
+    gather( batch, om, key, sm, last, until );
+    include_neighbors( buffer, batch, until );
+    advance_until( batch, until, to_turns<int>( interval ), edges );
+    // Change ownership only after simulation. Node transfers preserve monster
+    // addresses, character ids and inventories even when a bucket rehashes.
+    for( participant &p : batch.units ) {
+        if( p.original == p.area ) {
+            continue;
+        }
+        if( p.unit.mon ) {
+            auto &source = p.original->om->monster_map;
+            const auto range = source.equal_range( p.original->key );
+            const auto it = std::find_if( range.first, range.second, [&]( const auto &entry ) {
+                return &entry.second == p.unit.mon;
+            } );
+            if( it != range.second ) {
+                auto node = source.extract( it );
+                node.key() = p.area->key;
+                p.area->om->monster_map.insert( std::move( node ) );
+            }
+        } else if( p.original->om != p.area->om ) {
+            auto who = p.original->om->erase_npc( p.unit.person->getID() );
+            if( who ) {
+                p.area->om->insert_npc( who );
+            }
+        }
+    }
+    // A creature can be relocated by the player without a local turn. Keep
+    // progress only at its actual location and only for a still-live opponent.
+    // Otherwise returning to an earlier square could revive a stale timer.
+    std::map<std::string, const participant *> present;
+    for( const participant &p : batch.units ) {
+        if( available( p, 0, edges ) ) {
+            present.emplace( p.id, &p );
+        }
+    }
+    for( auto &[pos, area] : batch.areas ) {
+        auto &actions = area.clock->actions;
+        for( auto it = actions.begin(); it != actions.end(); ) {
+            const auto source = present.find( it->first );
+            const auto target = present.find( it->second.target );
+            if( source == present.end() || source->second->area != &area || target == present.end() ||
+                ( ( it->second.kind == tactic::melee || it->second.kind == tactic::shoot ) &&
+                  ( it->second.attacker_pos != source->second->unit.creature().pos_abs() ||
+                    it->second.target_pos != target->second->unit.creature().pos_abs() ) ) ) {
+                it = actions.erase( it );
+            } else {
+                ++it;
+            }
+        }
+        auto &schedule = area.om->offscreen_updates;
+        const bool remains = std::any_of( batch.units.begin(), batch.units.end(), [&]( const participant &p ) {
+            return p.area == &area && p.unit.alive();
+        } ) || !fires_in( *area.sm ).empty();
+        area.clock->through = until;
+        // A newly entered empty neighbor may have already passed its loadn
+        // callback. Hand it back now or the next departure will also charge
+        // time spent under local AI. Scheduled neighbors keep their callback.
+        const bool handoff = !edges && !schedule.count( area.key ) &&
+                             get_map().inbounds( project_to<coords::ms>( pos ) );
+        if( handoff ) {
+            offscreen::release( pos );
+        } else if( remains || !edges ) {
+            schedule[area.key] = until;
+        } else {
+            schedule.erase( area.key );
+            offscreen::discard( pos );
+        }
+        automation::tracking::processed( pos, edges == nullptr );
+        if( automation::telemetry::recording() ) {
+            automation::telemetry::simulated( pos, !edges, to_turns<int>( until - area.last ),
+                                             area.steps, area.people, area.monsters, remains,
+                                             to_turn<int>( until ), -area.start );
+            if( handoff ) {
+                automation::telemetry::resumed( pos, 0, true );
+            }
+        }
+    }
+}
+
+bool occupied_at( const overmap &om, const tripoint_om_sm &key, const tripoint_abs_ms &pos )
+{
+    const auto range = om.monster_map.equal_range( key );
+    for( auto it = range.first; it != range.second; ++it ) {
+        if( it->second.pos_abs() == pos ) {
+            return true;
+        }
+    }
+    for( const auto &who : om.get_npcs() ) {
+        if( who && who->pos_abs() == pos ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A wandering horde passing a defended area can commit one of its actual
+// members. Never synthesize a monster from an abstract population count.
+void engage_horde( overmapbuffer &buffer, overmap &om, const tripoint_om_sm &key, const submap &sm )
+{
+    const tripoint_abs_sm pos = project_combine( om.pos(), key );
+    const auto &people = om.get_npcs();
+    const auto defender = std::find_if( people.begin(), people.end(), [&]( const auto &who ) {
+        return who && who->pos_abs_sm() == pos && !who->is_active() && !who->is_dead() &&
+               !who->marked_for_death && !who->has_companion_mission() &&
+               who->mission != NPC_MISSION_TRAVELLING;
+    } );
+    if( defender == people.end() ) {
+        return;
+    }
+    for( mongroup *group : buffer.groups_at( pos ) ) {
+        if( !group->horde || group->behaviour == mongroup::horde_behaviour::nemesis ||
+            group->monsters.empty() || group->population != 0 ) {
+            continue;
+        }
+        monster &attacker = group->monsters.back();
+        if( attacker.is_dead() || !attacker.mission_ids.empty() ||
+            attacker.attitude_to( **defender ) != Creature::Attitude::HOSTILE ) {
+            continue;
+        }
+        const tripoint_abs_ms origin = project_to<coords::ms>( pos );
+        for( int x = 0; x < SEEX; ++x ) {
+            for( int y = 0; y < SEEY; ++y ) {
+                const point_sm_ms p( x, y );
+                const tripoint_abs_ms to = origin + p.raw();
+                if( ( x != 0 && x != SEEX - 1 && y != 0 && y != SEEY - 1 ) ||
+                    !can_enter( sm, p ) || sm.get_ter( p ).obj().has_flag( ter_furn_flag::TFLAG_INDOORS ) ||
+                    occupied_at( om, key, to ) ) {
+                    continue;
+                }
+                attacker.spawn( to );
+                attacker.on_unload();
+                om.monster_map.emplace( key, std::move( attacker ) );
+                group->monsters.pop_back();
+                return;
+            }
+        }
+    }
+}
+
+struct due_area {
+    overmap *om;
+    tripoint_om_sm key;
+    time_duration interval;
+    time_point last;
+};
+} // namespace
+
+void overmapbuffer::track_offscreen( const tripoint_abs_sm &pos )
+{
+    if( !get_option<bool>( "OFFSCREEN_SIMULATION" ) ) {
+        return;
+    }
+    point_abs_om region;
+    tripoint_om_sm key;
+    std::tie( region, key ) = project_remain<coords::om>( pos );
+    if( get( region ).offscreen_updates.emplace( key, calendar::turn ).second ) {
+        offscreen::progress( pos, calendar::turn );
+        automation::telemetry::scheduled( pos );
+    }
+}
+
+void overmapbuffer::track_offscreen_fire( const tripoint_abs_sm &pos, const submap &sm )
+{
+    if( sm.field_count && !fires_in( sm ).empty() ) {
+        track_offscreen( pos );
+    }
+}
+
+void overmapbuffer::resume_submap( const tripoint_abs_sm &pos, submap &sm )
+{
+    point_abs_om region;
+    tripoint_om_sm key;
+    std::tie( region, key ) = project_remain<coords::om>( pos );
+    overmap *om = get_existing( region );
+    if( !om ) {
+        return;
+    }
+    auto &pending = om->offscreen_updates;
+    const auto it = pending.find( key );
+    if( it == pending.end() ) {
+        return;
+    }
+    const time_duration elapsed = calendar::turn - it->second;
+    offscreen::sync_option();
+    const bool ran = elapsed > 0_turns && get_option<bool>( "OFFSCREEN_SIMULATION" );
+    if( ran ) {
+        simulate( *this, *om, key, sm, it->second, calendar::turn, regional_tick, nullptr );
+    }
+    pending.erase( key );
+    offscreen::release( pos );
+    automation::telemetry::resumed( pos, to_turns<int>( elapsed ), ran );
+}
+
+void overmapbuffer::process_offscreen( const tripoint_abs_ms &player )
+{
+    const auto started = std::chrono::steady_clock::now();
+    int active = 0;
+    int processed = 0;
+    offscreen::sync_option();
+    const bool enabled = get_option<bool>( "OFFSCREEN_SIMULATION" );
+    map &here = reality_bubble();
+    std::vector<due_area> due;
+    for( auto &entry : overmaps ) {
+        overmap &om = *entry.second;
+        if( !enabled ) {
+            continue;
+        }
+        for( const auto &[key, last] : om.offscreen_updates ) {
+            const tripoint_abs_sm pos = project_combine( om.pos(), key );
+            const tripoint_abs_ms origin = project_to<coords::ms>( pos );
+            // The bubble is a square aligned to submaps, not a radius check.
+            if( here.inbounds( origin ) ) {
+                continue;
+            }
+            const int range = std::max( std::abs( origin.x() + SEEX / 2 - player.x() ),
+                                        std::abs( origin.y() + SEEY / 2 - player.y() ) );
+            const time_duration interval = range <= near_range ? tick : regional_tick;
+            if( range <= regional_range ) {
+                ++active;
+                if( calendar::turn - last >= interval ) {
+                    due.push_back( { &om, key, interval, last } );
+                }
+            }
+        }
+    }
+    // Oldest due first so dense cities cannot starve later submaps.
+    const size_t count = std::min<size_t>( work_budget, due.size() );
+    std::partial_sort( due.begin(), due.begin() + count, due.end(),
+    []( const due_area &a, const due_area &b ) {
+        if( a.last + a.interval != b.last + b.interval ) {
+            return a.last + a.interval < b.last + b.interval;
+        }
+        return project_combine( a.om->pos(), a.key ) < project_combine( b.om->pos(), b.key );
+    } );
+    transfers edges;
+    for( size_t i = 0; i < count; ++i ) {
+        const due_area &area = due[i];
+        const auto current = area.om->offscreen_updates.find( area.key );
+        if( current == area.om->offscreen_updates.end() || current->second != area.last ) {
+            if( current == area.om->offscreen_updates.end() || current->second == calendar::turn ) {
+                ++processed;
+            }
+            continue; // already included in a neighboring encounter
+        }
+        const tripoint_abs_sm pos = project_combine( area.om->pos(), area.key );
+        submap *sm = MAPBUFFER.lookup_submap( pos );
+        if( !sm ) {
+            // Uniform terrain is deliberately omitted from saves. Recreate
+            // only a previously tracked uniform tile, never run mapgen.
+            const tripoint_abs_omt tile = project_to<coords::omt>( pos );
+            const auto uniform = ter( tile )->get_uniform_terrain();
+            if( uniform && generate_uniform( pos, *uniform ) ) {
+                sm = MAPBUFFER.lookup_submap( pos );
+            }
+        }
+        if( !sm ) {
+            continue;
+        }
+        // Limit background work without advancing a cursor past unpaid time.
+        // A reload, in contrast, must finish all due actions before handoff.
+        const time_duration owed = offscreen::enabled_elapsed( area.last, calendar::turn );
+        const time_point until = owed > 32 * tick ? area.last + 32 * tick : calendar::turn;
+        if( until == calendar::turn ) {
+            ++processed;
+        }
+        if( get_option<bool>( "WANDER_SPAWNS" ) && owed >= tick ) {
+            engage_horde( *this, *area.om, area.key, *sm );
+        }
+        simulate( *this, *area.om, area.key, *sm, area.last, until, area.interval, &edges );
+    }
+
+    for( const auto &[mon, to] : edges.moves ) {
+        if( mon->is_dead() ) {
+            continue;
+        }
+        point_abs_om from_region;
+        tripoint_om_sm from_key;
+        std::tie( from_region, from_key ) = project_remain<coords::om>( mon->pos_abs_sm() );
+        auto &source = overmaps.at( from_region )->monster_map;
+        const auto range = source.equal_range( from_key );
+        const auto found = std::find_if( range.first, range.second, [mon]( const auto &entry ) {
+            return &entry.second == mon;
+        } );
+        if( found == range.second ) {
+            continue;
+        }
+        if( here.inbounds( to ) ) {
+            // Only an existing goal can lead a monster back into the live bubble.
+            // Normal placement checks terrain and active creatures before transfer.
+            if( mon->has_dest() && here.inbounds( mon->get_dest() ) ) {
+                monster *placed = g->place_critter_at( make_shared_fast<monster>( *mon ), here.get_bub( to ) );
+                if( placed ) {
+                    placed->set_dest( mon->get_dest() );
+                    source.erase( found );
+                    placed->on_load();
+                    placed->set_moves( 0 );
+                }
+            }
+            continue;
+        }
+        const tripoint_abs_sm pos = project_to<coords::sm>( to );
+        point_abs_om region;
+        tripoint_om_sm key;
+        std::tie( region, key ) = project_remain<coords::om>( pos );
+        auto dest = overmaps.find( region );
+        if( dest == overmaps.end() || occupied_at( *dest->second, key, to ) ) {
+            continue;
+        }
+        submap *sm = MAPBUFFER.lookup_submap( pos );
+        if( !sm || !can_enter( *sm, offset( to ) ) ) {
+            continue;
+        }
+        actor{ mon, nullptr }.move( to );
+        auto node = source.extract( found );
+        node.key() = key;
+        dest->second->monster_map.insert( std::move( node ) );
+        track_offscreen( pos );
+    }
+    for( const tripoint_abs_ms &to : edges.sparks ) {
+        const tripoint_abs_sm pos = project_to<coords::sm>( to );
+        if( here.inbounds( to ) ) {
+            const tripoint_bub_ms local = here.get_bub( to );
+            if( !here.has_field_at( local, fd_fire ) &&
+                !here.has_flag( ter_furn_flag::TFLAG_FIRE_CONTAINER, local ) &&
+                !here.has_flag( ter_furn_flag::TFLAG_SEALED, local ) &&
+                !here.has_flag( ter_furn_flag::TFLAG_SWIMMABLE, local ) &&
+                ( here.ter( local ).obj().is_flammable() || here.furn( local ).obj().is_flammable() ) ) {
+                here.add_field( local, fd_fire, 1 );
+            }
+            continue;
+        }
+        if( !overmaps.count( project_to<coords::om>( pos.xy() ) ) ) {
+            continue;
+        }
+        submap *sm = MAPBUFFER.lookup_submap( pos );
+        if( sm && ignite( *sm, offset( to ) ) ) {
+            track_offscreen( pos );
+        }
+    }
+    if( automation::telemetry::recording() ) {
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        automation::telemetry::performance( active, static_cast<int>( due.size() ), processed,
+                                            std::chrono::duration<double, std::milli>( elapsed ).count() );
+    }
+}

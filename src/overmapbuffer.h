@@ -32,6 +32,7 @@ class JsonValue;
 class basecamp;
 class character_id;
 class monster;
+class submap;
 class npc;
 class overmap_special;
 class vehicle;
@@ -496,6 +497,10 @@ class overmapbuffer
          * (monster::pos()) is interpreted as relative to the main map.
          */
         void despawn_monster( const monster &critter );
+        void track_offscreen( const tripoint_abs_sm &pos );
+        void track_offscreen_fire( const tripoint_abs_sm &pos, const submap &sm );
+        void process_offscreen( const tripoint_abs_ms &player );
+        void resume_submap( const tripoint_abs_sm &pos, submap &sm );
         /**
          * Find radio station with given frequency, search an unspecified area around
          * the current player location.
@@ -559,6 +564,11 @@ class overmapbuffer
 
         int get_overmap_count() const {
             return overmap_count;
+        }
+
+        // Test observers may inspect existing records without loading new terrain.
+        const auto &loaded_overmaps() const {
+            return overmaps;
         }
 
         int get_major_river_count() const {

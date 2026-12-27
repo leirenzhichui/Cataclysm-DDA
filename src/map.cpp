@@ -7966,6 +7966,24 @@ void map::shift( const point_rel_sm &sp )
     const tripoint_abs_sm abs = get_abs_sub();
     std::vector<tripoint_rel_sm> loaded_grids;
 
+    // Inspect outgoing strips before copy_grid overwrites their pointers.
+    if( this == &reality_bubble() ) {
+        for( int x = 0; x < my_MAPSIZE; ++x ) {
+            for( int y = 0; y < my_MAPSIZE; ++y ) {
+                if( x - sp.x() >= 0 && x - sp.x() < my_MAPSIZE &&
+                    y - sp.y() >= 0 && y - sp.y() < my_MAPSIZE ) {
+                    continue;
+                }
+                for( int z = -OVERMAP_DEPTH; z <= OVERMAP_HEIGHT; ++z ) {
+                    const tripoint_rel_sm grid( x, y, z );
+                    if( const submap *sm = get_submap_at_grid( grid ) ) {
+                        overmap_buffer.track_offscreen_fire( abs.xy() + grid, *sm );
+                    }
+                }
+            }
+        }
+    }
+
     set_abs_sub( abs + sp );
 
     g->shift_destination_preview( { -sp.x() * SEEX, -sp.y() * SEEY } );
@@ -8202,6 +8220,9 @@ void map::loadn( const point_bub_sm &grid, bool update_vehicles )
         set_floor_cache_dirty( z );
         set_pathfinding_cache_dirty( z );
         tmpsub = MAPBUFFER.lookup_submap( pos );
+        if( this == &bubble_map && tmpsub ) {
+            overmap_buffer.resume_submap( pos, *tmpsub );
+        }
         setsubmap( get_nonant( tripoint_rel_sm{ grid.x(), grid.y(), z} ), tmpsub );
         if( !tmpsub->active_items.empty() ) {
             submaps_with_active_items_dirty.emplace( pos );

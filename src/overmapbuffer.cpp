@@ -1,3 +1,4 @@
+#include "offscreen_events.h"
 #include "overmapbuffer.h"
 
 #include <algorithm>
@@ -247,6 +248,7 @@ void overmapbuffer::reset()
 
 void overmapbuffer::clear()
 {
+    offscreen::clear();
     overmaps.clear();
     known_non_existing.clear();
     placed_unique_specials.clear();
@@ -1763,9 +1765,18 @@ void overmapbuffer::spawn_monster( const tripoint_abs_sm &p, bool spawn_nonlocal
         if( !spawn_nonlocal ) {
             cata_assert( here.inbounds( local ) );
         }
+        if( this_monster.is_dead() && here.inbounds( local ) ) {
+            // A survivor may already occupy the tile. A corpse never needs
+            // a free creature slot, and must not run on_load regeneration.
+            this_monster.die( &here, nullptr );
+            return;
+        }
         monster *const placed = g->place_critter_around( make_shared_fast<monster>( this_monster ),
                                 local, 0, true );
-        if( placed ) {
+        if( placed && placed->is_dead() ) {
+            // Drops and death effects need a real map. Never heal a casualty on load.
+            placed->die( &here, nullptr );
+        } else if( placed ) {
             placed->on_load();
         }
     } );
@@ -1786,6 +1797,7 @@ void overmapbuffer::despawn_monster( const monster &critter )
         om.place_nemesis( critter.pos_abs_omt() );
     } else {
         om.monster_map.insert( std::make_pair( sm, critter ) );
+        track_offscreen( critter.pos_abs_sm() );
     }
 }
 

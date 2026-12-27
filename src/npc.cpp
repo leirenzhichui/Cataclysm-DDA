@@ -13,6 +13,7 @@
 #include "activity_handlers.h"
 #include "activity_type.h"
 #include "auto_pickup.h"
+#include "automation_watch.h"
 #include "avatar.h"
 #include "basecamp.h"
 #include "bodypart.h"
@@ -61,6 +62,7 @@
 #include "npctalk.h"
 #include "npctrade.h"
 #include "npctrade_utils.h"
+#include "offscreen_simulation.h"
 #include "options.h"
 #include "output.h"
 #include "overmap.h"
@@ -3015,6 +3017,7 @@ void npc::die( map *here, Creature *nkiller )
         }
     }
     dead = true;
+    automation::tracking::death( *this );
     Character::die( here, nkiller );
 
     if( !quiet_death ) {
@@ -3295,7 +3298,7 @@ void npc::on_load( map *here )
         // Otherwise NPCs try to eat rotten food and fail
         process_items( here );
         // give NPCs that are doing activities a pile of moves
-        if( has_destination() || activity ) {
+        if( ( has_destination() || activity ) && !offscreen_timed_work( *this ) ) {
             mod_moves( to_moves<int>( dt ) );
         }
     }

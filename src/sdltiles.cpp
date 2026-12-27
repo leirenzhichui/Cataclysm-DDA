@@ -33,6 +33,7 @@
 #endif
 #endif
 
+#include "automation_telemetry.h"
 #include "avatar.h"
 #include "cached_options.h"
 #include "cata_assert.h"
@@ -565,6 +566,7 @@ void refresh_display()
     draw_virtual_joystick();
 #endif
     SDL_RenderPresent( renderer.get() );
+    automation::telemetry::frame();
     SetRenderTarget( renderer, display_buffer );
 }
 

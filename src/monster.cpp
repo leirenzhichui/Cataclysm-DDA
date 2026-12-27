@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 #include "ascii_art.h"
+#include "automation_watch.h"
 #include "avatar.h"
 #include "bodypart.h"
 #include "cached_options.h"
@@ -2985,6 +2986,7 @@ void monster::die( map *here, Creature *nkiller )
     }
     g->set_critter_died();
     dead = true;
+    automation::tracking::death( *this );
     set_killer( nkiller );
     if( get_killer() != nullptr ) {
         Character *ch = get_killer()->as_character();
@@ -3147,6 +3149,7 @@ void monster::die( map *here, Creature *nkiller )
         }
     }
     if( corpse ) {
+        automation::tracking::remains( *this, *corpse );
         corpse->process( *here, nullptr, corpse.pos_bub( *here ) );
         if( reality_bubble().inbounds( pos_abs() ) ) {
             corpse.make_active();

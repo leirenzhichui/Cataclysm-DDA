@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "action.h"
+#include "automation.h"
 #include "cached_options.h" // IWYU pragma: keep
 #include "cata_path.h"
 #include "cata_utility.h"
@@ -890,6 +891,15 @@ int input_manager::get_previously_pressed_key() const
 
 void input_manager::wait_for_any_key()
 {
+    if( automation::enabled() ) {
+        input_context prompt( "WAIT_FOR_ANY_KEY" );
+        prompt.register_action( "ANY_INPUT" );
+        do {
+            prompt.handle_input();
+        } while( prompt.get_raw_input().type != input_event_t::keyboard_char &&
+                 prompt.get_raw_input().type != input_event_t::keyboard_code );
+        return;
+    }
 #if defined(__ANDROID__)
     input_context ctxt( "WAIT_FOR_ANY_KEY", keyboard_mode::keycode );
 #endif

@@ -7,6 +7,7 @@
 #undef IMGUI_DEFINE_MATH_OPERATORS
 #include <imgui/imgui_freetype.h>
 
+#include "automation.h"
 #include "catacharset.h"
 #include "cached_options.h"
 #include "color.h"
@@ -565,6 +566,7 @@ void cataimgui::client::new_frame()
 #endif
     ImGui_ImplSDLRenderer2_NewFrame();
     ImGui_ImplSDL2_NewFrame();
+    automation::apply_pointer();
 
     ImGui::NewFrame();
 #if 0 and not TUI

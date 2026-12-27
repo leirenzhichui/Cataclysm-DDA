@@ -19,6 +19,7 @@
 
 #include "action.h"
 #include "activity_type.h"
+#include "automation_watch.h"
 #include "avatar.h"
 #include "bionics.h"
 #include "cached_options.h"
@@ -54,6 +55,7 @@
 #include "npc.h"
 #include "options.h"
 #include "output.h"
+#include "offscreen_events.h"
 #include "overmap_ui.h"
 #include "overmapbuffer.h"
 #include "pimpl.h"
@@ -510,6 +512,12 @@ bool do_turn()
     if( calendar::once_every( 1_days ) ) {
         overmap_buffer.process_mongroups();
     }
+
+    offscreen::sync_option();
+    if( calendar::once_every( 30_seconds ) ) {
+        overmap_buffer.process_offscreen( u.pos_abs() );
+    }
+    automation::tracking::sample_changes();
 
     // Move hordes every 2.5 min
     if( calendar::once_every( time_duration::from_minutes( 2.5 ) ) ) {

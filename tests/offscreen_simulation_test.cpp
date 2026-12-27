@@ -1,0 +1,940 @@
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <sstream>
+#include <tuple>
+
+#include "activity_actor_definitions.h"
+#include "calendar.h"
+#include "cata_catch.h"
+#include "cata_scope_helpers.h"
+#include "coordinates.h"
+#include "creature_tracker.h"
+#include "field.h"
+#include "field_type.h"
+#include "game.h"
+#include "item.h"
+#include "json.h"
+#include "json_loader.h"
+#include "item_location.h"
+#include "map.h"
+#include "map_helpers.h"
+#include "map_scale_constants.h"
+#include "mapbuffer.h"
+#include "memory_fast.h"
+#include "mongroup.h"
+#include "monster.h"
+#include "npc.h"
+#include "offscreen_events.h"
+#include "omdata.h"
+#include "options_helpers.h"
+#include "overmap.h"
+#include "overmapbuffer.h"
+#include "player_activity.h"
+#include "point.h"
+#include "submap.h"
+#include "type_id.h"
+
+namespace
+{
+const ter_str_id dirt( "t_dirt" );
+const ter_str_id floor_wood( "t_floor" );
+const ter_str_id solid( "t_rock" );
+const mtype_id zombie( "mon_zombie" );
+
+submap &remote_ground( const tripoint_abs_sm &pos )
+{
+    submap *sm = MAPBUFFER.lookup_submap( pos );
+    if( !sm ) {
+        auto ground = std::make_unique<submap>();
+        sm = ground.get();
+        REQUIRE( MAPBUFFER.add_submap( pos, ground ) );
+    }
+    return *sm;
+}
+} // namespace
+
+TEST_CASE( "offscreen_regions", "[offscreen][overmap]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    std::stringstream original;
+    JsonOut state( original );
+    offscreen::save( state );
+    offscreen::clear();
+    on_out_of_scope reset_events( [&]() {
+        const JsonValue value = json_loader::from_string( original.str() );
+        offscreen::load( value.get_object() );
+    } );
+    const tripoint_abs_sm pos = get_map().get_abs_sub() + point( MAPSIZE + 10, 0 );
+    const tripoint_abs_ms origin = project_to<coords::ms>( pos );
+    REQUIRE_FALSE( get_map().inbounds( origin ) );
+    point_abs_om region;
+    tripoint_om_sm key;
+    std::tie( region, key ) = project_remain<coords::om>( pos );
+    overmap &om = overmap_buffer.get( region );
+    restore_on_out_of_scope restore_monsters( std::move( om.monster_map ) );
+    restore_on_out_of_scope restore_schedule( std::move( om.offscreen_updates ) );
+    submap &sm = remote_ground( pos );
+    restore_on_out_of_scope restore_sm( std::move( sm ) );
+    sm = submap();
+    sm.set_all_ter( dirt.id() );
+    const tripoint_abs_ms player = origin - point( 200, 0 );
+    const tripoint_abs_ms start = origin + point( 3, 4 );
+    monster walker( zombie );
+    walker.spawn( start );
+    walker.set_dest( start + point( 7, 0 ) );
+    walker.on_unload();
+    overmap_buffer.despawn_monster( walker );
+    REQUIRE( om.offscreen_updates.count( key ) == 1 );
+    monster &saved = om.monster_map.find( key )->second;
+
+    SECTION( "30 second ticks and no double settlement on return" ) {
+        calendar::turn += 29_seconds;
+        overmap_buffer.process_offscreen( player );
+        CHECK( saved.pos_abs() == start );
+        calendar::turn += 1_seconds;
+        overmap_buffer.process_offscreen( player );
+        CHECK( saved.pos_abs() == start + point::east );
+        overmap_buffer.process_offscreen( player );
+        overmap_buffer.resume_submap( pos, sm );
+        CHECK( saved.pos_abs() == start + point::east );
+        CHECK( om.offscreen_updates.count( key ) == 0 );
+    }
+    SECTION( "fire deadlines survive partial settlement without duplicate actions" ) {
+        const point_sm_ms p( 5, 6 );
+        sm.set_ter( p, floor_wood.id() );
+        sm.set_ter( p + point::east, floor_wood.id() );
+        sm.set_ter( p + point( 2, 0 ), floor_wood.id() );
+        REQUIRE( sm.get_field( p ).add_field( fd_fire, 2 ) );
+        ++sm.field_count;
+        calendar::turn += 56_seconds;
+        overmap_buffer.process_offscreen( player );
+        REQUIRE( saved.pos_abs() == start + point::east );
+        REQUIRE( sm.field_count == 2 );
+        SECTION( "before the second deadline" ) {
+            calendar::turn += 3_seconds;
+            overmap_buffer.resume_submap( pos, sm );
+            CHECK( sm.field_count == 2 );
+            CHECK_FALSE( sm.get_field( p + point( 2, 0 ) ).find_field( fd_fire ) );
+        }
+        SECTION( "at the second deadline" ) {
+            calendar::turn += 4_seconds;
+            overmap_buffer.resume_submap( pos, sm );
+            REQUIRE( sm.get_field( p + point( 2, 0 ) ).find_field( fd_fire ) );
+            CHECK( sm.get_field( p + point( 2, 0 ) ).find_field( fd_fire )->get_field_age() == 0_seconds );
+        }
+        SECTION( "six seconds after the second deadline" ) {
+            calendar::turn += 10_seconds;
+            overmap_buffer.resume_submap( pos, sm );
+            CHECK( om.offscreen_updates.count( key ) == 0 );
+            overmap_buffer.resume_submap( pos, sm );
+            REQUIRE( sm.get_field( p ).find_field( fd_fire ) );
+            CHECK( sm.get_field( p ).find_field( fd_fire )->get_field_age() == 66_seconds );
+            CHECK( sm.field_count == 3 );
+            REQUIRE( sm.get_field( p + point( 2, 0 ) ).find_field( fd_fire ) );
+            CHECK( sm.get_field( p + point( 2, 0 ) ).find_field( fd_fire )->get_field_age() == 6_seconds );
+        }
+        CHECK( saved.pos_abs() == start + point::east );
+    }
+    SECTION( "one second away does not grant melee or a fire damage tick" ) {
+        const point_sm_ms p( 3, 4 );
+        REQUIRE( sm.get_field( p ).add_field( fd_fire, 2 ) );
+        ++sm.field_count;
+        monster rival( zombie );
+        rival.spawn( start + point::east );
+        rival.friendly = -1;
+        saved.anger = 100;
+        overmap_buffer.despawn_monster( rival );
+        calendar::turn += 1_seconds;
+        overmap_buffer.resume_submap( pos, sm );
+        REQUIRE( sm.get_field( p ).find_field( fd_fire ) );
+        CHECK( sm.get_field( p ).find_field( fd_fire )->get_field_age() == 1_seconds );
+        for( const auto &entry : om.monster_map ) {
+            CHECK( entry.second.get_hp() == walker.get_hp() );
+        }
+    }
+    SECTION( "regional updates wait five minutes" ) {
+        const tripoint_abs_ms far = origin - point( 700, 0 );
+        calendar::turn += 299_seconds;
+        overmap_buffer.process_offscreen( far );
+        CHECK( saved.pos_abs() == start );
+        calendar::turn += 1_seconds;
+        overmap_buffer.process_offscreen( far );
+        CHECK( saved.pos_abs() == start + point::east );
+    }
+    SECTION( "very distant areas settle elapsed time only on return" ) {
+        calendar::turn += 10_minutes;
+        overmap_buffer.process_offscreen( origin - point( 3000, 0 ) );
+        CHECK( saved.pos_abs() == start );
+        overmap_buffer.resume_submap( pos, sm );
+        CHECK( saved.pos_abs() == start + point( 2, 0 ) );
+        overmap_buffer.resume_submap( pos, sm );
+        CHECK( saved.pos_abs() == start + point( 2, 0 ) );
+    }
+    SECTION( "five years of blocked pursuit do not replay every thirty second deadline" ) {
+        monster rival( zombie );
+        rival.spawn( start + point( 3, 0 ) );
+        rival.friendly = -1;
+        saved.anger = 100;
+        overmap_buffer.despawn_monster( rival );
+        sm.set_ter( point_sm_ms( 4, 4 ), solid.id() );
+        sm.set_ter( point_sm_ms( 5, 4 ), solid.id() );
+        const int hp = saved.get_hp();
+        calendar::turn += 1825_days;
+        overmap_buffer.resume_submap( pos, sm );
+        CHECK( saved.pos_abs() == start );
+        CHECK( saved.get_hp() == hp );
+        CHECK( om.monster_map.count( key ) == 2 );
+        CHECK( om.offscreen_updates.count( key ) == 0 );
+    }
+    SECTION( "blocked squares are not crossed" ) {
+        sm.set_ter( point_sm_ms( 4, 4 ), solid.id() );
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        CHECK( saved.pos_abs() == start );
+    }
+    SECTION( "crossing a submap rekeys one monster exactly once" ) {
+        const tripoint_abs_sm next = pos + point::east;
+        submap &neighbor = remote_ground( next );
+        restore_on_out_of_scope restore_neighbor( std::move( neighbor ) );
+        neighbor = submap();
+        neighbor.set_all_ter( dirt.id() );
+        saved.spawn( origin + point( SEEX - 1, 4 ) );
+        saved.set_dest( origin + point( SEEX + 2, 4 ) );
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        CHECK( saved.pos_abs() == origin + point( SEEX, 4 ) );
+        CHECK( om.monster_map.count( key ) == 0 );
+        CHECK( om.monster_map.size() == 1 );
+        CHECK( om.monster_map.count( key + point::east ) == 1 );
+    }
+    SECTION( "a hostile encounter has a persistent casualty" ) {
+        monster rival( zombie );
+        rival.spawn( start + point::east );
+        rival.friendly = -1;
+        rival.set_hp( 1 );
+        saved.anger = 100;
+        overmap_buffer.despawn_monster( rival );
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        int casualties = 0;
+        for( const auto &entry : om.monster_map ) {
+            casualties += entry.second.is_dead() ? 1 : 0;
+        }
+        CHECK( casualties == 1 );
+    }
+    SECTION( "an NPC advances timed work without placing remote items" ) {
+        om.monster_map.clear();
+        auto worker = make_shared_fast<npc>();
+        worker->normalize();
+        worker->setID( g->assign_npc_id(), false );
+        worker->spawn_at_precise( start );
+        worker->assign_activity( chop_logs_activity_actor( 6000, item_location() ) );
+        om.insert_npc( worker );
+        on_out_of_scope remove_worker( [&]() {
+            om.erase_npc( worker->getID() );
+        } );
+        REQUIRE( worker->activity.moves_left == 6000 );
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        CHECK( worker->activity.moves_left == 3000 );
+        SECTION( "short return credits only the elapsed work" ) {
+            calendar::turn += 10_seconds;
+            overmap_buffer.resume_submap( pos, sm );
+            CHECK( worker->activity.moves_left == 2000 );
+        }
+        SECTION( "finishing work waits for local item placement" ) {
+            calendar::turn += 30_seconds;
+            overmap_buffer.process_offscreen( player );
+            CHECK( worker->activity.moves_left == 1 );
+        }
+        CHECK( worker->pos_abs() == start );
+    }
+    SECTION( "a passing horde transfers a real attacker to a guarded area only once" ) {
+        override_option wandering( "WANDER_SPAWNS", "true" );
+        om.monster_map.clear();
+        auto guard = make_shared_fast<npc>();
+        guard->normalize();
+        guard->setID( g->assign_npc_id(), false );
+        guard->spawn_at_precise( origin + point::east );
+        guard->mission = NPC_MISSION_GUARD;
+        om.insert_npc( guard );
+        on_out_of_scope remove_guard( [&]() {
+            om.erase_npc( guard->getID() );
+        } );
+        mongroup group( mongroup_id( "GROUP_ZOMBIE" ), pos, 0 );
+        group.horde = true;
+        group.monsters.emplace_back( zombie );
+        group.monsters.back().anger = 100;
+        om.debug_force_add_group( group );
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        REQUIRE( om.monster_map.size() == 1 );
+        CHECK( om.monster_map.begin()->second.pos_abs() == origin );
+        for( const mongroup *remaining : overmap_buffer.groups_at( pos ) ) {
+            CHECK_FALSE( remaining->horde );
+        }
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        CHECK( om.monster_map.size() == 1 );
+    }
+    SECTION( "fire spreads once per tick and does not consume the item clock" ) {
+        om.monster_map.clear();
+        om.offscreen_updates.clear();
+        const time_point touched = sm.last_touched;
+        const point_sm_ms p( 5, 5 );
+        sm.set_ter( p, floor_wood.id() );
+        sm.set_ter( p + point::east, floor_wood.id() );
+        sm.set_ter( p + point( 2, 0 ), floor_wood.id() );
+        REQUIRE( sm.get_field( p ).add_field( fd_fire, 2 ) );
+        ++sm.field_count;
+        overmap_buffer.track_offscreen_fire( pos, sm );
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        CHECK( sm.field_count == 2 );
+        CHECK( sm.get_field( p + point::east ).find_field( fd_fire ) );
+        CHECK_FALSE( sm.get_field( p + point( 2, 0 ) ).find_field( fd_fire ) );
+        calendar::turn += 6_minutes;
+        overmap_buffer.process_offscreen( player );
+        CHECK( sm.get_ter( p ) == dirt.id() );
+        CHECK( sm.field_count == 0 );
+        CHECK( sm.last_touched == touched );
+        CHECK( om.offscreen_updates.empty() );
+    }
+    SECTION( "disabled areas do not accumulate a backlog" ) {
+        {
+            override_option disabled( "OFFSCREEN_SIMULATION", "false" );
+            offscreen::sync_option();
+            calendar::turn += 5_minutes;
+            overmap_buffer.process_offscreen( player );
+            CHECK( saved.pos_abs() == start );
+        }
+        offscreen::sync_option();
+        overmap_buffer.resume_submap( pos, sm );
+        CHECK( saved.pos_abs() == start );
+        CHECK( om.offscreen_updates.empty() );
+    }
+    SECTION( "save round trip preserves time and absolute monster position" ) {
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        std::stringstream save;
+        om.serialize( save );
+        auto loaded = std::make_unique<overmap>( region );
+        loaded->unserialize( save );
+        REQUIRE( loaded->offscreen_updates == om.offscreen_updates );
+        REQUIRE( loaded->monster_map.count( key ) == 1 );
+        CHECK( loaded->monster_map.find( key )->second.pos_abs() == saved.pos_abs() );
+    }
+}
+
+TEST_CASE( "offscreen_destination_reactivates_an_edge_npc_twice", "[offscreen][overmap]" )
+{
+    clear_map();
+    map &here = get_map();
+    const tripoint_abs_ms edge = here.get_abs( tripoint_bub_ms( MAPSIZE_X - 2, MAPSIZE_Y - 2, 0 ) );
+    overmap &om = overmap_buffer.get( project_to<coords::om>( edge.xy() ) );
+    auto worker = make_shared_fast<npc>();
+    worker->normalize();
+    worker->setID( g->assign_npc_id(), false );
+    worker->spawn_at_precise( edge );
+    om.insert_npc( worker );
+    on_out_of_scope cleanup( [&]() {
+        g->remove_npc( worker->getID() );
+        om.erase_npc( worker->getID() );
+    } );
+    for( int visit = 0; visit < 2; ++visit ) {
+        REQUIRE_FALSE( worker->is_active() );
+        g->load_npcs( &here );
+        REQUIRE( worker->is_active() );
+        CHECK( worker->pos_abs() == edge );
+        worker->on_unload();
+        g->remove_npc( worker->getID() );
+    }
+}
+
+TEST_CASE( "offscreen_pursuit_crosses_back_into_the_bubble", "[offscreen][overmap]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    clear_map();
+    map &here = get_map();
+    const tripoint_bub_ms edge( MAPSIZE_X - 1, 5, 0 );
+    const tripoint_abs_ms start = here.get_abs( edge ) + point::east;
+    const tripoint_abs_sm pos = project_to<coords::sm>( start );
+    submap &sm = remote_ground( pos );
+    restore_on_out_of_scope restore_sm( std::move( sm ) );
+    sm = submap();
+    sm.set_all_ter( dirt.id() );
+    overmap &om = overmap_buffer.get( project_to<coords::om>( pos.xy() ) );
+    restore_on_out_of_scope restore_monsters( std::move( om.monster_map ) );
+    restore_on_out_of_scope restore_schedule( std::move( om.offscreen_updates ) );
+    on_out_of_scope cleanup( []() {
+        clear_creatures();
+    } );
+    monster walker( zombie );
+    walker.spawn( start );
+    walker.set_dest( start + point( -3, 0 ) );
+    walker.on_unload();
+    overmap_buffer.despawn_monster( walker );
+    calendar::turn += 30_seconds;
+    overmap_buffer.process_offscreen( here.get_abs( edge ) );
+    CHECK( om.monster_map.empty() );
+    CHECK( get_creature_tracker().creature_at<monster>( edge ) != nullptr );
+}
+
+TEST_CASE( "offscreen_survival", "[offscreen][overmap][survival]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    std::stringstream original;
+    JsonOut state( original );
+    offscreen::save( state );
+    offscreen::clear();
+    on_out_of_scope reset_events( [&]() {
+        const JsonValue value = json_loader::from_string( original.str() );
+        offscreen::load( value.get_object() );
+    } );
+    const tripoint_abs_sm pos = get_map().get_abs_sub() + point( MAPSIZE + 10, 0 );
+    const tripoint_abs_ms origin = project_to<coords::ms>( pos );
+    const tripoint_abs_ms start = origin + point( SEEX - 1, 5 );
+    overmap &om = overmap_buffer.get( project_to<coords::om>( pos.xy() ) );
+    restore_on_out_of_scope restore_monsters( std::move( om.monster_map ) );
+    restore_on_out_of_scope restore_schedule( std::move( om.offscreen_updates ) );
+    submap &sm = remote_ground( pos );
+    submap &east = remote_ground( pos + point::east );
+    restore_on_out_of_scope restore_sm( std::move( sm ) );
+    restore_on_out_of_scope restore_east( std::move( east ) );
+    sm = submap();
+    east = submap();
+    sm.set_all_ter( dirt.id() );
+    east.set_all_ter( dirt.id() );
+    auto who = make_shared_fast<npc>();
+    who->normalize();
+    who->setID( g->assign_npc_id(), false );
+    who->spawn_at_precise( start );
+    who->mission = NPC_MISSION_GUARD;
+    om.insert_npc( who );
+    on_out_of_scope remove_worker( [&]() {
+        om.erase_npc( who->getID() );
+    } );
+    overmap_buffer.track_offscreen( pos );
+    const auto spawn = [&]( int dx ) -> monster & {
+        monster z( zombie );
+        z.spawn( start + point( dx, 0 ) );
+        z.anger = 100;
+        z.on_unload();
+        overmap_buffer.despawn_monster( z );
+        return om.monster_map.begin()->second;
+    };
+    const auto advance = [&]( time_duration elapsed ) {
+        calendar::turn += elapsed;
+        overmap_buffer.resume_submap( pos, sm );
+        overmap_buffer.track_offscreen( pos );
+    };
+    item gun( itype_id( "glock_19" ) );
+    gun.ammo_set( itype_id( "9mm" ), 2 );
+    REQUIRE( gun.ammo_remaining() == 2 );
+    who->set_wielded_item( gun );
+    SECTION( "cross-boundary shot waits for its deadline and consumes a real round" ) {
+        monster &z = spawn( 4 );
+        const int before = z.get_hp();
+        advance( 29_seconds );
+        CHECK( who->get_wielded_item()->ammo_remaining() == 2 );
+        CHECK( z.get_hp() == before );
+        advance( 1_seconds );
+        CHECK( who->get_wielded_item()->ammo_remaining() == 1 );
+        advance( 30_seconds );
+        CHECK( who->get_wielded_item()->ammo_remaining() == 0 );
+        CHECK( z.get_hp() < before );
+        const int after = z.get_hp();
+        advance( 1_seconds );
+        CHECK( z.get_hp() == after );
+    }
+    SECTION( "wall built before a pending shot cancels it" ) {
+        monster &z = spawn( 4 );
+        advance( 29_seconds );
+        east.set_ter( point_sm_ms( 0, 5 ), solid.id() );
+        advance( 1_minutes );
+        CHECK( who->get_wielded_item()->ammo_remaining() == 2 );
+        CHECK( z.get_hp() == z.get_hp_max() );
+    }
+    SECTION( "disarming the shooter before the deadline cancels the shot" ) {
+        monster &z = spawn( 1 );
+        advance( 29_seconds );
+        who->set_wielded_item( item() );
+        advance( 1_seconds );
+        CHECK( z.get_hp() == z.get_hp_max() );
+    }
+    SECTION( "a dead zombie does not regenerate and retains the date of the killing blow" ) {
+        monster &z = spawn( 1 );
+        z.set_hp( 1 );
+        who->set_wielded_item( item() );
+        const auto death = calendar::turn + 30_seconds;
+        advance( 1_days );
+        REQUIRE( z.is_dead() );
+        CHECK( offscreen::death_time( z ) == death );
+        std::stringstream save;
+        om.serialize( save );
+        auto restored = std::make_unique<overmap>( om.pos() );
+        restored->unserialize( save );
+        REQUIRE( restored->monster_map.size() == 1 );
+        const monster &saved = restored->monster_map.begin()->second;
+        CHECK( saved.is_dead() );
+        CHECK( offscreen::death_time( saved ) == death );
+    }
+    SECTION( "a casualty keeps their weapon and the remaining ammunition through a save" ) {
+        spawn( 1 );
+        who->set_part_hp_cur( body_part_torso, 1 );
+        const auto death = calendar::turn + 30_seconds;
+        advance( 1_days );
+        REQUIRE( who->marked_for_death );
+        CHECK( offscreen::death_time( *who ) == death );
+        CHECK( who->get_wielded_item()->ammo_remaining() == 1 );
+        std::stringstream save;
+        om.serialize( save );
+        auto restored = std::make_unique<overmap>( om.pos() );
+        restored->unserialize( save );
+        const auto saved = restored->find_npc( who->getID() );
+        REQUIRE( saved );
+        CHECK( saved->marked_for_death );
+        CHECK( offscreen::death_time( *saved ) == death );
+        CHECK( saved->get_wielded_item()->ammo_remaining() == 1 );
+    }
+    SECTION( "rescue before combat cancels a fatal attack" ) {
+        spawn( 1 );
+        who->set_part_hp_cur( body_part_torso, 1 );
+        advance( 29_seconds );
+        om.monster_map.clear();
+        advance( 1_minutes );
+        CHECK_FALSE( who->marked_for_death );
+        CHECK( who->get_part_hp_cur( body_part_torso ) == 1 );
+        CHECK( who->get_wielded_item()->ammo_remaining() == 2 );
+    }
+    SECTION( "unarmed wounded civilian escapes across a submap using the same identity" ) {
+        spawn( -1 );
+        who->mission = NPC_MISSION_NULL;
+        who->set_wielded_item( item() );
+        who->set_part_hp_cur( body_part_torso, 1 );
+        advance( 1_seconds );
+        CHECK( who->pos_abs() == start );
+        advance( 1_minutes );
+        CHECK_FALSE( who->marked_for_death );
+        CHECK( who->pos_abs().x() > start.x() );
+        CHECK( overmap_buffer.find_npc( who->getID() ).get() == who.get() );
+        point_abs_om region;
+        tripoint_om_sm key;
+        std::tie( region, key ) = project_remain<coords::om>( pos + point::east );
+        CHECK( om.offscreen_updates.count( key ) == 1 );
+    }
+    SECTION( "two opposite threats leave an open flank" ) {
+        spawn( -2 );
+        spawn( 2 );
+        who->mission = NPC_MISSION_NULL;
+        who->set_part_hp_cur( body_part_torso, 8 );
+        advance( 4_seconds );
+        CHECK( who->pos_abs().x() == start.x() );
+        CHECK( who->pos_abs().y() != start.y() );
+        CHECK( who->get_wielded_item()->ammo_remaining() == 2 );
+    }
+    SECTION( "no escape through closed walls" ) {
+        spawn( 1 );
+        who->mission = NPC_MISSION_NULL;
+        who->set_part_hp_cur( body_part_torso, 1 );
+        sm.set_all_ter( solid.id() );
+        sm.set_ter( point_sm_ms( SEEX - 1, 5 ), dirt.id() );
+        advance( 30_seconds );
+        CHECK( who->marked_for_death );
+        CHECK( who->pos_abs() == start );
+    }
+}
+
+TEST_CASE( "offscreen_next_day_handoff", "[offscreen][overmap][survival]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    clear_map();
+    map &here = get_map();
+    const tripoint_bub_ms square( 15, 15, 0 );
+    const auto where = here.get_abs( square );
+    const auto death = calendar::turn;
+    calendar::turn += 1_days;
+    overmap &om = overmap_buffer.get( project_to<coords::om>( where.xy() ) );
+    on_out_of_scope cleanup( [&]() {
+        here.i_clear( square );
+        clear_creatures();
+    } );
+    SECTION( "two NPC loads leave one body with one weapon" ) {
+        auto victim = make_shared_fast<npc>();
+        victim->normalize();
+        victim->setID( g->assign_npc_id(), false );
+        victim->spawn_at_precise( where );
+        item gun( itype_id( "glock_19" ) );
+        gun.ammo_set( itype_id( "9mm" ), 3 );
+        victim->set_wielded_item( gun );
+        victim->set_part_hp_cur( body_part_torso, 0 );
+        victim->marked_for_death = true;
+        offscreen::record_death( *victim, death );
+        om.insert_npc( victim );
+        g->load_npcs( &here );
+        g->load_npcs( &here );
+        CHECK_FALSE( overmap_buffer.find_npc( victim->getID() ) );
+        int guns = 0;
+        for( const item &body : here.i_at( square ) ) {
+            for( const item *it : body.all_items_ptr() ) {
+                if( it->typeId() == gun.typeId() ) {
+                    ++guns;
+                    CHECK( it->ammo_remaining() == 3 );
+                }
+            }
+        }
+        CHECK( guns == 1 );
+    }
+    SECTION( "two monster loads leave one corpse without running regeneration" ) {
+        monster z( zombie );
+        z.spawn( where );
+        z.set_hp( 0 );
+        offscreen::record_death( z, death );
+        restore_on_out_of_scope restore_monsters( std::move( om.monster_map ) );
+        restore_on_out_of_scope restore_schedule( std::move( om.offscreen_updates ) );
+        overmap_buffer.despawn_monster( z );
+        overmap_buffer.spawn_monster( z.pos_abs_sm(), false );
+        overmap_buffer.spawn_monster( z.pos_abs_sm(), false );
+        CHECK( om.monster_map.empty() );
+    }
+    int bodies = 0;
+    for( const item &body : here.i_at( square ) ) {
+        if( body.is_corpse() ) {
+            ++bodies;
+            CHECK( body.birthday() == death );
+        }
+    }
+    CHECK( bodies == 1 );
+}
+
+TEST_CASE( "offscreen_escape_into_already_loaded_neighbor", "[offscreen][overmap][survival]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    clear_map();
+    map &here = get_map();
+    const auto start = here.get_abs( tripoint_bub_ms( SEEX * 3 - 1, SEEY * 3 + 5, 0 ) );
+    const auto pos = project_to<coords::sm>( start );
+    overmap &om = overmap_buffer.get( project_to<coords::om>( pos.xy() ) );
+    restore_on_out_of_scope restore_monsters( std::move( om.monster_map ) );
+    restore_on_out_of_scope restore_schedule( std::move( om.offscreen_updates ) );
+    auto runner = make_shared_fast<npc>();
+    runner->normalize();
+    runner->setID( g->assign_npc_id(), false );
+    runner->spawn_at_precise( start );
+    runner->set_part_hp_cur( body_part_torso, 5 );
+    om.insert_npc( runner );
+    on_out_of_scope cleanup( [&]() {
+        om.erase_npc( runner->getID() );
+        offscreen::discard( pos );
+        offscreen::discard( pos + point::east );
+    } );
+    monster z( zombie );
+    z.spawn( start + point::west );
+    z.anger = 100;
+    overmap_buffer.despawn_monster( z );
+    calendar::turn += 4_seconds;
+    overmap_buffer.resume_submap( pos, remote_ground( pos ) );
+    REQUIRE( runner->pos_abs() == start + point::east );
+    CHECK( om.offscreen_updates.empty() );
+    calendar::turn += 1_hours;
+    offscreen::sync_option();
+    overmap_buffer.track_offscreen( runner->pos_abs_sm() );
+    REQUIRE( om.offscreen_updates.size() == 1 );
+    CHECK( om.offscreen_updates.begin()->second == calendar::turn );
+}
+
+TEST_CASE( "offscreen_encounters_share_a_clock_across_boundaries", "[offscreen][overmap]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    std::stringstream original;
+    JsonOut state( original );
+    offscreen::save( state );
+    offscreen::clear();
+    on_out_of_scope reset_events( [&]() {
+        const JsonValue value = json_loader::from_string( original.str() );
+        offscreen::load( value.get_object() );
+    } );
+    const tripoint_abs_sm base = get_map().get_abs_sub() + point( MAPSIZE + 10, 0 );
+    const tripoint_abs_ms origin = project_to<coords::ms>( base );
+    const tripoint_abs_ms player = origin - point( 200, 0 );
+    overmap &om = overmap_buffer.get( project_to<coords::om>( base.xy() ) );
+    restore_on_out_of_scope restore_monsters( std::move( om.monster_map ) );
+    restore_on_out_of_scope restore_schedule( std::move( om.offscreen_updates ) );
+    submap &left = remote_ground( base );
+    restore_on_out_of_scope restore_left( std::move( left ) );
+    left = submap();
+    left.set_all_ter( dirt.id() );
+    const tripoint_abs_ms start = origin + point( SEEX - 1, SEEY - 1 );
+    monster attacker( zombie );
+    attacker.spawn( start );
+    attacker.anger = 100;
+    attacker.on_unload();
+    overmap_buffer.despawn_monster( attacker );
+    const auto deploy = [&]( const tripoint_abs_ms &where ) {
+        monster target( zombie );
+        target.friendly = -1;
+        target.spawn( where );
+        target.on_unload();
+        overmap_buffer.despawn_monster( target );
+    };
+    const auto hp = [&]( const tripoint_abs_ms &where ) {
+        for( const auto &entry : om.monster_map ) {
+            if( entry.second.pos_abs() == where ) {
+                return entry.second.get_hp();
+            }
+        }
+        return -1;
+    };
+    SECTION( "save and restore a half-finished exchange and generation record" ) {
+        deploy( start + point::west );
+        const auto tile = project_to<coords::omt>( base );
+        offscreen::generated( tile, calendar::turn, 1U );
+        const int generated = offscreen::generation_turn( tile, 0 );
+        calendar::turn += 15_seconds;
+        overmap_buffer.resume_submap( base, left );
+        overmap_buffer.track_offscreen( base );
+        offscreen::generated( tile, calendar::turn, 3U );
+        std::stringstream metadata;
+        JsonOut writer( metadata );
+        overmap_buffer.serialize_overmap_global_state( writer );
+        std::stringstream save;
+        om.serialize( save );
+        auto restored = std::make_unique<overmap>( om.pos() );
+        restored->unserialize( save );
+        om.monster_map.swap( restored->monster_map );
+        om.offscreen_updates.swap( restored->offscreen_updates );
+        offscreen::clear();
+        const JsonValue value = json_loader::from_string( metadata.str() );
+        overmap_buffer.deserialize_overmap_global_state( value.get_object() );
+        CHECK( offscreen::generation_turn( tile, 0 ) == generated );
+        CHECK( offscreen::generation_turn( tile, 1 ) == to_turn<int>( calendar::turn ) );
+        calendar::turn += 15_seconds;
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::west ) == attacker.get_hp() - 4 );
+    }
+    SECTION( "disabled time freezes the remaining combat delay" ) {
+        deploy( start + point::west );
+        calendar::turn += 10_seconds;
+        {
+            override_option disabled( "OFFSCREEN_SIMULATION", "false" );
+            offscreen::sync_option();
+            calendar::turn += 6_hours;
+            overmap_buffer.process_offscreen( player );
+        }
+        offscreen::sync_option();
+        calendar::turn += 19_seconds;
+        overmap_buffer.resume_submap( base, left );
+        REQUIRE( hp( start + point::west ) == attacker.get_hp() );
+        overmap_buffer.track_offscreen( base );
+        calendar::turn += 1_seconds;
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::west ) == attacker.get_hp() - 4 );
+    }
+    SECTION( "background retains its backlog for handoff" ) {
+        deploy( start + point::west );
+        for( auto &entry : om.monster_map ) {
+            entry.second.set_hp( 1000 );
+        }
+        calendar::turn += 20_minutes;
+        overmap_buffer.process_offscreen( player );
+        CHECK( hp( start + point::west ) == 872 );
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::west ) == 840 );
+    }
+    SECTION( "a later arrival cannot be attacked retroactively" ) {
+        calendar::turn += 19_seconds;
+        submap &east = remote_ground( base + point::east );
+        restore_on_out_of_scope restore_east( std::move( east ) );
+        east = submap();
+        east.set_all_ter( dirt.id() );
+        deploy( start + point::east );
+        calendar::turn += 11_seconds;
+        overmap_buffer.process_offscreen( player );
+        CHECK( hp( start + point::east ) == attacker.get_hp() );
+    }
+    SECTION( "more than 32 rounds are not discarded on a long return" ) {
+        deploy( start + point::west );
+        for( auto &entry : om.monster_map ) {
+            entry.second.set_hp( 1000 );
+        }
+        calendar::turn += 20_minutes;
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::west ) == 840 );
+    }
+    SECTION( "diagonal contacts respect closed corners" ) {
+        submap &east = remote_ground( base + point::east );
+        submap &south = remote_ground( base + point::south );
+        submap &diagonal = remote_ground( base + point::south_east );
+        restore_on_out_of_scope restore_east( std::move( east ) );
+        restore_on_out_of_scope restore_south( std::move( south ) );
+        restore_on_out_of_scope restore_diagonal( std::move( diagonal ) );
+        east = submap();
+        south = submap();
+        diagonal = submap();
+        east.set_all_ter( solid.id() );
+        south.set_all_ter( solid.id() );
+        diagonal.set_all_ter( dirt.id() );
+        deploy( start + point::south_east );
+        SECTION( "open corner" ) {
+            east.set_ter( point_sm_ms( 0, SEEY - 1 ), dirt.id() );
+            calendar::turn += 30_seconds;
+            overmap_buffer.resume_submap( base, left );
+            CHECK( hp( start + point::south_east ) == attacker.get_hp() - 4 );
+        }
+        SECTION( "two walls" ) {
+            calendar::turn += 30_seconds;
+            overmap_buffer.resume_submap( base, left );
+            CHECK( hp( start + point::south_east ) == attacker.get_hp() );
+        }
+    }
+    SECTION( "moving the same opponent to another adjacent square cancels a queued hit" ) {
+        deploy( start + point::west );
+        calendar::turn += 29_seconds;
+        overmap_buffer.resume_submap( base, left );
+        for( auto &entry : om.monster_map ) {
+            if( entry.second.pos_abs() == start + point::west ) {
+                entry.second.spawn( start + point::north );
+            }
+        }
+        overmap_buffer.track_offscreen( base );
+        calendar::turn += 1_seconds;
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::north ) == attacker.get_hp() );
+        CHECK( hp( start ) == attacker.get_hp() );
+        overmap_buffer.track_offscreen( base );
+        calendar::turn += 29_seconds;
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::north ) == attacker.get_hp() - 4 );
+    }
+    SECTION( "crossing an edge and moving back cannot restore the first 29 seconds" ) {
+        submap &east = remote_ground( base + point::east );
+        restore_on_out_of_scope restore_east( std::move( east ) );
+        east = submap();
+        east.set_all_ter( dirt.id() );
+        deploy( start + point::west );
+        calendar::turn += 29_seconds;
+        overmap_buffer.resume_submap( base, left );
+        const auto relocate = [&]( const tripoint_abs_ms &dest ) {
+            const auto it = std::find_if( om.monster_map.begin(), om.monster_map.end(),
+            []( const auto &entry ) {
+                return entry.second.friendly == -1;
+            } );
+            REQUIRE( it != om.monster_map.end() );
+            monster moved = it->second;
+            om.monster_map.erase( it );
+            moved.spawn( dest );
+            overmap_buffer.despawn_monster( moved );
+            overmap_buffer.track_offscreen( base );
+        };
+        relocate( start + point::east );
+        calendar::turn += 1_seconds;
+        overmap_buffer.resume_submap( base, left );
+        overmap_buffer.resume_submap( base + point::east, east );
+        REQUIRE( hp( start ) == attacker.get_hp() );
+        REQUIRE( offscreen::progress( base, calendar::turn ).actions.size() == 1 );
+        relocate( start + point::west );
+        calendar::turn += 1_seconds;
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start ) == attacker.get_hp() );
+        CHECK( hp( start + point::west ) == attacker.get_hp() );
+    }
+    SECTION( "changing a target cancels an unfinished hit" ) {
+        deploy( start + point::west );
+        calendar::turn += 29_seconds;
+        overmap_buffer.resume_submap( base, left );
+        for( auto &entry : om.monster_map ) {
+            if( entry.second.friendly == -1 ) {
+                entry.second.friendly = 0;
+            }
+        }
+        overmap_buffer.track_offscreen( base );
+        calendar::turn += 1_seconds;
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::west ) == attacker.get_hp() );
+    }
+    SECTION( "two minutes on return are four exchanges, not one regional action" ) {
+        deploy( start + point::west );
+        calendar::turn += 120_seconds;
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::west ) == attacker.get_hp() - 16 );
+    }
+    SECTION( "repeated short returns neither lose time nor prepay an attack" ) {
+        deploy( start + point::west );
+        calendar::turn += 15_seconds;
+        overmap_buffer.resume_submap( base, left );
+        REQUIRE( hp( start + point::west ) == attacker.get_hp() );
+        overmap_buffer.track_offscreen( base );
+        calendar::turn += 15_seconds;
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::west ) == attacker.get_hp() - 4 );
+    }
+    SECTION( "a shared edge has a single exchange, even if both areas are due" ) {
+        submap &east = remote_ground( base + point::east );
+        restore_on_out_of_scope restore_east( std::move( east ) );
+        east = submap();
+        east.set_all_ter( dirt.id() );
+        deploy( start + point::east );
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        overmap_buffer.resume_submap( base + point::east, east );
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::east ) == attacker.get_hp() - 4 );
+    }
+    SECTION( "reloading the other side first does not matter" ) {
+        submap &east = remote_ground( base + point::east );
+        restore_on_out_of_scope restore_east( std::move( east ) );
+        east = submap();
+        east.set_all_ter( dirt.id() );
+        deploy( start + point::east );
+        calendar::turn += 60_seconds;
+        overmap_buffer.resume_submap( base + point::east, east );
+        overmap_buffer.resume_submap( base, left );
+        CHECK( hp( start + point::east ) == attacker.get_hp() - 8 );
+    }
+}
+
+TEST_CASE( "offscreen_contact_across_overmaps", "[offscreen][overmap]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    const point_abs_om next = project_to<coords::om>( get_map().get_abs_sub().xy() ) + point::east;
+    const tripoint_abs_sm to( project_to<coords::sm>( next ) + point( 0, 10 ), 0 );
+    const tripoint_abs_sm from = to + point::west;
+    overmap &first = overmap_buffer.get( next + point::west );
+    overmap &second = overmap_buffer.get( next );
+    restore_on_out_of_scope m1( std::move( first.monster_map ) );
+    restore_on_out_of_scope m2( std::move( second.monster_map ) );
+    restore_on_out_of_scope s1( std::move( first.offscreen_updates ) );
+    restore_on_out_of_scope s2( std::move( second.offscreen_updates ) );
+    submap &left = remote_ground( from );
+    submap &right = remote_ground( to );
+    restore_on_out_of_scope restore_left( std::move( left ) );
+    restore_on_out_of_scope restore_right( std::move( right ) );
+    left = submap();
+    right = submap();
+    left.set_all_ter( dirt.id() );
+    right.set_all_ter( dirt.id() );
+    const tripoint_abs_ms dest = project_to<coords::ms>( to ) + point( 0, 3 );
+    monster attacker( zombie );
+    attacker.spawn( dest + point::west );
+    attacker.anger = 100;
+    monster victim( zombie );
+    victim.spawn( dest );
+    victim.friendly = -1;
+    overmap_buffer.despawn_monster( attacker );
+    overmap_buffer.despawn_monster( victim );
+    calendar::turn += 30_seconds;
+    overmap_buffer.resume_submap( from, left );
+    overmap_buffer.resume_submap( to, right );
+    REQUIRE( second.monster_map.size() == 1 );
+    CHECK( second.monster_map.begin()->second.get_hp() == victim.get_hp() - 4 );
+    offscreen::discard( from );
+    offscreen::discard( to );
+}

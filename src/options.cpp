@@ -2805,6 +2805,10 @@ void options_manager::add_options_world_default()
     add_option_group( "world_default", Group( "misc_worlddef_opts", to_translation( "Misc options" ),
                       to_translation( "Miscellaneous options." ) ),
     [&]( const std::string & page_id ) {
+        add( "OFFSCREEN_SIMULATION", page_id, to_translation( "Simulate distant areas" ),
+             to_translation( "Continue simplified movement, combat and fire spread outside the reality bubble.  Creatures may die and buildings may burn while you are away." ),
+             true
+           );
         add( "WANDER_SPAWNS", page_id, to_translation( "Wandering hordes" ),
              to_translation( "If true, emulates zombie hordes.  Zombies can group together into hordes, which can wander around cities and will sometimes move towards noise.  Note: the current implementation does not properly respect obstacles, so hordes can appear to walk through walls under some circumstances.  Must reset world directory after changing for it to take effect." ),
              false

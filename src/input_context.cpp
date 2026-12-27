@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "action.h"
+#include "automation.h"
 #include "cata_imgui.h"
 #include "cata_utility.h"
 #include "catacharset.h"
@@ -439,15 +440,30 @@ const std::string &input_context::handle_input( const int timeout )
     }
     next_action.type = input_event_t::error;
     const std::string *result = &CATA_ERROR;
+    const bool poll_automation = automation::enabled() && inp_mngr.get_timeout() < 0;
+    if( poll_automation ) {
+        inp_mngr.set_timeout( 50 );
+    }
     while( true ) {
-
-        next_action = inp_mngr.get_input_event( preferred_keyboard_mode );
+        const std::string *remote = nullptr;
+        if( automation::enabled() ) {
+            next_action = input_event();
+            const automation::prompt prompt{ *this, category, registered_actions };
+            remote = automation::poll( prompt, next_action );
+        }
+        if( !remote && ( !automation::enabled() || next_action.type == input_event_t::error ) ) {
+            next_action = inp_mngr.get_input_event( preferred_keyboard_mode );
+        }
         if( next_action.type == input_event_t::timeout ) {
+            if( poll_automation ) {
+                continue;
+            }
             result = &TIMEOUT;
             break;
         }
 
-        const std::string &action = input_to_action( next_action );
+        // Named actions must also pass through help, language and coordinate handling.
+        const std::string &action = remote ? *remote : input_to_action( next_action );
 
         //Special global key to toggle language to english and back
         if( action == "toggle_language_to_en" ) {
@@ -469,7 +485,7 @@ const std::string &input_context::handle_input( const int timeout )
             && !handling_coordinate_input && action == CATA_ERROR ) {
             continue; // Ignore mouse movement.
         }
-        coordinate_input_received = true;
+        coordinate_input_received = !remote || next_action.type == input_event_t::mouse;
         coordinate = next_action.mouse_pos;
 
         if( action != CATA_ERROR ) {

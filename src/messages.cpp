@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <unordered_set>
 
+#include "automation.h"
 #include "cached_options.h"
 #include "calendar.h"
 #include "catacharset.h"
@@ -196,7 +197,12 @@ class messages_impl
             refresh_cooldown( m, flags );
             hide_message_in_cooldown( m );
 
-            if( coalesce_messages( m ) ) {
+            const bool grouped = coalesce_messages( m );
+            if( automation::enabled() && !m.cooldown_hidden ) {
+                automation::game_message( m.message, grouped ? messages.back().count : 1,
+                                          type == m_warning || type == m_bad );
+            }
+            if( grouped ) {
                 return;
             }
 
