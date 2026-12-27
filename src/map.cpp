@@ -1,4 +1,5 @@
 #include "map.h"
+#include "animal_habitat.h"
 
 #include <algorithm>
 #include <array>
@@ -8454,7 +8455,7 @@ void map::grow_plant( const tripoint_bub_ms &p )
 void map::restock_fruits( const tripoint_bub_ms &p, const time_duration &time_since_last_actualize )
 {
     const ter_t &ter = this->ter( p ).obj();
-    if( !ter.has_flag( ter_furn_flag::TFLAG_HARVESTED ) ) {
+    if( !ter.has_flag( ter_furn_flag::TFLAG_HARVESTED ) || animal_habitat::pending( get_abs( p ) ) ) {
         return; // Already harvestable. Do nothing.
     }
     // Make it harvestable again if the last actualization was during a different season or year.

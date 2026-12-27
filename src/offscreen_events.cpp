@@ -1,4 +1,5 @@
 #include "offscreen_events.h"
+#include "animal_habitat.h"
 #include "offscreen_history.h"
 #include "offscreen_settlement.h"
 
@@ -67,6 +68,7 @@ void clear()
     world = timeline();
     history::clear();
     settlement::clear();
+    animal_habitat::clear();
 }
 
 std::string identity( monster &mon )
@@ -192,6 +194,7 @@ void save( JsonOut &out )
     out.member( "history" );
     history::save( out );
     settlement::save( out );
+    animal_habitat::save( out );
     out.member( "clocks" );
     out.start_array();
     for( const auto &[pos, c] : world.clocks ) {
@@ -240,6 +243,9 @@ void load( const JsonObject &obj )
         history::load( obj.get_object( "history" ) );
     }
     settlement::load( obj );
+    if( obj.has_array( "animal_ranges" ) ) {
+        animal_habitat::load( obj );
+    }
     world.serial = obj.get_int( "serial" );
     world.paused_at = obj.get_int( "paused" );
     for( JsonArray pair : obj.get_array( "pauses" ) ) {

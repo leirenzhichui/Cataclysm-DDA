@@ -57,6 +57,7 @@
 #include "options.h"
 #include "output.h"
 #include "offscreen_events.h"
+#include "animal_habitat.h"
 #include "overmap_ui.h"
 #include "overmapbuffer.h"
 #include "pimpl.h"
@@ -681,6 +682,7 @@ bool do_turn()
     // consider a stripped down cache just for monsters.
     m.build_map_cache( levz, true );
     monmove();
+    animal_habitat::tick( m );
     if( calendar::once_every( time_between_npc_OM_moves ) ) {
         overmap_npc_move();
     }

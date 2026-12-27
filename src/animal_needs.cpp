@@ -1,4 +1,5 @@
 #include "animal_needs.h"
+#include "animal_habitat.h"
 
 #include <algorithm>
 #include <array>
@@ -41,6 +42,7 @@ constexpr char phase[] = "__animal_seconds";
 constexpr char stomach[] = "__animal_meals";
 constexpr char fat[] = "__animal_reserve";
 constexpr char stamp[] = "__animal_local";
+constexpr char wild_meals[] = "__animal_wild_meals";
 constexpr char bitten[] = "__animal_eaten";
 const species_id mammal( "MAMMAL" );
 const species_id bird( "BIRD" );
@@ -108,7 +110,9 @@ void meal( monster &mon, time_point when, const std::string &effect, const std::
     const int limit = capacity( mon );
     mon.set_value( stomach, std::min( 4, read( mon, stomach, 4 ) + 2 ) );
     mon.set_value( fat, std::min( limit, read( mon, fat, limit ) + 1 ) );
-    event( mon, effect, food, when );
+    if( !effect.empty() ) {
+        event( mon, effect, food, when );
+    }
 }
 
 bool hungry( const monster &mon )
@@ -178,7 +182,8 @@ source inspect_tile( monster &mon, submap &sm, const point_sm_ms &pt, const trip
           mon.type->special_attacks.count( "GRAZE" ) ) &&
         ter.has_flag( ter_furn_flag::TFLAG_GRAZABLE ) &&
         !ter.has_flag( ter_furn_flag::TFLAG_GRAZER_INEDIBLE ) &&
-        !ter.transforms_into.is_null() && ter.transforms_into != ter.id ) {
+        !ter.transforms_into.is_null() && ter.transforms_into != ter.id &&
+        !animal_habitat::protected_grass( pos ) ) {
         return { nullptr, true };
     }
     return {};
@@ -231,11 +236,8 @@ std::optional<tripoint_abs_ms> forage( monster &mon, submap *remote,
                 return cur.first;
             }
             if( src.grass ) {
-                const auto next = sm->get_ter( pt )->transforms_into.id();
-                if( local ) {
-                    get_map().ter_set( get_map().get_bub( cur.pos ), next );
-                } else {
-                    sm->set_ter( pt, next );
+                if( !animal_habitat::graze( *sm, cur.pos, when, local ) ) {
+                    continue;
                 }
                 meal( mon, when, "grazed", "吃草" );
             } else {
@@ -268,12 +270,26 @@ std::optional<tripoint_abs_ms> forage( monster &mon, submap *remote,
     return std::nullopt;
 }
 
+bool natural_meal( monster &mon, submap &sm, time_point when, bool local )
+{
+    animal_habitat::grow( mon.pos_abs_sm(), sm, when, local );
+    if( restricted( mon ) || classify( mon ) == diet::carnivore ||
+        !animal_habitat::feed( mon, sm, when, local ) ) {
+        return false;
+    }
+    const int eaten = read( mon, wild_meals, 0 ) + 1;
+    mon.set_value( wild_meals, eaten );
+    // Record the first meal and each hundredth. Keep the exact count on the animal.
+    meal( mon, when, eaten == 1 || eaten % 100 == 0 ? "wild_food" : "", "采食天然食物" );
+    return true;
+}
+
 bool digest( monster &mon, time_point end )
 {
     const int meals = read( mon, stomach, 4 );
     if( meals > 0 ) {
         mon.set_value( stomach, meals - 1 );
-        if( meals == 3 ) {
+        if( meals == 3 && !mon.maybe_get_value( wild_meals ) ) {
             event( mon, "animal_hungry", "开始觅食", end );
         }
     } else {
@@ -288,6 +304,11 @@ bool digest( monster &mon, time_point end )
     return true;
 }
 } // namespace
+
+int natural_meals( const monster &mon )
+{
+    return read( mon, wild_meals, 0 );
+}
 
 status inspect( const monster &mon )
 {
@@ -382,7 +403,10 @@ void local_turn( monster &mon, bool leaving )
             return;
         }
         if( hungry( mon ) ) {
-            forage( mon, nullptr, nullptr, when, false );
+            submap *sm = MAPBUFFER.lookup_submap( mon.pos_abs_sm() );
+            if( !sm || !natural_meal( mon, *sm, when, true ) ) {
+                forage( mon, nullptr, nullptr, when, false );
+            }
         }
     }
 }
@@ -455,6 +479,9 @@ bool remote_turn( monster &mon, int seconds, time_point end, submap &sm,
         approaching = false;
     }
     if( !danger && hungry( mon ) && total % search == 0 ) {
+        if( total >= shift && natural_meal( mon, sm, end, false ) ) {
+            return true;
+        }
         const auto next = forage( mon, &sm, &occupied, end, true );
         if( next ) {
             step = *next;

@@ -49,6 +49,7 @@
 #include "iuse_actor.h"
 #include "line.h"
 #include "map.h"
+#include "mapbuffer.h"
 #include "map_iterator.h"
 #include "map_scale_constants.h"
 #include "mapdata.h"
@@ -61,6 +62,7 @@
 #include "mission.h"
 #include "monfaction.h"
 #include "animal_needs.h"
+#include "animal_habitat.h"
 #include "monster.h"
 #include "mtype.h"
 #include "output.h"
@@ -568,7 +570,16 @@ bool mattack::graze( monster *z )
             return true;
         }
         if( here.has_flag( ter_furn_flag::TFLAG_GRAZABLE, p ) ) {
-            here.ter_set( p, here.get_ter_transforms_into( p ) );
+            if( needs.kind == animal_needs::diet::none ) {
+                here.ter_set( p, here.get_ter_transforms_into( p ) );
+                return true;
+            }
+            const auto at = here.get_abs( p );
+            submap *sm = MAPBUFFER.lookup_submap( project_to<coords::sm>( at ) );
+            if( !sm || animal_habitat::protected_grass( at ) ||
+                !animal_habitat::graze( *sm, at, calendar::turn, true ) ) {
+                continue;
+            }
             animal_needs::fed( *z, calendar::turn );
             return true;
         }

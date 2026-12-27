@@ -1,0 +1,401 @@
+#include "animal_habitat.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <map>
+#include <string>
+
+#include "field.h"
+#include "field_type.h"
+#include "json.h"
+#include "map.h"
+#include "mapbuffer.h"
+#include "map_scale_constants.h"
+#include "mapdata.h"
+#include "monster.h"
+#include "mtype.h"
+#include "offscreen_region.h"
+#include "offscreen_wilderness.h"
+#include "options.h"
+#include "point.h"
+#include "submap.h"
+#include "trap.h"
+#include "type_id.h"
+#include "vehicle.h"
+
+namespace animal_habitat
+{
+namespace
+{
+// Stock is stored in tenths of a summer second. Split at season boundaries,
+// not player visits, so short steps and a long catch-up earn the same credit.
+constexpr int portion = 86400 * 10;
+constexpr int stage = 7 * portion;
+const std::array<ter_str_id, 4> grasses = { ter_str_id( "t_grass_grazed" ),
+          ter_str_id( "t_grass" ), ter_str_id( "t_grass_long" ), ter_str_id( "t_grass_tall" )
+};
+struct patch {
+    int level;
+    int original;
+    int since;
+    int credit;
+};
+struct range {
+    int stock = 0;
+    int rate = 0;
+    int last = -1;
+    int meals = 0;
+    int restored = 0;
+    std::map<int, patch> patches;
+    // The profile is read from the loaded overmap, never generated for this query.
+    int checked = -1;
+};
+std::map<tripoint_abs_sm, range> ranges;
+int last_tick = -1;
+
+int index( const tripoint_abs_ms &at )
+{
+    const point_sm_ms p = project_remain<coords::sm>( at.xy() ).remainder;
+    return p.y() * SEEX + p.x();
+}
+
+int64_t growth( int start, int end )
+{
+    const int length = to_turns<int>( calendar::season_length() );
+    int64_t total = 0;
+    while( start < end ) {
+        const int step = std::min( end - start, length - start % length );
+        const season_type season = season_of_year( time_point( start ) );
+        total += static_cast<int64_t>( step ) * ( season == SPRING ? 15 :
+                 season == SUMMER ? 10 : season == AUTUMN ? 6 : 1 );
+        start += step;
+    }
+    return total;
+}
+
+int rate_at( const tripoint_abs_sm &key )
+{
+    const auto loc = offscreen::region::inspect( project_to<coords::omt>( key ) );
+    if( !loc.type.attributes.anomaly.empty() || loc.type.source != "dda" ) {
+        return 0;
+    }
+    // A few grave pits do not sterilise the rest of a field. Only count
+    // reachable natural ground, and retain the exclusion for anomalies.
+    if( loc.extra == "mx_mass_grave" && loc.type.terrain == "field" && loc.special.empty() ) {
+        return 3;
+    }
+    if( !loc.extra.empty() ) {
+        return 0;
+    }
+    if( ( loc.type.terrain == "meadow_core" || loc.type.terrain == "meadow_end" ) &&
+        ( loc.special.empty() || loc.special == "meadow_mutable" ) ) {
+        return 4;
+    }
+    const std::string name = offscreen::wild::habitat( loc );
+    if( name == "field" || name == "farm" || name == "forest" || name == "forest_thick" ||
+        name == "forest_trail" ) {
+        return 4;
+    }
+    return name == "wetland" || name == "shore" ? 3 : 0;
+}
+
+int capacity( int rate )
+{
+    return rate * 84 * portion;
+}
+
+void replenish( range &r, int now )
+{
+    if( r.last < 0 || now <= r.last ) {
+        return;
+    }
+    r.stock = std::min<int64_t>( capacity( r.rate ), r.stock + growth( r.last, now ) * r.rate );
+    r.last = now;
+}
+
+void change( submap &sm, const tripoint_abs_ms &pos, const ter_id &terrain, bool local )
+{
+    if( local ) {
+        map &here = get_map();
+        here.ter_set( here.get_bub( pos ), terrain );
+    } else {
+        sm.set_ter( project_remain<coords::sm>( pos.xy() ).remainder, terrain );
+    }
+}
+
+bool clear_surface( const submap &sm, const point_sm_ms &p )
+{
+    if( sm.get_furn( p ) != furn_str_id::NULL_ID().id() || sm.get_trap( p ) != tr_null ) {
+        return false;
+    }
+    const field &effects = sm.get_field( p );
+    return std::none_of( effects.begin(), effects.end(), []( const auto &entry ) {
+        return entry.first == fd_fire || entry.second.is_dangerous();
+    } );
+}
+} // namespace
+
+bool open_range( const monster &mon, const submap &sm )
+{
+    if( mon.posz() != 0 || mon.friendly != 0 || mon.is_pet() || sm.camp ||
+        !sm.vehicles.empty() || !sm.partial_constructions.empty() ||
+        mon.type->default_faction.str() == "herbivore_domestic" ) {
+        return false;
+    }
+    // A closed pen in a forest must not draw on grass outside its walls.
+    // Require a continuous natural corridor across the current submap.
+    std::array<bool, SEEX * SEEY> seen{};
+    std::array<int, SEEX * SEEY> queue{};
+    int count = 0;
+    int cover = 0;
+    int edges = 0;
+    const auto add = [&]( int i ) {
+        if( !seen[i] ) {
+            seen[i] = true;
+            queue[count++] = i;
+        }
+    };
+    add( index( mon.pos_abs() ) );
+    for( int n = 0; n < count; ++n ) {
+        const int i = queue[n];
+        const int x = i % SEEX;
+        const int y = i / SEEX;
+        const point_sm_ms p( x, y );
+        const ter_t &ter = sm.get_ter( p ).obj();
+        if( ter.movecost <= 0 || !ter.has_flag( ter_furn_flag::TFLAG_DIGGABLE ) ||
+            ter.has_flag( ter_furn_flag::TFLAG_INDOORS ) || !clear_surface( sm, p ) ) {
+            continue;
+        }
+        if( ter.has_flag( ter_furn_flag::TFLAG_GRAZABLE ) ) {
+            ++cover;
+        }
+        edges |= ( x == 0 ? 1 : 0 ) | ( x == SEEX - 1 ? 2 : 0 ) |
+                 ( y == 0 ? 4 : 0 ) | ( y == SEEY - 1 ? 8 : 0 );
+        if( cover >= 24 && ( ( edges & 3 ) == 3 || ( edges & 12 ) == 12 ) ) {
+            return true;
+        }
+        if( x > 0 ) {
+            add( i - 1 );
+        }
+        if( x < SEEX - 1 ) {
+            add( i + 1 );
+        }
+        if( y > 0 ) {
+            add( i - SEEX );
+        }
+        if( y < SEEY - 1 ) {
+            add( i + SEEX );
+        }
+    }
+    return false;
+}
+
+bool graze( submap &sm, const tripoint_abs_ms &at, time_point when, bool local )
+{
+    const auto key = project_to<coords::sm>( at );
+    const auto p = project_remain<coords::sm>( at.xy() ).remainder;
+    const ter_id old = sm.get_ter( p );
+    const auto next = old->transforms_into;
+    if( next.is_null() || !next.is_valid() || next == old.id() ) {
+        return false;
+    }
+    // Only restore known natural grasses, never infer a mod's succession rules.
+    for( int i = 1; i <= 3; ++i ) {
+        if( at.z() == 0 && old == grasses[i] && next == grasses[i - 1] ) {
+            auto &marks = ranges[key].patches;
+            const int cell = index( at );
+            const auto prev = marks.find( cell );
+            const int original = prev != marks.end() && prev->second.level == i ?
+                                 prev->second.original : i;
+            marks[cell] = { i - 1, original, to_turn<int>( when ), 0 };
+            break;
+        }
+    }
+    change( sm, at, next.id(), local );
+    return true;
+}
+
+void grow( const tripoint_abs_sm &key, submap &sm, time_point when, bool local )
+{
+    auto found = ranges.find( key );
+    if( found == ranges.end() || !get_option<bool>( "OFFSCREEN_ANIMAL_NEEDS" ) ) {
+        return;
+    }
+    range &r = found->second;
+    const int now = to_turn<int>( when );
+    replenish( r, now );
+    for( auto it = r.patches.begin(); it != r.patches.end(); ) {
+        patch &mark = it->second;
+        if( now <= mark.since ) {
+            ++it;
+            continue;
+        }
+        const point_sm_ms p( it->first % SEEX, it->first / SEEX );
+        if( sm.get_ter( p ) != grasses[mark.level] || !clear_surface( sm, p ) ||
+            !sm.partial_constructions.empty() || !sm.vehicles.empty() ) {
+            it = r.patches.erase( it );
+            continue;
+        }
+        const int64_t credit = mark.credit + growth( mark.since, now );
+        mark.since = now;
+        mark.credit = credit % stage;
+        if( credit >= stage ) {
+            mark.level = std::min<int64_t>( mark.original, mark.level + credit / stage );
+            const auto at = project_to<coords::ms>( key ) + point( p.x(), p.y() );
+            change( sm, at, grasses[mark.level].id(), local );
+        }
+        if( mark.level == mark.original ) {
+            ++r.restored;
+            it = r.patches.erase( it );
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool feed( const monster &mon, submap &sm, time_point when, bool local )
+{
+    const auto key = mon.pos_abs_sm();
+    if( !open_range( mon, sm ) ) {
+        return false;
+    }
+    auto found = ranges.find( key );
+    const int check = to_turn<int>( calendar::turn );
+    if( found == ranges.end() || found->second.checked != check ) {
+        const int rate = rate_at( key );
+        if( !rate ) {
+            if( found != ranges.end() ) {
+                found->second.stock = 0;
+                found->second.rate = 0;
+            }
+            return false;
+        }
+        range &r = ranges[key];
+        r.checked = check;
+        if( r.last < 0 ) {
+            r.stock = capacity( rate );
+            r.last = to_turn<int>( when );
+        }
+        r.rate = rate;
+        r.stock = std::min( r.stock, capacity( rate ) );
+        found = ranges.find( key );
+    }
+    range &r = found->second;
+    const int cost = mon.get_size() >= creature_size::large ? 2 * portion : portion;
+    replenish( r, to_turn<int>( when ) );
+    if( r.stock < cost ) {
+        return false;
+    }
+    r.stock -= cost;
+    ++r.meals;
+    // A visible trace represents an actual meal. Do not debit a second meal.
+    if( r.meals % 14 == 0 && r.patches.size() < 4 ) {
+        const auto at = mon.pos_abs();
+        const auto p = project_remain<coords::sm>( at.xy() ).remainder;
+        if( sm.get_ter( p ) == grasses[1] && clear_surface( sm, p ) ) {
+            graze( sm, at, when, local );
+        }
+    }
+    return true;
+}
+
+bool protected_grass( const tripoint_abs_ms &at )
+{
+    const auto it = ranges.find( project_to<coords::sm>( at ) );
+    return it != ranges.end() && it->second.rate > 0 && it->second.patches.size() >= 8;
+}
+
+bool pending( const tripoint_abs_ms &at )
+{
+    const auto it = ranges.find( project_to<coords::sm>( at ) );
+    return it != ranges.end() && it->second.patches.count( index( at ) ) &&
+           get_option<bool>( "OFFSCREEN_ANIMAL_NEEDS" );
+}
+
+void tick( map &here )
+{
+    const int hour = to_turn<int>( calendar::turn ) / 3600;
+    if( ranges.empty() || last_tick == hour ) {
+        return;
+    }
+    last_tick = hour;
+    const auto origin = here.get_abs_sub();
+    for( int y = 0; y < MAPSIZE; ++y ) {
+        for( int x = 0; x < MAPSIZE; ++x ) {
+            const tripoint_abs_sm key( origin.xy() + point( x, y ), 0 );
+            if( ranges.count( key ) ) {
+                const auto at = project_to<coords::ms>( key );
+                if( here.inbounds( at ) ) {
+                    if( submap *sm = MAPBUFFER.lookup_submap( key ) ) {
+                        grow( key, *sm, calendar::turn, true );
+                    }
+                }
+            }
+        }
+    }
+}
+
+observation inspect( const tripoint_abs_sm &key )
+{
+    const auto found = ranges.find( key );
+    if( found == ranges.end() ) {
+        return {};
+    }
+    const range &r = found->second;
+    return { r.stock / portion, capacity( r.rate ) / portion, r.meals,
+             static_cast<int>( r.patches.size() ), r.restored };
+}
+
+void clear()
+{
+    ranges.clear();
+    last_tick = -1;
+}
+
+void save( JsonOut &out )
+{
+    out.member( "animal_ranges" );
+    out.start_array();
+    for( const auto &[key, r] : ranges ) {
+        out.start_object();
+        out.member( "pos", key );
+        out.member( "stock", r.stock );
+        out.member( "rate", r.rate );
+        out.member( "last", r.last );
+        out.member( "meals", r.meals );
+        out.member( "restored", r.restored );
+        out.member( "grass" );
+        out.start_array();
+        for( const auto &[cell, p] : r.patches ) {
+            out.write( std::array<int, 5>{ cell, p.level, p.original, p.since, p.credit } );
+        }
+        out.end_array();
+        out.end_object();
+    }
+    out.end_array();
+}
+
+void load( const JsonObject &obj )
+{
+    for( JsonObject entry : obj.get_array( "animal_ranges" ) ) {
+        tripoint_abs_sm pos;
+        entry.read( "pos", pos );
+        range &r = ranges[pos];
+        r.rate = std::clamp( entry.get_int( "rate" ), 0, 4 );
+        r.stock = std::clamp( entry.get_int( "stock" ), 0, capacity( r.rate ) );
+        r.last = std::max( -1, entry.get_int( "last" ) );
+        r.meals = entry.get_int( "meals" );
+        r.restored = entry.get_int( "restored" );
+        for( JsonArray row : entry.get_array( "grass" ) ) {
+            const int cell = row.get_int( 0 );
+            const int level = row.get_int( 1 );
+            const int original = row.get_int( 2 );
+            if( cell >= 0 && cell < SEEX * SEEY && level >= 0 && level < original && original <= 3 ) {
+                r.patches[cell] = { level, original, std::max( 0, row.get_int( 3 ) ),
+                                    std::clamp( row.get_int( 4 ), 0, stage - 1 ) };
+            }
+        }
+    }
+}
+} // namespace animal_habitat

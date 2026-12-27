@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "animal_needs.h"
+#include "animal_habitat.h"
 #include "automation_telemetry.h"
 #include "automation_watch.h"
 #include "bodypart.h"
@@ -2038,6 +2039,7 @@ void overmapbuffer::resume_submap( const tripoint_abs_sm &pos, submap &sm )
     auto &pending = om->offscreen_updates;
     const auto it = pending.find( key );
     if( it == pending.end() ) {
+        animal_habitat::grow( pos, sm, calendar::turn, false );
         offscreen::wild::resume( pos, sm );
         offscreen::anomaly::resume( pos, sm );
         return;
@@ -2049,6 +2051,7 @@ void overmapbuffer::resume_submap( const tripoint_abs_sm &pos, submap &sm )
         simulate( *this, *om, key, sm, it->second, calendar::turn, regional_tick, nullptr );
     }
     pending.erase( key );
+    animal_habitat::grow( pos, sm, calendar::turn, false );
     offscreen::wild::resume( pos, sm );
     offscreen::anomaly::resume( pos, sm );
     offscreen::release( pos );
