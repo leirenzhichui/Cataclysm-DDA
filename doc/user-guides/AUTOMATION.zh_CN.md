@@ -108,6 +108,10 @@ python tools/cdda_automation.py --port 18889 read-log
 
 P3.2 支持 `evac_waves`、`evac_buildings` 和 `evac_removed`，分别统计本用例已落地的撤离波次、每波实际搜索的建筑数合计、撤离带走的堆数。同一城心和日期计一波，同一波内按建筑原点去重。撤离带走量包含在 `history_removed` 内。第七页的“计划”只表示已预留机会，实际物资以地块回执为准。
 
+P3.3 可用 `region` 查看当前地块的 `wild` 记录，或读指令日志第七页。报告新增 `荒野变化.csv`。检查项 `wild_tracks`、`wild_burned`、`wild_original`、`wild_recovered`、`wild_cancelled`、`wild_animal` 分别累计本次用例的踩踏、新烧损、原版烧迹、恢复、取消和动物生成点避让。地区页则保留该地块跨用例的历史。
+
+仅在测试存档中使用 `wildfire`。先用 `case-start` 开始用例，在地表原野的正常操作界面运行 `python tools/cdda_automation.py --port 18889 wildfire inspect`。它返回本大地图格内距玩家至少 5 格的空草灌坐标。将返回的三个绝对坐标依次代入 `wildfire ignite X Y Z`。核对 `burning` 后可用 `wildfire extinguish X Y Z` 扑灭这一格。命令会真实改变测试存档，不会清除其他火源。刚灭火的格子若仍有残留场，等一回合再检查。CLI 自动附带当前会话，离开用例或位置无效时拒绝修改。
+
 P3 的地点历史显示在“后台模拟”页。开始测试后靠近未访问地点，查看“地点历史.csv”中的生成时间、结算时间、建筑原点、逐次来访和迁出清单。多格建筑按地块统计，来访次数不能作为独立人数。可断言 `history_sites`、`history_skipped`、`history_days`（最大有效天数）、`history_visits`、`history_eligible`、`history_removed`、`history_broken`、`history_opened`、`history_moved`。不带标记前缀的 `gap`、`overlap` 统计整个用例中记录的区域时间，至少需要一次重新载入。重访同一片完整覆盖的区域，应检查 `history_sites=0` 并比对首次保存的历史记录。
 
 P2 的射击记录含起止坐标、耗弹和射后余弹。未命中仍计一次射击。跟踪页单独显示撤退、追击、脱离接触及遗体放置。遗体内物品数包括嵌套物品。物品去向和重复加载仍应用存档交叉核对。未观察到遗体或脱离时，不推断死亡或逃脱。
