@@ -109,6 +109,17 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertIn("apple", rows[-1]["迁出物资"])
 
+    def test_town_counts_each_source_and_building_once(self):
+        self.send("start", "相邻分区", checks=["evac_waves=1", "evac_buildings=2", "evac_removed=3"])
+        for x in (0, 0, 1):
+            self.send("history", "搜寻", status="applied", days=100, visits=1, eligible=2, removed=1,
+                      broken=0, opened=0, moved=0, anchor=[x, 0, 0],
+                      evacuations=[dict(origin=[2, 1, 0], minute=4330, removed=1, status="applied")])
+        self.send("end")
+        pages = self.pages()
+        self.assertIn("通过 3 项", pages["测试报告"])
+        self.assertIn("撤离 1 波", pages["后台模拟"])
+
     def test_remains_and_disengagement(self):
         self.send("start", "撤出后重访", checks=["B.escaped=1", "C.bodies=1", "retreats=0"])
         self.send("target", slot="B", inside=False, dead=False)

@@ -31,12 +31,14 @@ PERF_FIELDS = {
 }
 PHASE = {"background": "后台", "catch_up": "补算", "register": "登记", "resume": "载入"}
 HISTORY_FIELDS = {
+    "evacuations": "撤离来源、路线与实取",
     "pos": "地块", "anchor": "建筑原点", "terrain": "地形", "status": "处理结果",
     "generated": "生成秒", "through": "结算秒", "days": "历史天数", "visits": "来访次数",
     "eligible": "可取堆数", "removed": "带走堆数", "broken": "破窗", "opened": "开门",
     "moved": "移位生成点", "events": "逐次来访（天、带走、破窗、开门、移位）", "cargo": "迁出物资",
 }
 HISTORY_METRICS = {
+    "evac_waves": "撤离波次", "evac_buildings": "撤离搜寻建筑", "evac_removed": "撤离带走堆数",
     "history_sites": "初访结算地块", "history_skipped": "保留原状地块", "history_visits": "地块来访次数",
     "history_removed": "带走堆数", "history_broken": "破窗数", "history_opened": "开门数",
     "history_moved": "移位生成点数", "history_eligible": "可取堆数", "history_days": "最大历史天数",
@@ -128,6 +130,8 @@ class _Case:
         self.latest = {}
         self.previous = {}
         self.first_fire = {}
+        self.evac_waves = set()
+        self.evac_buildings = set()
         self.count = Counter()
         self.totals = Counter()
         self.perf = {}
@@ -290,6 +294,15 @@ class _Case:
                 name, page = "地点历史.csv", "后台模拟"
                 if row["status"] == "applied":
                     self.values["history_sites"] += 1
+                    for wave in row.get("evacuations", []):
+                        if wave["status"] != "applied":
+                            continue
+                        key = (tuple(wave["origin"]), wave["minute"] // 1440)
+                        self.evac_waves.add(key)
+                        self.evac_buildings.add((key, tuple(row["anchor"])))
+                        self.values["evac_removed"] += wave["removed"]
+                    self.values["evac_waves"] = len(self.evac_waves)
+                    self.values["evac_buildings"] = len(self.evac_buildings)
                     self.values["history_days"] = max(row["days"], self.values["history_days"])
                     for field in ("visits", "eligible", "removed", "broken", "opened", "moved"):
                         self.values["history_" + field] += row[field]
@@ -375,6 +388,9 @@ class _Case:
             history = ("地点历史  最长 {history_days} 天  ·  结算 {history_sites} 块  ·  跳过 {history_skipped} 块\n"
                        "来访 {history_visits} 次  ·  带走 {history_removed}/{history_eligible} 堆"
                        "  ·  破窗 {history_broken}  ·  开门 {history_opened}  ·  移位 {history_moved}\n").format(**self.values)
+        if self.evac_waves:
+            history += ("其中城镇撤离 {evac_waves} 波  ·  搜寻 {evac_buildings} 栋"
+                        "  ·  带走 {evac_removed} 堆\n").format(**self.values)
         return history + (f"后台 {self.count['background']} 次  ·  补算 {self.count['catch_up']} 次\n"
                 f"累计区域时间  后台 {self.totals['background']} 秒  ·  补算 {self.totals['catch_up']} 秒\n"
                 f"已发现遗漏 {self.totals['gap']} 秒  ·  重复 {self.totals['overlap']} 秒")

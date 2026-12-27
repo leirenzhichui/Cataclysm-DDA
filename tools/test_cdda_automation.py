@@ -40,6 +40,16 @@ class DebugLog(unittest.TestCase):
         self.assertIn("带走 1/3 堆", region_text(sample))
         self.assertIn("第 10 天结算", region_text(sample))
 
+        sample.update(anchor=[1, 3, 0], evacuations=[dict(
+            origin=[0, 0, 0], minute=4400, removed=1, limit=4, status="applied", blocked=2, late=2,
+            expired=3, stops=[dict(path=[[1, 0, 0]], entrance=[1, 3, 0], anchor=[1, 3, 0],
+                                   minutes=80, delay=20)])])
+        sample["profile"] = "roadside_gas"
+        text = region_text(sample)
+        self.assertIn("沿路加油站", text)
+        for label in ("城镇撤离", "本格带走 1 堆，上限 4 堆", "途中发现  东", "失效 3", "含折返 20", "沿路"):
+            self.assertIn(label, text)
+
     def test_input_labels(self):
         self.assertEqual(describe("do:换弹"), "换弹")
         self.assertEqual(describe("choose:等待"), "选择 等待")

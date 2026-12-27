@@ -110,7 +110,9 @@ def region_text(r):
     status = r.get("status")
     guard = guards.get(r.get("guard"))
     city = r.get("city") or r.get("city_key") or "城镇范围外"
-    lines = [f"{r['name']}  ·  {names.get(r.get('base'), '未知类型')}  ·  有效历史 {r['age']} 天",
+    label = {"roadside_gas": "沿路加油站", "roadside_farm": "沿路农舍"}.get(
+        r.get("profile"), names.get(r.get("base"), "未知类型"))
+    lines = [f"{r['name']}  ·  {label}  ·  有效历史 {r['age']} 天",
              f"地块 {coords('pos')}    建筑原点 {coords('anchor')}",
              f"{city}    街区 {coords('block')}    区域 {coords('sector')}",
              f"地形 {r['terrain']}  ·  来源 {mod('source')}",
@@ -122,6 +124,27 @@ def region_text(r):
     lines += ["", "首访历史  ·  " + statuses.get(status, "无可追溯记录")]
     if status == "applied":
         lines.append(f"✓ 第 {r['days']} 天结算  ·  来访 {r['visits']} 次  ·  带走 {r['removed']}/{r['eligible']} 堆")
+    if not r.get("town_enabled", True):
+        lines.append("… 城镇撤离模拟已关闭")
+    for wave in r.get("evacuations", []):
+        def point(p):
+            return f"({p[0]}, {p[1]})"
+        def directions(mask):
+            return "、".join(d for i, d in enumerate("北东南西") if mask & (1 << i))
+        day, minutes = divmod(wave["minute"], 1440)
+        status = {"early": "玩家先到，取消", "interrupted": "通路或入口变化，取消",
+                  "quota": "本分区无额度", "applied": "已结算"}.get(wave["status"], "待核实")
+        lines += ["", f"城镇撤离 · 推演  {point(wave['origin'])} 出发  ·  {status}",
+                  f"第 {day} 天出发后 {minutes} 分钟  ·  本格带走 {wave['removed']} 堆，上限 {wave['limit']} 堆",
+                  f"全镇分配 {len(wave.get('stops', []))}/4 次搜索  ·  失效 {wave.get('expired', 0)} 次"]
+        if wave.get("blocked"):
+            lines.append(f"路线中断  {directions(wave['blocked'])}  ·  途中发现  {directions(wave.get('late', 0)) or '无'}")
+        for stop in wave.get("stops", []):
+            current = stop["anchor"] == r.get("anchor")
+            delay = f"（含折返 {stop['delay']} 分钟）" if stop["delay"] else ""
+            lines.append(f"{'本楼' if current else '计划'}  {point(stop['entrance'])}  ·  +{stop['minutes']} 分钟{delay}")
+            if current:
+                lines.append("沿路  " + " → ".join(point(p) for p in stop["path"]))
     if r.get("legacy"):
         lines.append("… 旧版记录，保留已发生的结果")
     lines.append(f"已登记地块  建筑 {r.get('building_sites', 0)}  /  街区 {r['block_sites']}  /  "
