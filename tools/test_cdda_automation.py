@@ -55,6 +55,8 @@ class DebugLog(unittest.TestCase):
                                 remaining=1, cancelled=1, animals=1, marks=[[1, 3, 4365, 0]]))
         for label in ("林地", "踩踏 3 格", "待恢复 1 格", "取消 1 格", "(1,3)"):
             self.assertIn(label, region_text(sample))
+        self.assertIn("守卫", describe("encounter:gunfire:(4, 3, 0)"))
+        self.assertIn("避险小屋", describe("encounter:fire:(4, 3, 0)"))
         self.assertIn("扑灭火源", describe("wildfire:extinguish:(4, 3, 0)"))
 
         sample.update(pos=[1, 2, 0], hazard_now=72000, hazard_enabled=True, fungal_enabled=True,
@@ -304,6 +306,9 @@ class LocalController(unittest.TestCase):
 
     def test_fixture_requires_active_case(self):
         state = self.send("events")
+        for mode in ("fire", "gunfire"):
+            reply = self.send("encounter", mode=mode, session=state["session"])
+            self.assertEqual(reply["status"], "wrong_context")
         for mode in ("portal", "fungal", "clear"):
             self.assertEqual(self.send("hazard", mode=mode, session=state["session"])["status"], "wrong_context")
 

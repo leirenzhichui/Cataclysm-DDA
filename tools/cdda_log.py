@@ -247,6 +247,9 @@ def describe(label):
     if kind == "hazard":
         mode, _, point = arg.partition(":")
         return {"portal": "放置测试传送门", "fungal": "放置测试真菌", "clear": "清除测试源头"}.get(mode, "核对异常") + " " + point
+    if kind == "encounter":
+        mode, _, point = arg.partition(":")
+        return ("布置守卫、近敌与远处丧尸" if mode == "gunfire" else "布置火场、居民和避险小屋") + " " + point
     if kind == "wildfire":
         mode, _, point = arg.partition(":")
         return {"inspect": "选择测试草地", "ignite": "点燃草地", "extinguish": "扑灭火源"}.get(mode, "查看火场") + " " + point

@@ -26,6 +26,20 @@ class ReportTests(unittest.TestCase):
     def pages(self):
         return self.rec.update(self.reply)
 
+    def test_linked_events_keep_actual_time(self):
+        self.send("start", "关联事件", checks=["listeners=1", "contacts=1", "doors=1", "sheltered=1", "hordes=0"])
+        for effect in ("listeners", "contacts", "doors", "sheltered"):
+            self.send("linked", "现场变化", effect=effect, actor="n3", occurred=self.turn - 40)
+        self.send("end")
+        pages = self.pages()
+        self.assertIn("通过 5 项", pages["测试报告"])
+        self.assertIn("循声出发 1 次", pages["后台模拟"])
+        self.assertIn("入室 1 次", pages["后台模拟"])
+        with (self.rec.case.folder / "关联事件.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[0]["发生游戏秒"], str(self.turn - 40))
+
     def test_numeric_checks_and_multiple_phases(self):
         self.send("start", "离开再返回", goal="观察 NPC 与明火", checks=[
             "B.background>=1", "B.resume=1", "C.catch_up == 1", "B.background_seconds=30",

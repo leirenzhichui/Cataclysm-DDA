@@ -38,7 +38,11 @@ HISTORY_FIELDS = {
     "eligible": "可取堆数", "removed": "带走堆数", "broken": "破窗", "opened": "开门",
     "moved": "移位生成点", "events": "逐次来访（天、带走、破窗、开门、移位）", "cargo": "迁出物资",
 }
+LINKED = {"listeners": "循声出发", "investigating": "循声步数", "contacts": "循声接敌",
+          "stopped": "循声结束", "hordes": "尸潮转向", "escape": "开始避险", "blocked": "避险受阻",
+          "evacuating": "避险步数", "sheltered": "室内避险", "doors": "避险开门"}
 HISTORY_METRICS = {
+    **LINKED,
     "perimeter_sites": "外围核查地块", "perimeter_wear": "外围磨损格数",
     "hazard_events": "异常影响记录", "fungal_tiles": "真菌边缘格数",
     "wild_tracks": "踩踏格数", "wild_burned": "草灌烧损格数", "wild_original": "原版烧迹格数",
@@ -49,6 +53,8 @@ HISTORY_METRICS = {
     "history_moved": "移位生成点数", "history_eligible": "可取堆数", "history_days": "最大历史天数",
 }
 FILES = {
+    "关联事件.csv": {"effect": "事件类型", "actor": "参与者或声源编号", "occurred": "发生游戏秒",
+                 "from": "位置", "to": "目标位置"},
     "地点历史.csv": HISTORY_FIELDS,
     "异常影响.csv": {"pos": "大地图格", "origin": "影响来源", "effect": "处理结果",
                    "count": "真菌边缘格数", "minute": "灾变起有效分钟"},
@@ -267,7 +273,7 @@ class _Case:
         stamp = f"[{game}]  "
         line = f"{wall}  {stamp}{row.get('text', '')}"
         self.dirty = True
-        if kind in ("target", "environment", "combat", "travel", "remains", "history", "wilderness", "hazard", "simulation", "performance"):
+        if kind in ("linked", "target", "environment", "combat", "travel", "remains", "history", "wilderness", "hazard", "simulation", "performance"):
             if kind == "target":
                 self._target(row)
             if kind == "remains":
@@ -298,7 +304,12 @@ class _Case:
                 if stamp and "occurred" in row:
                     stamp = (f"[{_clock(row['occurred'])}]  {row['stage']} 第 {row['round']} 轮"
                              f"（{game} 处理） ")
-            if kind == "hazard":
+            if kind == "linked":
+                name, page = "关联事件.csv", "后台模拟"
+                if row["effect"] in LINKED:
+                    self.values[row["effect"]] += 1
+                stamp = f"[{_clock(row['occurred'])}] （{game} 处理） "
+            elif kind == "hazard":
                 name, page = "异常影响.csv", "后台模拟"
                 self.values["hazard_events"] += 1
                 self.values["fungal_tiles"] += row["count"]
@@ -408,6 +419,10 @@ class _Case:
             history = ("地点历史  最长 {history_days} 天  ·  结算 {history_sites} 块  ·  跳过 {history_skipped} 块\n"
                        "来访 {history_visits} 次  ·  带走 {history_removed}/{history_eligible} 堆"
                        "  ·  破窗 {history_broken}  ·  开门 {history_opened}  ·  移位 {history_moved}\n").format(**self.values)
+        if self.count["linked"]:
+            history += ("循声出发 {listeners} 次  ·  接敌 {contacts} 次  ·  尸潮转向 {hordes} 次\n"
+                        "避险移动 {evacuating} 步  ·  开门 {doors} 次  ·  入室 {sheltered} 次"
+                        "  ·  受阻 {blocked} 次\n").format(**self.values)
         if self.values["perimeter_sites"]:
             history += "设施外围  核查 {perimeter_sites} 块  ·  磨损 {perimeter_wear} 格\n".format(**self.values)
         if self.count["hazard"]:

@@ -72,6 +72,8 @@ def main():
     sub.add_parser("move").add_argument("direction")
     hazard = sub.add_parser("hazard", help="仅在测试用例内放置或清除临时异常源")
     hazard.add_argument("mode", choices=("portal", "fungal", "clear"))
+    encounter = sub.add_parser("encounter", help="仅测试副本，放置持枪守卫和两名敌人，或火场与避险小屋")
+    encounter.add_argument("mode", choices=("gunfire", "fire"))
     wildfire = sub.add_parser("wildfire", help="测试用例内选择草地、点火或扑灭单格明火")
     wildfire.add_argument("mode", choices=("inspect", "ignite", "extinguish"))
     wildfire.add_argument("position", type=int, nargs="*", metavar="XYZ")
@@ -96,7 +98,7 @@ def main():
         if args["action"] == "wildfire":
             if len(args["position"]) != (0 if args["mode"] == "inspect" else 3):
                 parser.error("inspect 无需坐标，点火和扑灭需要三个绝对坐标")
-        if args["action"] in ("wildfire", "hazard"):
+        if args["action"] in ("wildfire", "hazard", "encounter"):
             args["session"] = request(args["port"], "events")["session"]
         if args["action"] == "debug":
             state = request(args["port"], "events")

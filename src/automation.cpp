@@ -26,6 +26,11 @@
 #include "field_type.h"
 #include "map.h"
 #include "mapbuffer.h"
+#include "memory_fast.h"
+#include "monster.h"
+#include "npc.h"
+#include "item.h"
+#include "overmapbuffer.h"
 #include "submap.h"
 #include "game.h"
 #include "imgui/imgui.h"
@@ -753,6 +758,113 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             record( "command", "hazard:" + mode + ":" + target.to_string(), "ok", ++serial );
         }
         respond( id, valid ? "ok" : "unavailable", &ctxt );
+        return nullptr;
+    }
+    if( action == "encounter" ) {
+        const std::string mode = obj.get_string( "mode", "" );
+        if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ||
+            ( mode != "gunfire" && mode != "fire" ) || get_avatar().posz() != 0 ) {
+            respond( id, paused ? "paused" : "wrong_context", &ctxt );
+            return nullptr;
+        }
+        const bool armed = mode == "gunfire";
+        map &here = get_map();
+        const auto center = get_avatar().pos_abs();
+        const auto free_ground = [&]( const tripoint_abs_ms &pos ) {
+            if( !here.inbounds( pos ) || !get_avatar().sees( here, here.get_bub( pos ) ) ||
+                get_creature_tracker().creature_at<Creature>( pos ) ) {
+                return false;
+            }
+            const submap *sm = MAPBUFFER.lookup_submap( project_to<coords::sm>( pos ) );
+            const auto p = project_remain<coords::sm>( pos.xy() ).remainder;
+            if( !sm || sm->camp || !sm->vehicles.empty() || !sm->partial_constructions.empty() ||
+                sm->get_furn( p ) != furn_str_id::NULL_ID().id() || sm->get_trap( p ) != tr_null ||
+                sm->get_field( p ).field_count() || !sm->get_items( p ).empty() || sm->has_graffiti( p ) ) {
+                return false;
+            }
+            const auto &t = sm->get_ter( p ).id().str();
+            return t == "t_grass" || t == "t_grass_long" || t == "t_dirt" || t == "t_grass_dead";
+        };
+        tripoint_abs_ms site = center;
+        for( int r = 5; r <= 22 && site == center; ++r ) {
+            for( int dy : { r, -r } ) {
+                for( int dx = -12; dx <= 8; ++dx ) {
+                    const auto pos = center + point( dx, dy );
+                    if( project_to<coords::sm>( pos ) == project_to<coords::sm>( pos + point( armed ? 9 : 2, 0 ) ) ) {
+                        continue;
+                    }
+                    bool ok = true;
+                    for( int x = -1; ok && x <= ( armed ? 9 : 3 ); ++x ) {
+                        ok = free_ground( pos + point( x, 0 ) );
+                        if( !armed && x > 0 ) {
+                            ok = ok && free_ground( pos + point( x, -1 ) ) && free_ground( pos + point( x, 1 ) );
+                        }
+                    }
+                    if( ok ) {
+                        site = pos;
+                        break;
+                    }
+                }
+                if( site != center ) {
+                    break;
+                }
+            }
+        }
+        if( site == center ) {
+            respond( id, "unavailable", &ctxt );
+            return nullptr;
+        }
+        auto person = make_shared_fast<npc>();
+        person->normalize();
+        person->setID( g->assign_npc_id(), false );
+        person->name = armed ? "林哨" : "陈安";
+        person->set_fac( faction_id( "no_faction" ) );
+        person->mission = armed ? NPC_MISSION_GUARD : NPC_MISSION_NULL;
+        person->spawn_at_precise( site );
+        const auto near_pos = site + point::west;
+        const auto far_pos = site + point( armed ? 9 : 2, 0 );
+        if( armed ) {
+            item gun( itype_id( "glock_19" ) );
+            gun.ammo_set( itype_id( "9mm" ), 2 );
+            person->set_wielded_item( gun );
+            const mtype_id type( "mon_zombie" );
+            monster *enemy = g->place_critter_at( type, here.get_bub( near_pos ) );
+            monster *listener = enemy ? g->place_critter_at( type, here.get_bub( far_pos ) ) : nullptr;
+            if( !listener ) {
+                if( enemy ) {
+                    g->remove_zombie( *enemy );
+                }
+                respond( id, "unavailable", &ctxt );
+                return nullptr;
+            }
+            enemy->anger = listener->anger = 100;
+            enemy->set_hp( 1 );
+        } else {
+            if( !here.add_field( here.get_bub( near_pos ), fd_fire, 1 ) ) {
+                respond( id, "unavailable", &ctxt );
+                return nullptr;
+            }
+            for( int x = 1; x <= 3; ++x ) {
+                for( int y = -1; y <= 1; ++y ) {
+                    const char *tile = y == 0 && x == 1 ? "t_door_c" :
+                                       y == 0 && x == 2 ? "t_floor" : "t_wall";
+                    here.ter_set( here.get_bub( site + point( x, y ) ), ter_str_id( tile ).id() );
+                }
+            }
+        }
+        overmap_buffer.insert_npc( person );
+        g->load_npcs();
+        g->invalidate_main_ui_adaptor();
+        record( "command", "encounter:" + mode + ":" + site.to_string(), "ok", ++serial );
+        std::ostringstream data;
+        JsonOut out( data );
+        out.start_object();
+        out.member( "status", "ok" );
+        out.member( "npc", site );
+        out.member( "near", near_pos );
+        out.member( "far", far_pos );
+        out.end_object();
+        server::reply( id, data.str() );
         return nullptr;
     }
     if( action == "wildfire" ) {
