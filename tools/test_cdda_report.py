@@ -92,6 +92,15 @@ class ReportTests(unittest.TestCase):
         self.send("end")
         self.assertIn("通过 6 项", self.pages()["测试报告"])
 
+    def test_facility_history(self):
+        self.send("start", "入口", checks=["perimeter_sites=1", "perimeter_wear=2"])
+        self.send("history", "入口可达", status="applied", access="exit", wear=[14, 38],
+                  days=7300, visits=6, eligible=0, removed=0, broken=0, opened=0, moved=0)
+        self.send("end")
+        report = self.pages()["测试报告"]
+        self.assertIn("通过 2 项", report)
+        self.assertIn("核查 1 块  ·  磨损 2 格", report)
+
     def test_hazards(self):
         self.send("start", "异常", checks=["hazard_events=2", "fungal_tiles=3"])
         for effect, count in (("真菌边缘", 3), ("重叠影响，保留原状", 0)):

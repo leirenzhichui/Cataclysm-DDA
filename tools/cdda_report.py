@@ -31,6 +31,7 @@ PERF_FIELDS = {
 }
 PHASE = {"background": "后台", "catch_up": "补算", "register": "登记", "resume": "载入"}
 HISTORY_FIELDS = {
+    "access": "外围通行", "wear": "磨损格序号",
     "evacuations": "撤离来源、路线与实取",
     "pos": "地块", "anchor": "建筑原点", "terrain": "地形", "status": "处理结果",
     "generated": "生成秒", "through": "结算秒", "days": "历史天数", "visits": "来访次数",
@@ -38,6 +39,7 @@ HISTORY_FIELDS = {
     "moved": "移位生成点", "events": "逐次来访（天、带走、破窗、开门、移位）", "cargo": "迁出物资",
 }
 HISTORY_METRICS = {
+    "perimeter_sites": "外围核查地块", "perimeter_wear": "外围磨损格数",
     "hazard_events": "异常影响记录", "fungal_tiles": "真菌边缘格数",
     "wild_tracks": "踩踏格数", "wild_burned": "草灌烧损格数", "wild_original": "原版烧迹格数",
     "wild_recovered": "恢复格数", "wild_cancelled": "取消恢复格数", "wild_animal": "动物避让数",
@@ -309,6 +311,9 @@ class _Case:
                 name, page = "地点历史.csv", "后台模拟"
                 if row["status"] == "applied":
                     self.values["history_sites"] += 1
+                    if row.get("access"):
+                        self.values["perimeter_sites"] += 1
+                        self.values["perimeter_wear"] += len(row.get("wear", []))
                     for wave in row.get("evacuations", []):
                         if wave["status"] != "applied":
                             continue
@@ -403,6 +408,8 @@ class _Case:
             history = ("地点历史  最长 {history_days} 天  ·  结算 {history_sites} 块  ·  跳过 {history_skipped} 块\n"
                        "来访 {history_visits} 次  ·  带走 {history_removed}/{history_eligible} 堆"
                        "  ·  破窗 {history_broken}  ·  开门 {history_opened}  ·  移位 {history_moved}\n").format(**self.values)
+        if self.values["perimeter_sites"]:
+            history += "设施外围  核查 {perimeter_sites} 块  ·  磨损 {perimeter_wear} 格\n".format(**self.values)
         if self.count["hazard"]:
             history += "异常影响 {hazard_events} 条  ·  真菌边缘 {fungal_tiles} 格\n".format(**self.values)
         if self.count["wilderness"]:

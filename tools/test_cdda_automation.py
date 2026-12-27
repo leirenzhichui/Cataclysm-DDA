@@ -65,6 +65,10 @@ class DebugLog(unittest.TestCase):
             self.assertIn(label, region_text(sample))
         self.assertIn("放置测试传送门", describe("hazard:portal:(4, 3, 0)"))
 
+        sample.update(profile="underground_entry", access="exit", wear=[50], opened=0, last_visit=2431)
+        for label in ("地下入口", "已核实下行入口", "磨损 1 格", "(2,2)", "第 2431 天"):
+            self.assertIn(label, region_text(sample))
+
     def test_input_labels(self):
         self.assertEqual(describe("do:换弹"), "换弹")
         self.assertEqual(describe("choose:等待"), "选择 等待")

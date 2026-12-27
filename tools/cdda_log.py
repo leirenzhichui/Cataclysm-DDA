@@ -111,7 +111,10 @@ def region_text(r):
     status = r.get("status")
     guard = guards.get(r.get("guard"))
     city = r.get("city") or r.get("city_key") or "城镇范围外"
-    label = {"roadside_gas": "沿路加油站", "roadside_farm": "沿路农舍"}.get(
+    facilities = {"hospital_front": "医院临街区", "military_front": "军营外围",
+                  "industrial_front": "工业区入口", "underground_entry": "地下入口",
+                  "protected_facility": "设施保护区"}
+    label = {**facilities, "roadside_gas": "沿路加油站", "roadside_farm": "沿路农舍"}.get(
         r.get("profile"), names.get(r.get("base"), "未知类型"))
     lines = [f"{r['name']}  ·  {label}  ·  有效历史 {r['age']} 天",
              f"地块 {coords('pos')}    建筑原点 {coords('anchor')}",
@@ -145,6 +148,21 @@ def region_text(r):
     lines += ["", "首访历史  ·  " + statuses.get(status, "无可追溯记录")]
     if status == "applied":
         lines.append(f"✓ 第 {r['days']} 天结算  ·  来访 {r['visits']} 次  ·  带走 {r['removed']}/{r['eligible']} 堆")
+        if r.get("last_visit", -1) >= 0:
+            lines.append(f"最近来访  有效第 {r['last_visit']} 天")
+    if r.get("profile") in facilities:
+        routes = {"road": "临路通道可达", "exit": "已核实下行入口",
+                  "no_road": "没有可核实的临路通道", "sealed": "外围封闭",
+                  "no_exit": "未找到可达下行入口", "diverted": "因异常绕行"}
+        if not r.get("perimeter_enabled", True):
+            lines.append("设施外围模拟已关闭")
+        if r.get("access"):
+            worn = r.get("wear", [])
+            lines += ["", "外围活动  ·  " + routes.get(r["access"], "通行待核实"),
+                      f"开门 {r['opened']} 处  ·  草地磨损 {len(worn)} 格"]
+            if worn:
+                lines.append("地块内坐标  " + "、".join(f"({i % 24},{i // 24})" for i in worn))
+        lines.append("保护内区、受控库存和出入口")
     if not r.get("town_enabled", True):
         lines.append("… 城镇撤离模拟已关闭")
     for wave in r.get("evacuations", []):
@@ -203,6 +221,8 @@ def region_text(r):
         lines.append("保留作物、设施和玩家改动" if wild["habitat"] else "现场改变，停止恢复")
     elif guard:
         lines.append("… " + guard + "，不追加初访变化")
+    elif r.get("profile") in facilities:
+        lines.append("外围限定  " + ("普通食品、普通门与草地" if r.get("loot") else "仅通行与草地"))
     else:
         events = allowed([("loot", "搜寻"), ("doors", "开门"), ("windows", "破窗"), ("movement", "生成点移动")])
         lines.append("首访规则允许  " + events)
