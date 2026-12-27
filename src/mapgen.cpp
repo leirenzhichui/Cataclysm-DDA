@@ -114,6 +114,7 @@ static const furn_str_id furn_f_bed( "f_bed" );
 static const furn_str_id furn_f_console( "f_console" );
 static const furn_str_id furn_f_counter( "f_counter" );
 static const furn_str_id furn_f_dresser( "f_dresser" );
+static const furn_str_id furn_f_fireweed( "f_fireweed" );
 static const furn_str_id furn_f_flower_fungal( "f_flower_fungal" );
 static const furn_str_id furn_f_fridge( "f_fridge" );
 static const furn_str_id furn_f_fungal_clump( "f_fungal_clump" );
@@ -3590,7 +3591,14 @@ class jmapgen_furniture : public jmapgen_piece_with_has_vehicle_collision
             if( chosen_id.id().is_null() ) {
                 return;
             }
-            if( !dat.m.furn_set( tripoint_bub_ms( x.get(), y.get(), dat.zlevel() + z.get() ), chosen_id ) ) {
+            const tripoint_bub_ms pos( x.get(), y.get(), dat.zlevel() + z.get() );
+            // Burn scars can span several floors.  Only the optional vegetation
+            // needs ground, and other invalid furniture placements must still warn.
+            if( chosen_id == furn_f_fireweed.id() &&
+                ( dat.m.is_open_air( pos ) || dat.m.has_flag_ter( ter_furn_flag::TFLAG_NO_FLOOR, pos ) ) ) {
+                return;
+            }
+            if( !dat.m.furn_set( pos, chosen_id ) ) {
                 debugmsg( "Problem setting furniture in %s", context );
             }
         }
