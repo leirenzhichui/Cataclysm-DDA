@@ -1843,8 +1843,11 @@ static void teleport_long()
     if( where.is_invalid() ) {
         return;
     }
-    g->place_player_overmap( where );
-    add_msg( _( "You teleport to submap %s." ), where.to_string() );
+    if( g->place_player_overmap( where ) ) {
+        add_msg( _( "You teleport to submap %s." ), where.to_string() );
+    } else {
+        add_msg( m_warning, _( "Teleport failed.  No safe landing nearby." ) );
+    }
 }
 
 static void teleport_overmap( bool specific_coordinates = false )
@@ -1864,7 +1867,10 @@ static void teleport_overmap( bool specific_coordinates = false )
         where = player_character.pos_abs_omt() + offset;
     }
     if( !!where ) {
-        g->place_player_overmap( *where );
+        if( !g->place_player_overmap( *where ) ) {
+            add_msg( m_warning, _( "Teleport failed.  No safe landing nearby." ) );
+            return;
+        }
 
         const tripoint_abs_om new_pos =
             project_to<coords::om>( player_character.pos_abs_omt() );
@@ -1885,7 +1891,9 @@ static void teleport_city()
     if( c.has_value() ) {
         const tripoint_abs_omt where = tripoint_abs_omt(
                                            project_to<coords::omt>( c->pos_om ) + c->pos.raw(), 0 );
-        g->place_player_overmap( where );
+        if( !g->place_player_overmap( where ) ) {
+            add_msg( m_warning, _( "Teleport failed.  No safe landing nearby." ) );
+        }
     }
 }
 

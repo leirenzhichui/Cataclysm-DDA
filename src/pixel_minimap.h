@@ -58,7 +58,6 @@ class pixel_minimap
         void flush_cache_updates();
         void update_cache_at( const tripoint_bub_sm &pos );
         void prepare_cache_for_updates( const tripoint_bub_ms &center );
-        void clear_unused_cache();
 
         void render( const tripoint_bub_ms &center );
         void render_cache( const tripoint_bub_ms &center );
@@ -74,8 +73,8 @@ class pixel_minimap
 
         point pixel_size;
 
-        //track the previous viewing area to determine if the minimap cache needs to be cleared
-        tripoint_abs_sm cached_center_sm;
+        // Absolute top-left submap and displayed floor of the last update.
+        tripoint_abs_sm cached_origin_sm;
 
         SDL_Rect screen_rect;
         SDL_Rect main_tex_clip_rect;

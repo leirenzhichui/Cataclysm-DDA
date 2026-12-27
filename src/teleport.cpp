@@ -13,6 +13,7 @@
 
 #include "bodypart.h"
 #include "calendar.h"
+#include "cata_scope_helpers.h"
 #include "character.h"
 #include "coordinates.h"
 #include "creature.h"
@@ -193,7 +194,19 @@ bool teleport::teleport_to_point( Creature &critter, tripoint_bub_ms target, boo
         }
         return false;
     }
-    if( p && p->in_vehicle ) {
+    const tripoint_abs_sm origin = here.get_abs_sub();
+    const bool boarded = p && p->in_vehicle;
+    bool changed_map = false;
+    on_out_of_scope rollback( [&]() {
+        if( changed_map ) {
+            g->load_teleport_map( origin );
+            if( boarded && here.veh_at( p->pos_bub() ) ) {
+                here.board_vehicle( p->pos_bub(), p );
+            }
+            g->invalidate_main_ui_adaptor();
+        }
+    } );
+    if( boarded ) {
         here.unboard_vehicle( p->pos_bub() );
     }
     map tm;
@@ -201,7 +214,10 @@ bool teleport::teleport_to_point( Creature &critter, tripoint_bub_ms target, boo
     tripoint_bub_ms dest_target = target;
     if( !here.inbounds( target ) ) {
         if( c_is_u ) {
-            g->place_player_overmap( project_to<coords::omt>( abs_ms ), false );
+            if( !g->place_player_overmap( project_to<coords::omt>( abs_ms ), false ) ) {
+                return false;
+            }
+            changed_map = true;
         } else {
             dest = &tm;
             dest->load( project_to<coords::sm>( abs_ms ), false );
@@ -222,7 +238,9 @@ bool teleport::teleport_to_point( Creature &critter, tripoint_bub_ms target, boo
                     break;
                 }
             }
-
+            if( force_safe && dest->impassable( dest_target ) ) {
+                return false;
+            }
         } else {
             if( safe ) {
                 if( c_is_u && display_message ) {
@@ -352,6 +370,10 @@ bool teleport::teleport_to_point( Creature &critter, tripoint_bub_ms target, boo
         }
     }
     critter.move_to( abs_ms );
+    if( changed_map && critter.pos_abs() != abs_ms ) {
+        return false;
+    }
+    rollback.cancel();
     //there was a collision with a creature at some point, so handle that.
     if( collision ) {
         //throw the thing that teleported in the opposite direction as the thing it teleported into.

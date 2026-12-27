@@ -88,7 +88,9 @@ bool teleporter_list::place_avatar_overmap( Character &you, const tripoint_abs_o
     tripoint_omt_ms local_dest = omt_dest.get_omt( *global_dest ) + point( 60,
                                  60 );
     you.add_effect( effect_ignore_fall_damage, 1_seconds, false, 0, true );
-    g->place_player_overmap( omt_pt );
+    if( !g->place_player_overmap( omt_pt ) ) {
+        return false;
+    }
     g->place_player( rebase_bub( local_dest ) );
     return true;
 }

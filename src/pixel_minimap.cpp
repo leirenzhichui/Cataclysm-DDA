@@ -123,10 +123,7 @@ SDL_Color get_critter_color( Creature *critter, int flicker, int mixture )
 } // namespace
 
 // a texture pool to avoid recreating textures every time player changes their view
-// at most 142 out of 144 textures can be in use due to regular player movement
-//  (moving from submap corner to new corner) with MAPSIZE = 11
-// textures are dumped when the player moves more than one submap in one update
-//  (teleporting, z-level change) to prevent running out of the remaining pool
+// Release obsolete entries before reserving textures for the next map.
 class pixel_minimap::shared_texture_pool
 {
     public:
@@ -140,6 +137,10 @@ class pixel_minimap::shared_texture_pool
                 texture_pool.emplace_back( generator() );
                 inactive_index.push_back( i );
             }
+        }
+
+        size_t available() const {
+            return inactive_index.size();
         }
 
         //reserves a texture from the inactive group and returns tracking info
@@ -171,8 +172,6 @@ class pixel_minimap::shared_texture_pool
 struct pixel_minimap::submap_cache {
     //the color stored for each submap tile
     std::array<SDL_Color, SEEX *SEEY> minimap_colors = {};
-    //checks if the submap has been looked at by the minimap routine
-    bool touched = false;
     //the texture updates are drawn to
     SDL_Texture_Ptr chunk_tex;
     //the submap being handled
@@ -233,31 +232,25 @@ void pixel_minimap::set_settings( const pixel_minimap_settings &settings )
 
 void pixel_minimap::prepare_cache_for_updates( const tripoint_bub_ms &center )
 {
-    const tripoint_abs_sm new_center_sm = get_map().get_abs_sub() + rebase_rel(
-            coords::project_to<coords::sm>
-            ( center ) );
-    const tripoint_rel_sm center_sm_diff = cached_center_sm - new_center_sm;
-
-    //invalidate the cache if the game shifted more than one submap in the last update, or if z-level changed.
-    if( std::abs( center_sm_diff.x() ) > 1 ||
-        std::abs( center_sm_diff.y() ) > 1 ||
-        std::abs( center_sm_diff.z() ) > 0 ) {
-        cache.clear();
-    } else {
-        for( auto &mcp : cache ) {
-            mcp.second.touched = false;
+    // A failed or interrupted teleport can shift the loaded map without
+    // moving the camera. Evict by the same absolute keys used by update_cache_at.
+    const tripoint_abs_sm origin( get_map().get_abs_sub().xy(), center.z() );
+    if( origin != cached_origin_sm ) {
+        for( auto it = cache.begin(); it != cache.end(); ) {
+            const tripoint_rel_sm d = it->first - origin;
+            if( d.z() != 0 || d.x() < 0 || d.x() >= MAPSIZE || d.y() < 0 || d.y() >= MAPSIZE ) {
+                it = cache.erase( it );
+            } else {
+                ++it;
+            }
         }
+        cached_origin_sm = origin;
     }
-
-    cached_center_sm = new_center_sm;
-}
-
-//deletes the mapping of unused submap caches from the main map
-//the touched flag prevents deletion
-void pixel_minimap::clear_unused_cache()
-{
-    for( auto it = cache.begin(); it != cache.end(); ) {
-        it = it->second.touched ? std::next( it ) : cache.erase( it );
+    if( tex_pool->available() + cache.size() < MAPSIZE * MAPSIZE ) {
+        // Rebuild once before drawing, never part-way through a frame.
+        cache.clear();
+        tex_pool.reset();
+        set_screen_rect( screen_rect );
     }
 }
 
@@ -312,10 +305,8 @@ void pixel_minimap::update_cache_at( const tripoint_bub_sm &sm_pos )
     const level_cache &access_cache = here.access_cache( sm_pos.z() );
     const bool nv_goggle = get_player_character().get_vision_modes()[NV_GOGGLES];
 
-    submap_cache &cache_item = get_cache_at( here.get_abs_sub() + rebase_rel( sm_pos ) );
     const tripoint_bub_ms ms_pos = coords::project_to<coords::ms>( sm_pos );
-
-    cache_item.touched = true;
+    submap_cache &cache_item = get_cache_at( project_to<coords::sm>( here.get_abs( ms_pos ) ) );
 
     for( int y = 0; y < SEEY; ++y ) {
         for( int x = 0; x < SEEX; ++x ) {
@@ -376,7 +367,6 @@ void pixel_minimap::process_cache( const tripoint_bub_ms &center )
     }
 
     flush_cache_updates();
-    clear_unused_cache();
 }
 
 void pixel_minimap::set_screen_rect( const SDL_Rect &screen_rect )
@@ -458,9 +448,7 @@ void pixel_minimap::render( const tripoint_bub_ms &center )
 
 void pixel_minimap::render_cache( const tripoint_bub_ms &center )
 {
-    const tripoint_abs_sm sm_center = get_map().get_abs_sub() + rebase_rel(
-                                          coords::project_to<coords::sm>
-                                          ( center ) );
+    const tripoint_abs_sm sm_center = project_to<coords::sm>( get_map().get_abs( center ) );
     const tripoint_rel_sm sm_offset {
         total_tiles_count.x / SEEX / 2,
         total_tiles_count.y / SEEY / 2, 0
@@ -476,10 +464,6 @@ void pixel_minimap::render_cache( const tripoint_bub_ms &center )
     ms_offset = ms_base_offset - remainder;
 
     for( const auto &elem : cache ) {
-        if( !elem.second.touched ) {
-            continue;   // What you gonna do with all that junk?
-        }
-
         const tripoint_rel_sm rel_pos = elem.first - sm_center;
 
         if( std::abs( rel_pos.x() ) > sm_offset.x() + 1 ||

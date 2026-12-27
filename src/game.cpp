@@ -11484,16 +11484,9 @@ point_rel_sm game::place_player( const tripoint_bub_ms &dest_loc, bool quick )
     return submap_shift;
 }
 
-void game::place_player_overmap( const tripoint_abs_omt &om_dest, bool move_player )
+void game::load_teleport_map( const tripoint_abs_sm &origin )
 {
     map &here = get_map();
-
-    // if player is teleporting around, they don't bring their horse with them
-    if( u.is_mounted() ) {
-        u.remove_effect( effect_riding );
-        u.mounted_creature->remove_effect( effect_ridden );
-        u.mounted_creature = nullptr;
-    }
     // A long-distance relocation replaces the entire map without map::shift.
     if( get_option<bool>( "OFFSCREEN_SIMULATION" ) ) {
         for( const auto &entry : MAPBUFFER ) {
@@ -11519,22 +11512,73 @@ void game::place_player_overmap( const tripoint_abs_omt &om_dest, bool move_play
     here.rebuild_vehicle_level_caches();
     here.access_cache( here.get_abs_sub().z() ).map_memory_cache_dec.reset();
     here.access_cache( here.get_abs_sub().z() ).map_memory_cache_ter.reset();
-    // offset because load_map expects the coordinates of the top left corner, but the
-    // player will be centered in the middle of the map.
-    const tripoint_abs_sm map_sm_pos =
-        project_to<coords::sm>( om_dest ) - point( HALF_MAPSIZE, HALF_MAPSIZE );
-    const tripoint_bub_ms player_pos( u.pos_bub().xy(), map_sm_pos.z() );
-    load_map( map_sm_pos );
-    // The avatar still has the departure coordinates. Find NPCs on the
-    // destination map before placing monsters, even when the caller moves us later.
+    load_map( origin );
     load_npcs( &here );
-    here.spawn_monsters( true ); // Static monsters
-    update_overmap_seen();
-    // update weather now as it could be different on the new location
-    weather.nextweather = calendar::turn;
-    if( move_player ) {
-        place_player( player_pos );
+    here.spawn_monsters( true );
+    // The local player coordinates may not change when the map is replaced.
+    // Do not reuse the departure map's light levels on the next redraw.
+    here.invalidate_visibility_cache();
+}
+
+bool game::place_player_overmap( const tripoint_abs_omt &om_dest, bool move_player )
+{
+    map &here = get_map();
+    if( om_dest.is_invalid() || om_dest.z() < -OVERMAP_DEPTH || om_dest.z() > OVERMAP_HEIGHT ) {
+        return false;
     }
+    const tripoint_abs_sm previous_map = here.get_abs_sub();
+    const tripoint_abs_ms previous_pos = u.pos_abs();
+    const bool was_boarded = u.in_vehicle;
+    const tripoint_abs_sm destination = project_to<coords::sm>( om_dest ) -
+                                        point( HALF_MAPSIZE, HALF_MAPSIZE );
+    const point offset = project_remain<coords::sm>( previous_pos.xy() ).remainder.raw();
+    const tripoint_bub_ms preferred( HALF_MAPSIZE_X + offset.x, HALF_MAPSIZE_Y + offset.y,
+                                     om_dest.z() );
+
+    // Leave the mount at the departure point without opening a direction prompt.
+    if( u.is_mounted() ) {
+        u.remove_effect( effect_riding );
+        u.mounted_creature->remove_effect( effect_ridden );
+        u.mounted_creature = nullptr;
+    }
+
+    load_teleport_map( destination );
+    if( move_player ) {
+        // Static spawns are known only after loading. Never displace an occupant
+        // into the old avatar position, which can be far outside this map.
+        bool placed = false;
+        for( const tripoint_bub_ms &p : closest_points_first( preferred, 6 ) ) {
+            if( !here.inbounds( p ) || project_to<coords::omt>( here.get_abs( p ) ) != om_dest ||
+                !here.passable( p ) || here.is_open_air( p ) ||
+                here.has_flag( ter_furn_flag::TFLAG_NO_FLOOR, p ) ||
+                here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, p ) ||
+                here.has_flag( ter_furn_flag::TFLAG_SHARP, p ) ||
+                here.veh_at( p ) || !here.tr_at( p ).is_null() || here.dangerous_field_at( p ) ) {
+                continue;
+            }
+            const Creature *occupant = get_creature_tracker().creature_at( p );
+            if( occupant && occupant != &u ) {
+                continue;
+            }
+            const tripoint_abs_ms expected = here.get_abs( p );
+            place_player( p );
+            placed = u.pos_abs() == expected && here.inbounds( expected ) &&
+                     here.get_abs_sub().z() == expected.z();
+            break;
+        }
+        if( !placed ) {
+            load_teleport_map( previous_map );
+            u.setpos( here, here.get_bub( previous_pos ) );
+            if( was_boarded && here.veh_at( u.pos_bub() ) ) {
+                here.board_vehicle( u.pos_bub(), &u );
+            }
+            invalidate_main_ui_adaptor();
+            return false;
+        }
+    }
+    update_overmap_seen();
+    weather.nextweather = calendar::turn;
+    return true;
 }
 
 bool game::phasing_move( const tripoint_bub_ms &dest_loc, const bool via_ramp )

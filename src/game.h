@@ -968,7 +968,10 @@ class game
         void insert_item( drop_locations &targets );
         // Places the player at the specified point; hurts feet, lists items etc.
         point_rel_sm place_player( const tripoint_bub_ms &dest, bool quick = false );
-        void place_player_overmap( const tripoint_abs_omt &om_dest, bool move_player = true );
+        // Low-level map swap for teleportation. The caller must place the avatar or roll back.
+        void load_teleport_map( const tripoint_abs_sm &origin );
+        // Return false if no safe landing exists. Keep the original map and avatar together.
+        bool place_player_overmap( const tripoint_abs_omt &om_dest, bool move_player = true );
         void perhaps_add_random_npc( bool ignore_spawn_timers_and_rates );
         static void display_om_pathfinding_progress( size_t open_set, size_t known_size );
 

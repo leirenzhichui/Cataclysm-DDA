@@ -2225,9 +2225,12 @@ static tripoint_abs_omt display()
         } else if( action == "SET_SPECIAL_ARGS" ) {
             set_special_args( curs );
         } else if( action == "LONG_TELEPORT" && !curs.is_invalid() ) {
-            g->place_player_overmap( curs );
-            add_msg( _( "You teleport to submap %s." ), curs.to_string() );
-            action = "QUIT";
+            if( g->place_player_overmap( curs ) ) {
+                add_msg( _( "You teleport to submap %s." ), curs.to_string() );
+                action = "QUIT";
+            } else {
+                add_msg( m_warning, _( "Teleport failed.  No safe landing nearby." ) );
+            }
         } else if( action == "MODIFY_HORDE" ) {
             modify_horde_func( curs );
         } else if( action == "REVEAL_MAP" ) {
