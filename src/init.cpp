@@ -67,6 +67,7 @@
 #include "magic_ter_furn_transform.h"
 #include "magic_type.h"
 #include "map_extras.h"
+#include "offscreen_region.h"
 #include "mapdata.h"
 #include "mapgen.h"
 #include "martialarts.h"
@@ -386,6 +387,7 @@ void DynamicDataLoader::initialize()
     add( "oter_id_migration", &overmap::load_oter_id_migration );
     add( "camp_migration", &overmap::load_oter_id_camp_migration );
     add( "overmap_terrain", &overmap_terrains::load );
+    add( "offscreen_history_profile", &offscreen::region::load );
     add( "oter_vision", &oter_vision::load_oter_vision );
     add( "construction_category", &construction_categories::load );
     add( "construction_group", &construction_groups::load );
@@ -663,6 +665,7 @@ void DynamicDataLoader::unload_data()
     city::reset();
     overmap_specials::reset();
     overmap_special_migration::reset();
+    offscreen::region::reset();
     overmap_terrains::reset();
     overmap::reset_oter_id_migrations();
     overmap::reset_oter_id_camp_migrations();
@@ -767,6 +770,7 @@ void DynamicDataLoader::finalize_loaded_data()
             { _( "Furniture" ), &set_furn_ids },
             { _( "Overmap land use codes" ), &overmap_land_use_codes::finalize },
             { _( "Overmap terrain" ), &overmap_terrains::finalize },
+            { _( "Regional history" ), &offscreen::region::finalize },
             { _( "Overmap connections" ), &overmap_connections::finalize },
             { _( "Overmap specials" ), &overmap_specials::finalize },
             { _( "Overmap locations" ), &overmap_locations::finalize },

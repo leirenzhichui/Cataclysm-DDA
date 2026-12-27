@@ -1,5 +1,6 @@
 #include "cube_direction.h" // IWYU pragma: associated
 #include "omdata.h" // IWYU pragma: associated
+#include "offscreen_region.h"
 #include "overmap.h" // IWYU pragma: associated
 
 #include <algorithm>
@@ -1212,6 +1213,7 @@ bool oter_t::is_hardcoded() const
 
 void overmap_terrains::load( const JsonObject &jo, const std::string &src )
 {
+    offscreen::region::track_parent( jo );
     terrain_types.load( jo, src );
 }
 
