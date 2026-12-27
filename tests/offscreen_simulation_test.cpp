@@ -6,6 +6,7 @@
 #include <tuple>
 
 #include "activity_actor_definitions.h"
+#include "avatar.h"
 #include "calendar.h"
 #include "cata_catch.h"
 #include "cata_scope_helpers.h"
@@ -1491,7 +1492,7 @@ TEST_CASE( "offscreen_history_at_different_ages", "[offscreen][history]" )
         REQUIRE( place.kind != profile::none );
         std::array<result, 32> previous{};
         int last = -1;
-        for( int days : { 1, 30, 100, 180, 365, 730, 1095, 1825 } ) {
+        for( int days : { 1, 7, 30, 100, 180, 365, 730, 1095, 1825, 2190, 3650, 7300 } ) {
             int total = 0;
             for( unsigned seed = 1; seed <= previous.size(); ++seed ) {
                 auto blocks = std::make_unique<submap[]>( 4 );
@@ -1553,13 +1554,108 @@ TEST_CASE( "offscreen_history_at_different_ages", "[offscreen][history]" )
             if( days == 1 ) {
                 CHECK( total == 0 );
             }
-            CHECK( total > last );
+            CHECK( total >= last );
+            if( days != 7 && days <= 1825 ) {
+                CHECK( total > last );
+            }
             last = total;
         }
         totals.push_back( last );
     }
     CHECK( totals[0] > totals[1] );
     CHECK( totals[1] > totals[2] );
+}
+
+TEST_CASE( "offscreen_facility_approaches", "[offscreen][history][perimeter]" )
+{
+    using namespace offscreen::history;
+    restore_on_out_of_scope reset_time( calendar::turn );
+    calendar::turn = calendar::start_of_cataclysm + 7300_days;
+    const auto pos = get_avatar().pos_abs_omt() + point( 17, 0 );
+    const auto road = pos + point::north;
+    const auto original = overmap_buffer.ter( road );
+    on_out_of_scope reset( [&]() {
+        overmap_buffer.ter_set( road, original );
+    } );
+    overmap_buffer.ter_set( road, oter_str_id( "road_ew" ).id() );
+    const ter_str_id grass( "t_grass" );
+    const ter_str_id down( "t_stairs_down" );
+    const ter_str_id locked( "t_door_locked" );
+    const ter_str_id door( "t_door_c" );
+    const itype_id apple( "apple" );
+    const itype_id aspirin( "aspirin" );
+    for( const std::string terrain : { "hospital_2", "mil_base_road_entrance", "lumbermill_0_0", "cave" } ) {
+        offscreen::region::location loc;
+        loc.pos = pos;
+        loc.type = offscreen::region::classify( *oter_str_id( terrain == "cave" ? terrain : terrain +
+                                               "_north" ).id() );
+        const site place = offscreen::region::site_for( loc );
+        CAPTURE( terrain, loc.type.guard );
+        REQUIRE( place.kind == profile::perimeter );
+        for( unsigned seed = 1; seed <= 32; ++seed ) {
+            std::vector<std::array<int, 5>> previous;
+            for( int days : { 1, 7, 30, 100, 180, 365, 730, 1095, 1825, 2190, 3650, 7300 } ) {
+                auto blocks = std::make_unique<submap[]>( 4 );
+                footprint parts{};
+                for( int q = 0; q < 4; ++q ) {
+                    parts[q] = &blocks[q];
+                    blocks[q].set_all_ter( grass.id() );
+                }
+                const point_sm_ms entry( 4, 5 );
+                const point_sm_ms supply( 1, 2 );
+                const point_sm_ms inner( 4, 10 );
+                auto &sm = blocks[0];
+                sm.set_ter( entry, down.id() );
+                sm.set_ter( point_sm_ms( 1, 4 ), locked.id() );
+                sm.set_ter( point_sm_ms( 9, 4 ), door.id() );
+                auto &pile = sm.get_items( supply );
+                for( int n = 0; n < 6; ++n ) {
+                    pile.insert( item( apple, calendar::start_of_cataclysm ) );
+                }
+                item mission( apple, calendar::start_of_cataclysm );
+                mission.mission_id = 18;
+                pile.insert( mission );
+                pile.insert( item( aspirin, calendar::start_of_cataclysm ) );
+                sm.get_items( inner ).insert( item( apple, calendar::start_of_cataclysm ) );
+                const auto r = resolve( place, pos, parts, seed, days );
+                CAPTURE( days, seed );
+                CHECK( r.access == ( terrain == "cave" ? "exit" : "road" ) );
+                CHECK( r.removed <= 3 );
+                CHECK( pile.size() + r.removed == 8 );
+                CHECK( std::count_if( pile.begin(), pile.end(), []( const item &it ) {
+                    return it.mission_id == 18 || it.is_medication();
+                } ) == 2 );
+                CHECK( sm.get_items( inner ).size() == 1 );
+                CHECK( sm.get_ter( entry ) == down.id() );
+                CHECK( sm.get_ter( point_sm_ms( 1, 4 ) ) == locked.id() );
+                CHECK( r.wear.size() <= 2 );
+                CHECK( r.broken == 0 );
+                CHECK( r.moved == 0 );
+                if( !place.loot ) {
+                    CHECK( r.removed + r.opened == 0 );
+                } else if( !r.visits.empty() ) {
+                    CHECK( r.removed > 0 );
+                }
+                REQUIRE( r.visits.size() >= previous.size() );
+                CHECK( std::equal( previous.begin(), previous.end(), r.visits.begin() ) );
+                previous = r.visits;
+                if( std::getenv( "CDDA_HISTORY_STATS" ) ) {
+                    std::printf( "P35,%s,%u,%d,%zu,%d,%d,%d,%d,%zu\n", terrain.c_str(), seed, days,
+                                 r.visits.size(), r.eligible, r.removed, r.broken, r.opened, r.wear.size() );
+                }
+                if( days == 7300 && seed == 1 ) {
+                    if( terrain == "cave" ) {
+                        sm.set_ter( entry, grass.id() );
+                        CHECK( resolve( place, pos, parts, seed, days ).access == "no_exit" );
+                    } else {
+                        overmap_buffer.ter_set( road, oter_str_id( "field" ).id() );
+                        CHECK( resolve( place, pos, parts, seed, days ).access == "no_road" );
+                        overmap_buffer.ter_set( road, oter_str_id( "road_ew" ).id() );
+                    }
+                }
+            }
+        }
+    }
 }
 
 TEST_CASE( "offscreen_history_first_contact", "[offscreen][history]" )
