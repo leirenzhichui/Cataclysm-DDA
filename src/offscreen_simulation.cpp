@@ -38,6 +38,7 @@
 #include "npc.h"
 #include "omdata.h"
 #include "options.h"
+#include "offscreen_wilderness.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
 #include "overmap.h"
@@ -118,32 +119,52 @@ std::vector<point_sm_ms> fires_in( const submap &sm )
     return result;
 }
 
-bool ignite( submap &sm, const point_sm_ms &p )
+// -1 is an ordinary spark. Non-negative values count the remaining
+// grass-to-grass steps. A new grass fire cannot jump into trees or buildings.
+bool ignite( submap &sm, const point_sm_ms &p, const tripoint_abs_ms &pos, int left )
 {
-    if( protected_tile( sm, p ) || sm.get_field( p ).find_field( fd_fire ) ||
-        !( sm.get_ter( p ).obj().is_flammable() || sm.get_furn( p ).obj().is_flammable() ) ) {
+    if( protected_tile( sm, p ) || sm.get_field( p ).find_field( fd_fire ) ) {
+        return false;
+    }
+    const bool natural = offscreen::wild::fuel( pos, sm, p );
+    if( !natural && ( left >= 0 || !( sm.get_ter( p ).obj().is_flammable() ||
+                                      sm.get_furn( p ).obj().is_flammable() ) ) ) {
         return false;
     }
     sm.ensure_nonuniform();
     if( sm.get_field( p ).add_field( fd_fire, 1 ) ) {
         ++sm.field_count;
+        if( natural ) {
+            offscreen::wild::spread( pos, left < 0 ? 2 : left );
+        }
+        return true;
     }
-    return true;
+    return false;
+}
+
+template<typename P>
+void spark( std::map<P, int> &sparks, const P &pos, int left )
+{
+    auto it = sparks.emplace( pos, left );
+    if( !it.second ) {
+        int &prev = it.first->second;
+        prev = prev == -1 || left == -1 ? -1 : std::max( prev, left );
+    }
 }
 
 // Hand off between buckets only after the whole batch. Inserting while iterating
 // monster_map could rehash it or let a traveller act twice in a single tick.
 struct transfers {
     std::map<monster *, tripoint_abs_ms> moves;
-    std::set<tripoint_abs_ms> sparks;
+    std::map<tripoint_abs_ms, int> sparks;
 };
 
 void burn( submap &sm, const tripoint_abs_ms &origin, time_duration elapsed, transfers *edges,
-           bool fire_tick )
+           bool fire_tick, time_point when )
 {
     // Snapshot first: new flames cannot propagate again in the same step.
     const auto fires = fires_in( sm );
-    std::set<point_sm_ms> sparks;
+    std::map<point_sm_ms, int> sparks;
     for( const point_sm_ms &p : fires ) {
         field &fields = sm.get_field( p );
         field_entry &fire = *fields.find_field( fd_fire );
@@ -151,24 +172,30 @@ void burn( submap &sm, const tripoint_abs_ms &origin, time_duration elapsed, tra
         const bool contained = protected_tile( sm, p );
         const ter_t &ter = sm.get_ter( p ).obj();
         const furn_t &furn = sm.get_furn( p ).obj();
-        const bool fuel = !contained && ( ter.is_flammable() || furn.is_flammable() );
-        if( fire_tick && !contained && ( fuel || fire.get_field_intensity() >= 2 ) ) {
+        const auto abs = origin + p.raw();
+        const bool natural = !contained && offscreen::wild::fuel( abs, sm, p );
+        const bool fuel = !contained && ( natural || ter.is_flammable() || furn.is_flammable() );
+        const int remaining = natural ? offscreen::wild::remaining( abs ) : 0;
+        if( fire_tick && !contained && ( natural ? remaining > 0 :
+                                         ( fuel || fire.get_field_intensity() >= 2 ) ) ) {
+            const int left = natural ? remaining - 1 : -1;
             for( const point &dir : directions ) {
                 const point_sm_ms dest = p + dir;
                 if( inside( dest ) ) {
-                    sparks.insert( dest );
+                    spark( sparks, dest, left );
                 } else if( edges ) {
-                    edges->sparks.insert( origin + dest.raw() );
+                    spark( edges->sparks, origin + dest.raw(), left );
                 }
             }
         }
         if( age < ( fuel ? 4_minutes : 2_minutes ) ) {
             continue;
         }
+        offscreen::wild::exhausted( abs, sm, p, when );
         if( fuel && furn.is_flammable() ) {
             sm.set_furn( p, furn_str_id::NULL_ID() );
         }
-        if( fuel && ter.is_flammable() ) {
+        if( !natural && fuel && ter.is_flammable() ) {
             // Use the data-defined wreckage when possible. A null bash target
             // means that the old floor is gone, never put t_null into the map.
             ter_id result = sm.get_ter( p );
@@ -186,8 +213,8 @@ void burn( submap &sm, const tripoint_abs_ms &origin, time_duration elapsed, tra
             --sm.field_count;
         }
     }
-    for( const point_sm_ms &p : sparks ) {
-        ignite( sm, p );
+    for( const auto &[p, left] : sparks ) {
+        ignite( sm, p, origin + p.raw(), left );
     }
 }
 
@@ -903,7 +930,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             c.fire_seconds = ( c.fire_seconds + dt ) % 30;
             if( area.sm->field_count ) {
                 burn( *area.sm, project_to<coords::ms>( entry.first ), time_duration::from_turns( dt ),
-                      edges, fire_tick );
+                      edges, fire_tick, time_point( now + at + dt ) );
             }
             ++area.steps;
         }
@@ -1101,6 +1128,7 @@ void overmapbuffer::resume_submap( const tripoint_abs_sm &pos, submap &sm )
     auto &pending = om->offscreen_updates;
     const auto it = pending.find( key );
     if( it == pending.end() ) {
+        offscreen::wild::resume( pos, sm );
         return;
     }
     const time_duration elapsed = calendar::turn - it->second;
@@ -1110,6 +1138,7 @@ void overmapbuffer::resume_submap( const tripoint_abs_sm &pos, submap &sm )
         simulate( *this, *om, key, sm, it->second, calendar::turn, regional_tick, nullptr );
     }
     pending.erase( key );
+    offscreen::wild::resume( pos, sm );
     offscreen::release( pos );
     automation::telemetry::resumed( pos, to_turns<int>( elapsed ), ran );
 }
@@ -1239,15 +1268,18 @@ void overmapbuffer::process_offscreen( const tripoint_abs_ms &player )
         dest->second->monster_map.insert( std::move( node ) );
         track_offscreen( pos );
     }
-    for( const tripoint_abs_ms &to : edges.sparks ) {
+    for( const auto &[to, left] : edges.sparks ) {
         const tripoint_abs_sm pos = project_to<coords::sm>( to );
         if( here.inbounds( to ) ) {
             const tripoint_bub_ms local = here.get_bub( to );
+            const submap *target = MAPBUFFER.lookup_submap( pos );
+            const bool natural = target && offscreen::wild::fuel( to, *target, offset( to ) );
             if( !here.has_field_at( local, fd_fire ) &&
                 !here.has_flag( ter_furn_flag::TFLAG_FIRE_CONTAINER, local ) &&
                 !here.has_flag( ter_furn_flag::TFLAG_SEALED, local ) &&
                 !here.has_flag( ter_furn_flag::TFLAG_SWIMMABLE, local ) &&
-                ( here.ter( local ).obj().is_flammable() || here.furn( local ).obj().is_flammable() ) ) {
+                ( natural || ( left < 0 && ( here.ter( local ).obj().is_flammable() ||
+                                             here.furn( local ).obj().is_flammable() ) ) ) ) {
                 here.add_field( local, fd_fire, 1 );
             }
             continue;
@@ -1256,7 +1288,7 @@ void overmapbuffer::process_offscreen( const tripoint_abs_ms &player )
             continue;
         }
         submap *sm = MAPBUFFER.lookup_submap( pos );
-        if( sm && ignite( *sm, offset( to ) ) ) {
+        if( sm && ignite( *sm, offset( to ), to, left ) ) {
             track_offscreen( pos );
         }
     }

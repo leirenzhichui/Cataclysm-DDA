@@ -28,6 +28,7 @@
 #include "npc.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
+#include "offscreen_wilderness.h"
 #include "offscreen_region.h"
 #include "offscreen_region_events.h"
 #include "omdata.h"
@@ -1154,6 +1155,170 @@ TEST_CASE( "offscreen_town_routes_across_overmaps", "[offscreen][history][evacua
     history::arrive( shop );
     CHECK( snapshot() == once );
     CHECK( shelf.size() == 185 );
+
+    // A field on the far bank can only see traffic that actually made
+    // it across a connected deck. The road and the field cross an OM seam.
+    const tile verge = center + point( 1, -1 );
+    const tile bridge = center + point::east;
+    const tile deck = bridge + tripoint( 0, 0, 1 );
+    set( bridge, "bridge_east" );
+    set( deck, "bridge_road_east" );
+    history::clear();
+    CHECK( passing( verge, 17, 7 * 1440 ).minute >= 0 );
+    set( deck, "open_air" );
+    CHECK( passing( verge, 17, 7 * 1440 ).minute < 0 );
+    history::clear();
+    CHECK( passing( verge, 17, 7 * 1440 ).minute < 0 );
+    set( bridge, "road_ew" );
+    history::clear();
+
+    namespace wild = offscreen::wild;
+    override_option nature( "OFFSCREEN_WILDERNESS", "true" );
+    const auto loc = offscreen::region::inspect( verge );
+    const ter_str_id grass( "t_grass" );
+    const ter_str_id worn( "t_grass_grazed" );
+    const ter_str_id paving( "t_pavement" );
+    const ter_str_id river( "t_water_dp" );
+    const ter_str_id dead( "t_grass_dead" );
+    const auto corner = project_to<coords::sm>( verge );
+    auto ground = std::make_unique<submap[]>( 4 );
+    history::footprint surface{};
+    for( int q = 0; q < 4; ++q ) {
+        surface[q] = &ground[q];
+        ground[q].set_all_ter( grass.id() );
+    }
+    const auto count = [&]( const ter_str_id &id ) {
+        int n = 0;
+        for( const submap *sm : surface ) {
+            for( int x = 0; x < SEEX; ++x ) {
+                for( int j = 0; j < SEEY; ++j ) {
+                    n += sm->get_ter( point_sm_ms( x, j ) ) == id.id();
+                }
+            }
+        }
+        return n;
+    };
+    const auto revisit = [&]() {
+        for( int q = 0; q < 4; ++q ) {
+            wild::resume( corner + point( q % 2, q / 2 ), *surface[q] );
+        }
+    };
+    calendar::turn = calendar::start_of_cataclysm + 7_days;
+    REQUIRE( wild::candidate( loc ) );
+    CHECK( !wild::candidate( offscreen::region::inspect( house ) ) );
+    for( unsigned seed = 1; seed <= 32; ++seed ) {
+        history::clear();
+        REQUIRE( passing( verge, seed, 7 * 1440 ).minute >= 0 );
+        CHECK( passing( verge, seed, 14 * 1440 ).minute == -1 );
+        CHECK( passing( verge - point( 0, 9 ), seed, 7 * 1440 ).minute == -1 );
+    }
+    history::clear();
+    wild::remember( loc, "original" );
+    wild::arrive( loc, surface, "modified", 17 );
+    CHECK( count( worn ) == 0 );
+    wild::remember( loc, "original" );
+    const auto entry = point_sm_ms( 0, SEEY - 1 );
+    ground[3].spawns.emplace_back( mtype_id( "mon_rabbit" ), 1, entry );
+    wild::arrive( loc, surface, "original", 17 );
+    REQUIRE( count( worn ) == 3 );
+    CHECK( ground[3].spawns.front().pos != entry );
+    CHECK( ground[3].spawns.size() == 1 );
+    const std::string stamped = snapshot();
+    restore( stamped );
+    revisit();
+    CHECK( snapshot() == stamped );
+    REQUIRE( ground[3].get_ter( entry ) == worn.id() );
+    ground[3].set_ter( entry, paving.id() );
+    calendar::turn += 7_days;
+    revisit();
+    CHECK( count( worn ) == 0 );
+    CHECK( count( paving ) == 1 );
+    CHECK( count( grass ) == 575 );
+    const std::string faded = snapshot();
+    revisit();
+    CHECK( snapshot() == faded );
+    history::clear();
+    calendar::turn = calendar::start_of_cataclysm + 7_days;
+    for( int i = 0; i < SEEX; ++i ) {
+        ground[2].set_ter( point_sm_ms( i, SEEY - 1 ), river.id() );
+        ground[3].set_ter( point_sm_ms( i, SEEY - 1 ), river.id() );
+    }
+    wild::remember( loc, "shore" );
+    wild::arrive( loc, surface, "shore", 17 );
+    CHECK( count( worn ) == 0 );
+    ground[3].set_ter( entry + point::east, grass.id() );
+    wild::remember( loc, "shore" );
+    wild::arrive( loc, surface, "shore", 17 );
+    CHECK( count( worn ) == 3 );
+    CHECK( count( river ) == 23 );
+    history::clear();
+    calendar::turn = calendar::start_of_cataclysm + 100_days;
+    CHECK_FALSE( wild::candidate( loc ) );
+    auto burned = loc;
+    burned.extra = "mx_burned_ground";
+    burned.type.guard = "extra";
+    ground[0].set_ter( point_sm_ms( 3, 3 ), dead.id() );
+    REQUIRE( wild::candidate( burned ) );
+    wild::remember( burned, "vanilla" );
+    wild::arrive( burned, surface, "vanilla", 17 );
+    CHECK( count( dead ) == 1 );
+    CHECK( ground[0].field_count == 0 );
+    CHECK_FALSE( wild::pending( verge ) );
+    history::clear();
+    const auto abs = project_to<coords::ms>( corner );
+    const point_sm_ms ignition( 3, 4 );
+    auto &fire_sm = remote_ground( corner );
+    auto restore_sm = std::make_unique<submap>( std::move( fire_sm ) );
+    on_out_of_scope restore_fire( [&]() {
+        fire_sm = std::move( *restore_sm );
+    } );
+    restore_on_out_of_scope backup_schedule( std::move( east.offscreen_updates ) );
+    east.offscreen_updates.clear();
+    fire_sm = submap();
+    fire_sm.set_all_ter( grass.id() );
+    for( int j = 0; j < SEEY; ++j ) {
+        fire_sm.set_ter( point_sm_ms( 4, j ), river.id() );
+    }
+    fire_sm.set_ter( point_sm_ms( 2, 4 ), paving.id() );
+    fire_sm.get_items( point_sm_ms( 3, 5 ) ).insert( item( apple ) );
+    REQUIRE( wild::fuel( abs + ignition.raw(), fire_sm, ignition ) );
+    const auto set_fire = [&]() {
+        REQUIRE( fire_sm.get_field( ignition ).add_field( fd_fire, 1 ) );
+        ++fire_sm.field_count;
+        overmap_buffer.track_offscreen_fire( corner, fire_sm );
+    };
+    set_fire();
+    REQUIRE( fire_sm.get_field( ignition ).remove_field( fd_fire ) );
+    --fire_sm.field_count;
+    calendar::turn += 10_minutes;
+    overmap_buffer.resume_submap( corner, fire_sm );
+    CHECK( fire_sm.get_ter( ignition ) == grass.id() );
+    CHECK( fire_sm.field_count == 0 );
+    set_fire();
+    calendar::turn += 10_minutes;
+    overmap_buffer.resume_submap( corner, fire_sm );
+    CHECK( fire_sm.field_count == 0 );
+    CHECK( fire_sm.get_ter( ignition ) == dead.id() );
+    CHECK( fire_sm.get_ter( ignition + point::north ) == dead.id() );
+    CHECK( fire_sm.get_ter( point_sm_ms( 5, 4 ) ) == grass.id() );
+    CHECK( fire_sm.get_ter( point_sm_ms( 4, 4 ) ) == river.id() );
+    CHECK( fire_sm.get_ter( point_sm_ms( 2, 4 ) ) == paving.id() );
+    CHECK( fire_sm.get_ter( point_sm_ms( 3, 5 ) ) == grass.id() );
+    CHECK( fire_sm.get_ter( point_sm_ms( 3, 0 ) ) == grass.id() );
+    restore( snapshot() );
+    fire_sm.set_ter( ignition, paving.id() );
+    calendar::turn += 7_days;
+    overmap_buffer.resume_submap( corner, fire_sm );
+    CHECK( fire_sm.get_ter( ignition + point::north ) == dead.id() );
+    calendar::turn += 365_days;
+    if( season_of_year( calendar::turn ) == WINTER ) {
+        calendar::turn += calendar::season_length();
+    }
+    overmap_buffer.resume_submap( corner, fire_sm );
+    CHECK( fire_sm.get_ter( ignition ) == paving.id() );
+    CHECK( fire_sm.get_ter( ignition + point::north ) == grass.id() );
+    history::clear();
+    restore( once );
 
     set( center + point::east, "field" );
     const auto disrupted = arrivals( house, 32, later );

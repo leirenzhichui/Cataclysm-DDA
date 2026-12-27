@@ -52,6 +52,12 @@ struct visit {
 };
 
 std::vector<visit> arrivals( const tile &pos, unsigned seed, int elapsed );
+struct passage {
+    tile origin;
+    tile road;
+    int minute = -1;
+};
+passage passing( const tile &pos, unsigned seed, int elapsed );
 void write_info( JsonOut &out, const std::vector<visit> &visits );
 void save( JsonOut &out );
 void load( const JsonObject &obj );

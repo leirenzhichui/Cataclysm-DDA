@@ -285,16 +285,8 @@ wave allocate( const tile &origin, int day, const std::array<lane, 4> &roads )
     return w;
 }
 
-std::vector<visit> arrivals( const tile &pos, unsigned seed, int elapsed )
+static std::set<tile> sources_near( const tile &pos )
 {
-    std::vector<visit> result;
-    if( elapsed < 3 * 1440 || pos.z() != 0 ) {
-        return result;
-    }
-    const auto here = region::inspect( pos );
-    if( !here.type.guard.empty() ) {
-        return result;
-    }
     // Include all possible entrances of a rotated 3x3 building. Look up at
     // most four existing overmaps, never generate an overmap or a submap.
     constexpr int radius = range + 1 + 4;
@@ -317,24 +309,74 @@ std::vector<visit> arrivals( const tile &pos, unsigned seed, int elapsed )
             }
         }
     }
-    for( const tile &center : sources ) {
+    return sources;
+}
+
+static const wave &plan_for( const tile &center, unsigned seed )
+{
+    // Freeze the whole distribution, even when this site got no slot.
+    // No later load, intervention or empty shelf can re-roll a city.
+    if( !plans.count( center ) ) {
+        std::array<lane, 4> roads;
+        const int mask = connections( center ).mask;
+        for( int i = 0; i < 4; ++i ) {
+            if( mask & ( 1 << i ) ) {
+                roads[i] = trace( center, i );
+            }
+        }
+        plans.emplace( center, allocate( center, departure( center, seed ), roads ) );
+    }
+    return plans.at( center );
+}
+
+// Follow an existing evacuation only as far as the passing road. A blocked
+// segment invalidates downstream tracks, not the part already travelled.
+passage passing( const tile &pos, unsigned seed, int elapsed )
+{
+    passage best;
+    if( elapsed < 3 * 1440 || elapsed >= 14 * 1440 || pos.z() != 0 ) {
+        return best;
+    }
+    for( const tile &center : sources_near( pos ) ) {
+        if( distance( center, pos ) > range + 1 || departure( center, seed ) * 1440 > elapsed ) {
+            continue;
+        }
+        const wave &w = plan_for( center, seed );
+        for( const stop &s : w.stops ) {
+            tile prev = center;
+            int minute = w.day * 1440 + s.delay;
+            for( const tile &p : s.path ) {
+                minute += travel;
+                if( !connected( prev, p ) || minute > elapsed ) {
+                    break;
+                }
+                if( distance( p, pos ) == 1 && elapsed - minute < 7 * 1440 &&
+                    ( best.minute < 0 || minute < best.minute ) ) {
+                    best = { center, p, minute };
+                }
+                prev = p;
+            }
+        }
+    }
+    return best;
+}
+
+std::vector<visit> arrivals( const tile &pos, unsigned seed, int elapsed )
+{
+    std::vector<visit> result;
+    if( elapsed < 3 * 1440 || pos.z() != 0 ) {
+        return result;
+    }
+    const auto here = region::inspect( pos );
+    if( !here.type.guard.empty() ) {
+        return result;
+    }
+    for( const tile &center : sources_near( pos ) ) {
         const int day = departure( center, seed );
         if( day * 1440 > elapsed ) {
             continue;
         }
-        // Freeze the whole distribution, even when this site got no slot.
-        // No later load, intervention or empty shelf can re-roll a city.
-        if( !plans.count( center ) ) {
-            std::array<lane, 4> roads;
-            const int mask = connections( center ).mask;
-            for( int i = 0; i < 4; ++i ) {
-                if( mask & ( 1 << i ) ) {
-                    roads[i] = trace( center, i );
-                }
-            }
-            plans.emplace( center, allocate( center, day, roads ) );
-        }
-        const wave &w = plans.at( center );
+        const wave &w = plan_for( center, seed );
         for( const stop &s : w.stops ) {
             if( s.anchor != here.anchor ) {
                 continue;
