@@ -28,6 +28,7 @@
 #include "input_enums.h"
 #include "json.h"
 #include "json_loader.h"
+#include "offscreen_region.h"
 #include "output.h"
 #include "path_info.h"
 #include "point.h"
@@ -144,6 +145,7 @@ void respond( int id, const std::string &status, const prompt *ctxt = nullptr,
             out.member( "safety_ignored", safety_count );
             out.member( "last_message", latest_message );
             out.member( "last_warning", last_warning );
+            offscreen::region::write( out, get_avatar().pos_abs_omt() );
         }
     }
     if( since >= 0 ) {
@@ -558,6 +560,16 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         respond( id, "wrong_context", &ctxt );
         return nullptr;
     }
+    if( action == "region-catalog" && &ctxt.ctxt == player_context ) {
+        std::ostringstream buffer;
+        JsonOut out( buffer );
+        out.start_object();
+        out.member( "status", "read" );
+        offscreen::region::catalog( out, obj.get_int( "offset", 0 ) );
+        out.end_object();
+        server::reply( id, buffer.str() );
+        return nullptr;
+    }
     if( action == "events" ) {
         int since = obj.get_int( "since", 0 );
         if( obj.get_string( "session", "" ) != session || since > sequence || since < 0 ) {
@@ -594,7 +606,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         screen( id, ctxt );
         return nullptr;
     }
-    if( action == "state" || action == "observe" ) {
+    if( action == "state" || action == "observe" || action == "region" ) {
         record( "command", action, "read", ++serial );
         respond( id, "read", &ctxt, serial, -1, action == "observe" );
         return nullptr;

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock
 
 from cdda_automation import request
-from cdda_log import describe, error_summary
+from cdda_log import describe, error_summary, region_text
 from cdda_session import _exit_game, _log_control
 
 PORT = None
@@ -27,6 +27,19 @@ class DebugLog(unittest.TestCase):
         self.assertEqual(describe("debug:continue"), "跳过这一次报错")
         self.assertEqual(describe("debug:ignore"), "本次运行忽略同一处报错")
 
+    def test_region_page(self):
+        self.assertIn("等待角色", region_text(None))
+        sample = dict(name="测试小屋", terrain="cabin", base="home", source="test_mod",
+                      method="inherited", profile="home", age=1825, block_sites=1, sector_sites=1,
+                      city_sites=0, enabled=True, resources=25, defense=12, activity=8,
+                      flammability=20, recovery=0, animals=0, guard="special", loot=True)
+        self.assertIn("特殊地点保护", region_text(sample))
+        self.assertIn("test_mod", region_text(sample))
+        self.assertNotIn("首访规则允许", region_text(sample))
+        sample.update(guard="", status="applied", days=10, visits=1, removed=1, eligible=3)
+        self.assertIn("带走 1/3 堆", region_text(sample))
+        self.assertIn("第 10 天结算", region_text(sample))
+
     def test_input_labels(self):
         self.assertEqual(describe("do:换弹"), "换弹")
         self.assertEqual(describe("choose:等待"), "选择 等待")
@@ -39,7 +52,7 @@ class DebugLog(unittest.TestCase):
 class SessionCommands(unittest.TestCase):
     def test_log_command_bounds(self):
         for operation, values in (("move", [30]), ("resize", [320, 50]), ("pin", [1]),
-                                  ("scroll", [40000])):
+                                  ("scroll", [40000]), ("tab", [8])):
             with self.assertRaises(RuntimeError):
                 _log_control(18888, operation, values)
 
@@ -83,6 +96,23 @@ class LocalController(unittest.TestCase):
 
     def send(self, action, **fields):
         return request(PORT, action, **fields)
+
+    def test_region_read_only(self):
+        before = self.send("events")
+        if not before["playing"]:
+            self.skipTest("Requires a loaded character")
+        info = self.send("region")
+        self.assertEqual(info["region"], before["region"])
+        self.assertEqual(before["turn"], info["turn"])
+        self.assertEqual([n // 24 for n in info["position"][:2]], info["region"]["pos"][:2])
+        for key, width in (("sector", 32), ("block", 8)):
+            self.assertEqual([v // width for v in info["region"]["pos"][:2]], info["region"][key])
+        first = self.send("region-catalog", offset=0)
+        second = self.send("region-catalog", offset=100)
+        self.assertEqual(len(first["regions"]), 100)
+        self.assertEqual(first["total"], second["total"])
+        self.assertLess(first["regions"][-1]["terrain"], second["regions"][0]["terrain"])
+        self.assertEqual(before["turn"], self.send("events")["turn"])
 
     def test_feedback(self):
         before = self.send("state")

@@ -42,6 +42,9 @@ def main():
     sub.add_parser("case-end", help="结束测试并生成判定报告")
     for name in ("window", "state", "observe", "pause", "resume", "wait", "events", "screen"):
         sub.add_parser(name)
+    sub.add_parser("region", help="查看当前地区识别与首访历史")
+    catalog = sub.add_parser("region-catalog", help="分页查看已加载的地形规则")
+    catalog.add_argument("--offset", type=int, default=0)
     actions = sub.add_parser("actions", help="当前界面支持的指令、按键和菜单项")
     actions.add_argument("--offset", type=int, default=0)
     choose = sub.add_parser("choose", help="按当前列表的行号与文字确认选项")

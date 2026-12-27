@@ -31,9 +31,9 @@ CONTROL = dict(pause="已暂停指令，仍可手动操作", resume="已恢复�
 BG, CARD, LINE = "#12181c", "#1c282e", "#2b393e"
 TEXT, MUTED, MINT, GOLD = "#e3ebe9", "#a1b1b5", "#79d7b8", "#eac78a"
 FONT = "Microsoft YaHei UI"
-PAGES = ("操作日志", "跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告")
+PAGES = ("操作日志", "跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告", "地区信息")
 EMPTY = ("等待游戏指令", "标记对象后，这里会显示状态变化。", "等待区域离开泡泡或进行补算。",
-         "等待下一次后台模拟采样。", "暂无异常记录", "开始测试后，这里会显示检查结果。")
+         "等待下一次后台模拟采样。", "暂无异常记录", "开始测试后，这里会显示检查结果。", "等待地区信息。")
 RED, SELECTED = "#ff9985", "#22413f"
 
 
@@ -84,6 +84,67 @@ def target_lines(target, connected):
     return stat, detail, color
 
 
+
+def region_text(r):
+    if not r:
+        return "等待角色进入地图。菜单和对话期间不推测所在地区。"
+    names = {"home": "住宅", "grocery": "超市", "warehouse": "仓库", "forest": "林地",
+             "field": "原野", "road": "道路", "wetland": "湿地", "water": "水域",
+             "facility": "设施", "settlement": "聚落", "farm": "农场", "anomaly": "异常地区"}
+    methods = {"explicit": "专用配置", "inherited": "地形继承", "inferred": "属性推断"}
+    guards = {"readonly": "只读分类", "special": "特殊地点保护", "level": "非地表楼层",
+              "unloaded": "地图尚未载入", "sensitive": "异常或剧情保护", "override": "模组覆盖待适配",
+              "extra": "地图额外事件保护", "unknown": "未识别，保留原状", "conflict": "规则冲突，保留原状"}
+    statuses = {"pending": "等待首次接触", "start": "出生点保护", "changed": "现场已改变",
+                "occupied": "已有居民", "disabled": "初访时模拟关闭", "protected": "规则或保护范围变更",
+                "unknown": "生成依据不足", "applied": "已结算，重访不重复处理"}
+    def coords(k):
+        return "(" + ", ".join(map(str, r.get(k, []))) + ")"
+    def mod(k):
+        value = r.get(k)
+        return "原版" if value == "dda" else value or "未知"
+    def allowed(fields):
+        return "、".join(label for key, label in fields if r.get(key)) or "无"
+    if not r.get("terrain"):
+        return "当前地区尚未载入。"
+    status = r.get("status")
+    guard = guards.get(r.get("guard"))
+    city = r.get("city") or r.get("city_key") or "城镇范围外"
+    lines = [f"{r['name']}  ·  {names.get(r.get('base'), '未知类型')}  ·  有效历史 {r['age']} 天",
+             f"地块 {coords('pos')}    建筑原点 {coords('anchor')}",
+             f"{city}    街区 {coords('block')}    区域 {coords('sector')}",
+             f"地形 {r['terrain']}  ·  来源 {mod('source')}",
+             f"{methods.get(r.get('method'), '未识别')}  ·  {r.get('profile') or '无配置'}  ·  {mod('profile_source')}"]
+    if r.get("special"):
+        lines.append("特殊地点  " + r["special"])
+    if r.get("extra") or r.get("anomaly"):
+        lines.append("… 异常或额外事件  " + "  ".join(filter(None, (r.get("anomaly"), r.get("extra")))))
+    lines += ["", "首访历史  ·  " + statuses.get(status, "无可追溯记录")]
+    if status == "applied":
+        lines.append(f"✓ 第 {r['days']} 天结算  ·  来访 {r['visits']} 次  ·  带走 {r['removed']}/{r['eligible']} 堆")
+    if r.get("legacy"):
+        lines.append("… 旧版记录，保留已发生的结果")
+    lines.append(f"已登记地块  建筑 {r.get('building_sites', 0)}  /  街区 {r['block_sites']}  /  "
+                 f"区域 {r['sector_sites']}  /  城镇 {r['city_sites']}")
+    if not r["enabled"]:
+        lines.append("… 世界已关闭远处模拟")
+    if guard:
+        lines.append("… " + guard + "，不追加初访变化")
+    else:
+        events = allowed([("loot", "搜寻"), ("doors", "开门"), ("windows", "破窗"), ("movement", "生成点移动")])
+        lines.append("首访规则允许  " + events)
+    if r.get("base") not in ("unknown", "anomaly"):
+        lines += ["", "地区属性  ·  规则评分，非现场库存",
+                  f"物资 {r['resources']}    人类活动 {r['activity']}    防御 {r['defense']}",
+                  f"可燃性 {r['flammability']}    自然恢复 {r['recovery']}    动物活动 {r['animals']}"]
+    future = allowed([("fire", "历史火灾"), ("migration", "迁居"), ("conflict", "阵营冲突"),
+                      ("settlement", "定居")])
+    if future != "无":
+        lines.append("… 仅配置，尚未执行  " + future)
+    lines.append("保护  任务物品、唯一角色和玩家改动")
+    return "\n".join(lines)
+
+
 def describe(label):
     kind, _, arg = label.partition(":")
     if kind == "do":
@@ -115,7 +176,7 @@ def describe(label):
     if kind == "menu":
         return "菜单 · " + MENU.get(arg, "选择")
     return {"wait": "等待一回合", "state": "查看当前状态",
-            "observe": "查看可见生物"}.get(kind, "操作")
+            "region": "查看地区信息", "observe": "查看可见生物"}.get(kind, "操作")
 
 
 def error_summary(text):
@@ -256,14 +317,17 @@ class LogWindow:
         return PAGES[self.page]
 
     def layout_tabs(self, width):
-        columns = len(PAGES) if width >= self.navigation_width else 3
+        columns = len(PAGES) if width >= self.navigation_width else 4
         if self.columns == columns:
             return
         self.columns = columns
-        span = len(PAGES) // columns
+        # Narrow windows use four equal buttons, then three, with no empty column.
+        for i in range(12):
+            self.tabs.columnconfigure(i, weight=int(i < (7 if columns == 7 else 12)), uniform="nav")
         for index, button in enumerate(self.buttons):
-            button.grid(row=index // columns, column=(index % columns) * span,
-                        columnspan=span, sticky="ew")
+            row, col = divmod(index, columns)
+            span = 1 if columns == 7 else (3 if row == 0 else 4)
+            button.grid(row=row, column=col * span, columnspan=span, sticky="ew")
 
     def highlight_tab(self):
         for i, btn in enumerate(self.buttons):
@@ -440,6 +504,7 @@ class LogWindow:
             self.session = reply["session"]
             self.cursor = 0
         self.pages = reply.get("pages", self.pages)
+        self.pages["地区信息"] = region_text(reply.get("region"))
         self.archive_error = reply.get("archive_error", "")
         self.paused = reply["paused"]
         self.toggle.configure(text="恢复指令" if self.paused else "暂停指令", state="normal")
