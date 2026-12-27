@@ -60,6 +60,7 @@
 #include "messages.h"
 #include "mission.h"
 #include "monfaction.h"
+#include "animal_needs.h"
 #include "monster.h"
 #include "mtype.h"
 #include "output.h"
@@ -311,6 +312,10 @@ bool mattack::none( monster * )
 
 bool mattack::eat_crop( monster *z )
 {
+    const auto needs = animal_needs::inspect( *z );
+    if( needs.kind != animal_needs::diet::none && needs.fullness > 50 ) {
+        return true;
+    }
     std::optional<tripoint_bub_ms> target;
     int num_targets = 1;
     map &here = get_map();
@@ -325,7 +330,11 @@ bool mattack::eat_crop( monster *z )
             add_msg_if_player_sees( *z, _( "The %1s eats the %2s." ), z->name(), here.furnname( p ) );
             here.furn_set( *target, furn_str_id( here.furn( *target )->plant->base ) );
             here.i_clear( *target );
+            animal_needs::fed( *z, calendar::turn );
             return true;
+        }
+        if( needs.kind != animal_needs::diet::none ) {
+            continue;
         }
         map_stack items = here.i_at( p );
         for( item &item : items ) {
@@ -466,6 +475,9 @@ bool mattack::absorb_items( monster *z )
 
 bool mattack::eat_food( monster *z )
 {
+    if( animal_needs::managed( *z ) ) {
+        return true; // Shared foraging handles loose food and carcasses.
+    }
     map &here = get_map();
     for( const tripoint_bub_ms &p : here.points_in_radius( z->pos_bub(), 1 ) ) {
         //Protect crop seeds from carnivores, give omnivores eat_crop special also
@@ -502,6 +514,9 @@ bool mattack::eat_food( monster *z )
 
 bool mattack::eat_carrion( monster *z )
 {
+    if( animal_needs::managed( *z ) ) {
+        return true; // Shared foraging handles loose food and carcasses.
+    }
     map &here = get_map();
     for( const tripoint_bub_ms &p : here.points_in_radius( z->pos_bub(), 1 ) ) {
         // Don't snap up food RIGHT under the player's nose.
@@ -528,6 +543,10 @@ bool mattack::eat_carrion( monster *z )
 
 bool mattack::graze( monster *z )
 {
+    const auto needs = animal_needs::inspect( *z );
+    if( needs.kind != animal_needs::diet::none && needs.fullness > 50 ) {
+        return true;
+    }
     map &here = get_map();
     //Grazers eat grass and entire plants or bushes. Toxic/inedible plants can be blacklisted with GRAZER_INEDIBLE.
     for( const tripoint_bub_ms &p : here.points_in_radius( z->pos_bub(), 1 ) ) {
@@ -538,19 +557,19 @@ bool mattack::graze( monster *z )
         if( here.has_flag( ter_furn_flag::TFLAG_FLOWER, p ) &&
             !here.has_flag( ter_furn_flag::TFLAG_GRAZER_INEDIBLE, p ) ) {
             here.furn_set( p, furn_str_id::NULL_ID() );
-            //Calorie amount is based on the "small_plant" dummy item, as with the grazer mutation.
+            animal_needs::fed( *z, calendar::turn );
             return true;
         }
         if( here.has_flag( ter_furn_flag::TFLAG_SHRUB, p ) &&
             !here.has_flag( ter_furn_flag::TFLAG_GRAZER_INEDIBLE, p ) ) {
             add_msg_if_player_sees( *z, _( "The %1s eats the %2s." ), z->name(), here.tername( p ) );
             here.ter_set( p, ter_t_dirt );
-            //Calorie amount is based on the "underbrush" dummy item, as with the grazer mutation.
+            animal_needs::fed( *z, calendar::turn );
             return true;
         }
         if( here.has_flag( ter_furn_flag::TFLAG_GRAZABLE, p ) ) {
             here.ter_set( p, here.get_ter_transforms_into( p ) );
-            //Calorie amount is based on the "grass" dummy item, as with the grazer mutation.
+            animal_needs::fed( *z, calendar::turn );
             return true;
         }
     }
@@ -559,6 +578,10 @@ bool mattack::graze( monster *z )
 
 bool mattack::browse( monster *z )
 {
+    const auto needs = animal_needs::inspect( *z );
+    if( needs.kind != animal_needs::diet::none && needs.fullness > 50 ) {
+        return true;
+    }
     map &here = get_map();
     //Browsers eat fruit/nuts/etc off of seasonally harvestable plants and trees.
     for( const tripoint_bub_ms &p : here.points_in_radius( z->pos_bub(), 1 ) ) {
@@ -571,7 +594,7 @@ bool mattack::browse( monster *z )
             if( !harvest.is_null() || !harvest->empty() ) {
                 add_msg_if_player_sees( *z, _( "The %1s eats from the %2s." ), z->name(), here.tername( p ) );
                 here.ter_set( p, here.get_ter_transforms_into( p ) );
-                //Calorie amount is based on the "underbrush" dummy item, as with the grazer mutation.
+                animal_needs::fed( *z, calendar::turn );
                 return true;
             }
         }

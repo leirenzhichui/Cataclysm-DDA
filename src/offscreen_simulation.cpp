@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "animal_needs.h"
 #include "automation_telemetry.h"
 #include "automation_watch.h"
 #include "bodypart.h"
@@ -318,6 +319,8 @@ struct participant {
     area_state *original = nullptr;
     bool survival = false;
     basecamp *camp = nullptr;
+    bool animal = false;
+    bool approaching = false;
 };
 
 struct encounter {
@@ -349,8 +352,13 @@ bool opponents( const actor &a, const actor &b, const encounter &batch )
         return batch.npc_conflict && ordinary( *a.person ) && ordinary( *b.person ) &&
                ( a.hostile( b ) || b.hostile( a ) );
     }
-    if( a.mon && b.mon && !batch.monster_conflict ) {
-        return false;
+    if( a.mon && b.mon ) {
+        if( !batch.monster_conflict ) {
+            return false;
+        }
+        if( animal_needs::potential_prey( *a.mon, *b.mon ) ) {
+            return animal_needs::hunting( *a.mon, *b.mon );
+        }
     }
     return a.hostile( b );
 }
@@ -492,7 +500,9 @@ void include_neighbors( overmapbuffer &buffer, encounter &batch, time_point unti
                 if( !std::any_of( range.first, range.second, [&]( const auto &m ) {
                     return !m.second.is_dead() && ( human ? separation( p, m.second.pos_abs() ) <= reach :
                                                    ( batch.monster_conflict && separation( p, m.second.pos_abs() ) <= sight &&
-                                                     ( batch.units[i].unit.mon->attitude_to( m.second ) == Creature::Attitude::HOSTILE ||
+                                                     ( animal_needs::potential_prey( *batch.units[i].unit.mon, m.second ) ||
+                                                       animal_needs::potential_prey( m.second, *batch.units[i].unit.mon ) ||
+                                                       batch.units[i].unit.mon->attitude_to( m.second ) == Creature::Attitude::HOSTILE ||
                                                        m.second.attitude_to( *batch.units[i].unit.mon ) == Creature::Attitude::HOSTILE ) ) );
                 } ) && !std::any_of( npcs.begin(), npcs.end(), [&]( const auto &n ) {
                     return n && n->pos_abs_sm() == dest && !n->is_active() && !n->is_dead() &&
@@ -1600,12 +1610,14 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         p.survival = p.camp || ( batch.survival && independent_survivor( p.unit ) );
         if( p.unit.mon ) {
+            p.animal = animal_needs::managed( *p.unit.mon );
             p.id = offscreen::identity( *p.unit.mon );
         }
     }
     std::vector<intent> plans( batch.units.size() );
     std::vector<int> damage( batch.units.size() );
     std::vector<int> noises( batch.units.size() );
+    std::vector<monster *> hunters( batch.units.size() );
     int idle_steps = 0;
     int quiet_steps = 0;
     while( at < 0 ) {
@@ -1635,6 +1647,14 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             if( p.survival && available( p, at, edges ) ) {
                 dt = std::min( dt, offscreen::life_deadline( *p.unit.person ) );
             }
+            if( p.animal && available( p, at, edges ) ) {
+                dt = std::min( dt, animal_needs::deadline( *p.unit.mon, p.approaching ) );
+                // Idle grazing animals do not drift away from a food patch
+                // before their first meal. Preserve explicit goals and combat.
+                if( !plans[i].target && !plans[i].action && !p.unit.mon->has_dest() ) {
+                    plans[i].hold = true;
+                }
+            }
             if( plans[i].action ) {
                 dt = std::min( dt, plans[i].action->duration - plans[i].action->seconds );
             }
@@ -1650,6 +1670,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         // Reserve all hits before changing anyone's health. A mutual lethal
         // hit is independent of map order and unordered monster buckets.
+        std::fill( hunters.begin(), hunters.end(), nullptr );
         std::fill( noises.begin(), noises.end(), 0 );
         std::fill( damage.begin(), damage.end(), 0 );
         for( size_t i = 0; i < plans.size(); ++i ) {
@@ -1678,8 +1699,13 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             state.seconds += dt;
             if( state.seconds == state.duration &&
                 ( state.kind == tactic::melee || state.kind == tactic::shoot ) ) {
-                damage[plan.target - batch.units.data()] += strike( p, *plan.target, state,
-                        now + at + dt, !edges, noises[i] );
+                const size_t victim = plan.target - batch.units.data();
+                const int hit = strike( p, *plan.target, state, now + at + dt, !edges, noises[i] );
+                if( p.animal && plan.target->animal && hit > 0 && damage[victim] < plan.target->unit.mon->get_hp() &&
+                    damage[victim] + hit >= plan.target->unit.mon->get_hp() ) {
+                    hunters[victim] = a.mon;
+                }
+                damage[victim] += hit;
             }
         }
         ++quiet_steps;
@@ -1689,6 +1715,20 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                 const bool danger = damage[i] > 0 || plans[i].target ||
                                     exposed( batch, p.unit.creature().pos_abs(), at );
                 damage[i] += offscreen::advance_life( *p.unit.person, dt, time_point( now + at + dt ), danger, p.camp );
+            }
+            if( p.animal && available( p, at, edges ) ) {
+                monster &mon = *p.unit.mon;
+                const bool danger = damage[i] || plans[i].target || plans[i].action ||
+                                    exposed( batch, mon.pos_abs(), at );
+                tripoint_abs_ms step = mon.pos_abs();
+                const time_point end( now + at + dt );
+                if( !animal_needs::remote_turn( mon, dt, end, *p.area->sm, batch.occupied, danger, step,
+                                                p.approaching ) ) {
+                    damage[i] += mon.get_hp();
+                }
+                if( step != mon.pos_abs() && p.unit.mobile() ) {
+                    relocate_actor( p, step, batch, false, end );
+                }
             }
             if( damage[i] ) {
                 quiet_steps = 0;
@@ -1702,6 +1742,9 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         for( size_t i = 0; i < plans.size(); ++i ) {
             participant &p = batch.units[i];
+            if( hunters[i] && !p.unit.alive() ) {
+                animal_needs::kill( *hunters[i], *p.unit.mon, time_point( now + at + dt ) );
+            }
             const intent &plan = plans[i];
             if( !available( p, at, edges ) || plan.work || plan.hold ||
                 ( p.unit.person && p.unit.person->in_sleep_state() ) ) {

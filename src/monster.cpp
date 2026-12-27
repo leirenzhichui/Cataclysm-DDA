@@ -1,4 +1,5 @@
 #include "monster.h"
+#include "animal_needs.h"
 
 #include <algorithm>
 #include <cmath>
@@ -2859,6 +2860,11 @@ void monster::explode()
 void monster::process_turn()
 {
     map &here = get_map();
+    animal_needs::local_turn( *this );
+    if( is_dead() ) {
+        die( &here, nullptr );
+        return;
+    }
     if( !is_hallucination() ) {
         for( const std::pair<const emit_id, time_duration> &e : type->emit_fields ) {
             if( !calendar::once_every( e.second ) ) {
@@ -2986,6 +2992,9 @@ void monster::die( map *here, Creature *nkiller )
     }
     g->set_critter_died();
     dead = true;
+    if( nkiller && nkiller->as_monster() && is_adjacent( nkiller, true ) ) {
+        animal_needs::kill( *nkiller->as_monster(), *this, calendar::turn );
+    }
     automation::tracking::death( *this );
     set_killer( nkiller );
     if( get_killer() != nullptr ) {
@@ -3149,10 +3158,20 @@ void monster::die( map *here, Creature *nkiller )
         }
     }
     if( corpse ) {
-        automation::tracking::remains( *this, *corpse );
-        corpse->process( *here, nullptr, corpse.pos_bub( *here ) );
-        if( reality_bubble().inbounds( pos_abs() ) ) {
-            corpse.make_active();
+        animal_needs::remains( *this, *corpse );
+        // An old offscreen casualty can already be ready to revive or
+        // decompose. Honor the same removal result as map::process_items.
+        const auto where = corpse.pos_bub( *here );
+        if( corpse->process( *here, nullptr, where ) ) {
+            if( corpse ) {
+                corpse->spill_contents( here, where );
+                corpse.remove_item();
+            }
+        } else if( corpse ) {
+            automation::tracking::remains( *this, *corpse );
+            if( reality_bubble().inbounds( pos_abs() ) ) {
+                corpse.make_active();
+            }
         }
     }
 
@@ -4023,11 +4042,13 @@ bool monster::will_join_horde( int size )
 
 void monster::on_unload()
 {
+    animal_needs::local_turn( *this, true );
     last_updated = calendar::turn;
 }
 
 void monster::on_load()
 {
+    animal_needs::arrive( *this );
     try_upgrade( false );
     try_reproduce();
     try_biosignature();

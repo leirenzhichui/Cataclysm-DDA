@@ -2823,6 +2823,8 @@ void options_manager::add_options_world_default()
         add( "OFFSCREEN_RESUPPLY", page_id, to_translation( "Distant survivors look for supplies" ),
              to_translation( "Hungry or thirsty survivors can revisit real supplies and relocate after repeated shortages. Requires distant survivor needs and gathering." ),
              true );
+        add( "OFFSCREEN_ANIMAL_NEEDS", page_id, to_translation( "Animal hunger and foraging" ),
+             to_translation( "Animals with known diets need food, graze, forage and hunt.  Distant animals use the same reserves when distant simulation is enabled." ), true );
         add( "OFFSCREEN_SETTLEMENTS", page_id, to_translation( "Distant survivor settlements" ),
              to_translation( "Allow survivors sharing shelter to purify carried water and board up empty windows using original supplies." ), true );
         add( "OFFSCREEN_CAMP_RATIONS", page_id, to_translation( "Spend distant camp rations" ),

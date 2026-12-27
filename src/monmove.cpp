@@ -16,6 +16,7 @@
 #include "bionics.h"
 #include "cata_assert.h"
 #include "cata_utility.h"
+#include "animal_needs.h"
 #include "character.h"
 #include "creature_tracker.h"
 #include "damage.h"
@@ -961,6 +962,9 @@ void monster::move()
             moves = 0;
             return; // don't move if friendly and passenger in a moving vehicle
         }
+    }
+    if( !pacified && !has_flag( json_flag_CANNOT_ATTACK ) && animal_needs::local_move( *this ) ) {
+        return;
     }
     // Set attitude to attitude to our current target
     monster_attitude current_attitude = attitude( nullptr );

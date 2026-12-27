@@ -86,6 +86,7 @@
 #include "memory_fast.h"
 #include "messages.h"
 #include "mongroup.h"
+#include "animal_needs.h"
 #include "monster.h"
 #include "mtype.h"
 #include "music.h"
@@ -1653,6 +1654,7 @@ std::optional<int> iuse::petfood( Character *p, item *it, const tripoint_bub_ms 
             p->add_msg_if_player( m_good, petfood.feed, mon->get_name() );
         }
 
+        animal_needs::fed( *mon, calendar::turn );
         mon->friendly = -1;
         mon->add_effect( effect_pet, 1_turns, true );
         if( halluc ) {

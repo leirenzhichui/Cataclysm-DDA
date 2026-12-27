@@ -29,6 +29,7 @@
 #include "map.h"
 #include "mapdata.h"
 #include "messages.h"
+#include "animal_needs.h"
 #include "monster.h"
 #include "mtype.h"
 #include "output.h"
@@ -684,8 +685,9 @@ bool monexamine::pet_menu( monster &z )
     std::string pet_name = z.get_name();
 
     amenu.text = string_format( _( "What to do with your %s?" ), pet_name );
-    if( z.has_flag( mon_flag_EATS ) ) {
-        amenu.text = string_format( _( "What to do with your %s?\n" "Fullness: %i%%" ), pet_name, 100 );
+    if( animal_needs::managed( z ) ) {
+        amenu.text = string_format( _( "What to do with your %s?\n" "Fullness: %i%%" ), pet_name,
+                                    animal_needs::inspect( z ).fullness );
     }
     amenu.addentry( swap_pos, true, 's', _( "Swap positions" ) );
     amenu.addentry( push_monster, true, 'p', _( "Push the %s" ), pet_name );
@@ -1007,8 +1009,9 @@ bool monexamine::mfriend_menu( monster &z )
     const std::string pet_name = z.get_name();
 
     amenu.text = string_format( _( "What to do with your %s?" ), pet_name );
-    if( z.has_flag( mon_flag_EATS ) ) {
-        amenu.text = string_format( _( "What to do with your %s?\n" "Fullness: %i%%" ), pet_name, 100 );
+    if( animal_needs::managed( z ) ) {
+        amenu.text = string_format( _( "What to do with your %s?\n" "Fullness: %i%%" ), pet_name,
+                                    animal_needs::inspect( z ).fullness );
     }
     amenu.addentry( swap_pos, true, 's', _( "Swap positions" ) );
     amenu.addentry( push_monster, true, 'p', _( "Push %s" ), pet_name );
