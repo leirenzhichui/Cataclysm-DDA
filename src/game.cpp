@@ -166,6 +166,7 @@
 #include "options.h"
 #include "output.h"
 #include "offscreen_events.h"
+#include "offscreen_history.h"
 #include "overmap.h"
 #include "overmap_ui.h"
 #include "overmapbuffer.h"
@@ -961,6 +962,7 @@ bool game::start_game()
     start_loc.set_parameters( omtstart, associated_parameters );
 
     start_loc.prepare_map( omtstart );
+    offscreen::history::protect_start( omtstart );
 
     if( scen->has_map_extra() ) {
         // Map extras can add monster spawn points and similar and should be done before the main

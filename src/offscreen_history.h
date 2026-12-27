@@ -1,0 +1,53 @@
+#pragma once
+#ifndef CATA_SRC_OFFSCREEN_HISTORY_H
+#define CATA_SRC_OFFSCREEN_HISTORY_H
+
+#include <array>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "coordinates.h"
+
+class JsonObject;
+class JsonOut;
+class submap;
+
+namespace offscreen::history
+{
+using footprint = std::array<submap *, 4>;
+
+enum class profile : int { none, grocery, home, warehouse };
+
+struct site {
+    tripoint_abs_omt anchor;
+    profile kind = profile::none;
+    int rotation = 0;
+    std::string terrain;
+};
+
+struct result {
+    int days = 0;
+    int eligible = 0;
+    int removed = 0;
+    int broken = 0;
+    int opened = 0;
+    int moved = 0;
+    // Each entry: day, removed stacks, windows, doors, relocated spawn points.
+    std::vector<std::array<int, 5>> visits;
+    // Goods consumed or carried out of this location, counted by item type.
+    std::map<std::string, int> cargo;
+};
+
+site identify( const tripoint_abs_omt &pos, const std::string &terrain, int rotation );
+std::vector<int> visit_days( const site &place, unsigned seed, int days );
+result resolve( const site &place, const tripoint_abs_omt &pos, const footprint &parts,
+                unsigned seed, int days );
+void remember( const tripoint_abs_omt &pos );
+void protect_start( const tripoint_abs_omt &pos );
+void arrive( const tripoint_abs_omt &pos );
+void save( JsonOut &out );
+void load( const JsonObject &obj );
+void clear();
+} // namespace offscreen::history
+#endif // CATA_SRC_OFFSCREEN_HISTORY_H

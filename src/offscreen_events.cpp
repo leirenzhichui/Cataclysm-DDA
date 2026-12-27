@@ -1,4 +1,5 @@
 #include "offscreen_events.h"
+#include "offscreen_history.h"
 
 #include <algorithm>
 #include <array>
@@ -63,6 +64,7 @@ void date_corpse( const Creature &who, item &corpse )
 void clear()
 {
     world = timeline();
+    history::clear();
 }
 
 std::string identity( monster &mon )
@@ -173,6 +175,8 @@ void save( JsonOut &out )
         out.write( std::array<int, 7>{pos.x(), pos.y(), pos.z(), t[0], t[1], t[2], t[3]} );
     }
     out.end_array();
+    out.member( "history" );
+    history::save( out );
     out.member( "clocks" );
     out.start_array();
     for( const auto &[pos, c] : world.clocks ) {
@@ -212,6 +216,9 @@ void load( const JsonObject &obj )
     if( version < 1 || version > 2 ) {
         obj.allow_omitted_members();
         return;
+    }
+    if( obj.has_object( "history" ) ) {
+        history::load( obj.get_object( "history" ) );
     }
     world.serial = obj.get_int( "serial" );
     world.paused_at = obj.get_int( "paused" );

@@ -78,6 +78,7 @@
 #include "mtype.h"
 #include "output.h"
 #include "overmap.h"
+#include "offscreen_history.h"
 #include "overmapbuffer.h"
 #include "pathfinding.h"
 #include "pocket_type.h"
@@ -8206,6 +8207,9 @@ void map::loadn( const point_bub_sm &grid, bool update_vehicles )
         }
     }
 
+    if( this == &bubble_map && ( zlevels || abs_sub.z() == 0 ) ) {
+        offscreen::history::arrive( tripoint_abs_omt( grid_abs_omt.xy(), 0 ) );
+    }
     const int start_z = zlevels ? -OVERMAP_DEPTH : abs_sub.z();
     const int stop_z = zlevels ? OVERMAP_HEIGHT : abs_sub.z();
 

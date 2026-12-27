@@ -27,6 +27,7 @@
 #include "monster.h"
 #include "npc.h"
 #include "offscreen_events.h"
+#include "offscreen_history.h"
 #include "omdata.h"
 #include "options_helpers.h"
 #include "overmap.h"
@@ -937,4 +938,222 @@ TEST_CASE( "offscreen_contact_across_overmaps", "[offscreen][overmap]" )
     CHECK( second.monster_map.begin()->second.get_hp() == victim.get_hp() - 4 );
     offscreen::discard( from );
     offscreen::discard( to );
+}
+
+TEST_CASE( "offscreen_history_at_different_ages", "[offscreen][history]" )
+{
+    using namespace offscreen::history;
+    const tripoint_abs_omt pos( 132, -82, 0 );
+    const site first = identify( pos, "megastore_0_0_0", 1 );
+    const site second = identify( pos + point( -2, 1 ), "megastore_1_2_0", 1 );
+    REQUIRE( first.kind == profile::grocery );
+    REQUIRE( first.anchor == second.anchor );
+    CHECK( identify( pos, "house_44_0_0", 2 ).anchor ==
+           identify( pos + point::west, "house_44_0_1", 2 ).anchor );
+    CHECK( identify( pos, "house_fortified", 0 ).kind == profile::none );
+    CHECK( identify( pos + tripoint( 0, 0, 1 ), "house_01", 0 ).kind == profile::none );
+    const itype_id apple( "apple" );
+    const ter_str_id window( "t_window" );
+    const ter_str_id door( "t_door_c" );
+    const ter_str_id locked( "t_door_locked" );
+    for( unsigned seed = 1; seed <= 32; ++seed ) {
+        CHECK( visit_days( second, seed, 1825 ) == visit_days( first, seed, 1825 ) );
+    }
+    std::vector<int> totals;
+    for( const std::string terrain : { "s_grocery", "house_01", "abandonedwarehouse" } ) {
+        const site place = identify( pos, terrain, 0 );
+        REQUIRE( place.kind != profile::none );
+        std::array<result, 32> previous{};
+        int last = -1;
+        for( int days : { 1, 30, 100, 180, 365, 730, 1095, 1825 } ) {
+            int total = 0;
+            for( unsigned seed = 1; seed <= previous.size(); ++seed ) {
+                auto blocks = std::make_unique<submap[]>( 4 );
+                footprint parts{};
+                for( int q = 0; q < 4; ++q ) {
+                    parts[q] = &blocks[q];
+                    blocks[q].set_all_ter( dirt.id() );
+                    for( int x = 1; x <= 5; ++x ) {
+                        blocks[q].get_items( point_sm_ms( x, 3 ) ).insert( item( apple ) );
+                    }
+                }
+                submap &sm = blocks[0];
+                sm.set_ter( point_sm_ms( 4, 1 ), window.id() );
+                sm.set_ter( point_sm_ms( 5, 1 ), door.id() );
+                sm.spawns.emplace_back( zombie, 1, point_sm_ms( 5, 5 ) );
+                item quest( apple );
+                quest.mission_id = 10;
+                sm.get_items( point_sm_ms( 1, 3 ) ).insert( quest );
+                item favorite( apple );
+                favorite.is_favorite = true;
+                sm.get_items( point_sm_ms( 1, 3 ) ).insert( favorite );
+                const point_sm_ms cellar( 8, 8 );
+                sm.set_ter( cellar + point::north, locked.id() );
+                sm.set_ter( cellar + point::south, solid.id() );
+                sm.set_ter( cellar + point::west, solid.id() );
+                sm.set_ter( cellar + point::east, solid.id() );
+                sm.get_items( cellar ).insert( item( apple ) );
+
+                const result r = resolve( place, pos, parts, seed, days );
+                CAPTURE( terrain, days, seed );
+                REQUIRE( r.eligible == 20 );
+                int remaining = 0;
+                for( submap *block : parts ) {
+                    for( int x = 1; x <= 5; ++x ) {
+                        remaining += block->get_items( point_sm_ms( x, 3 ) ).size();
+                    }
+                }
+                CHECK( remaining + r.removed == 22 );
+                CHECK( sm.get_items( point_sm_ms( 1, 3 ) ).size() >= 2 );
+                CHECK( sm.get_items( cellar ).size() == 1 );
+                CHECK( sm.get_ter( cellar + point::north ) == locked.id() );
+                CHECK( sm.spawns.size() == 1 );
+                CHECK( ( sm.spawns.front().pos != point_sm_ms( 5, 5 ) ) == ( r.moved == 1 ) );
+                CHECK( ( sm.get_ter( point_sm_ms( 4, 1 ) ) != window.id() ) == ( r.broken == 1 ) );
+                CHECK( ( sm.get_ter( point_sm_ms( 5, 1 ) ) != door.id() ) == ( r.opened == 1 ) );
+                if( r.removed ) {
+                    CHECK( r.cargo.at( "apple" ) == r.removed );
+                }
+                const result &prev = previous[seed - 1];
+                REQUIRE( prev.visits.size() <= r.visits.size() );
+                CHECK( std::equal( prev.visits.begin(), prev.visits.end(), r.visits.begin() ) );
+                previous[seed - 1] = r;
+                total += r.removed;
+                if( std::getenv( "CDDA_HISTORY_STATS" ) ) {
+                    std::printf( "P3,%s,%u,%d,%zu,%d,%d,%d,%d,%d\n", terrain.c_str(), seed, days,
+                                 r.visits.size(), r.eligible, r.removed, r.broken, r.opened, r.moved );
+                }
+            }
+            if( days == 1 ) {
+                CHECK( total == 0 );
+            }
+            CHECK( total > last );
+            last = total;
+        }
+        totals.push_back( last );
+    }
+    CHECK( totals[0] > totals[1] );
+    CHECK( totals[1] > totals[2] );
+}
+
+TEST_CASE( "offscreen_history_first_contact", "[offscreen][history]" )
+{
+    using namespace offscreen::history;
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    const auto snapshot = []() {
+        std::stringstream data;
+        JsonOut writer( data );
+        offscreen::save( writer );
+        return data.str();
+    };
+    const auto reload = []( const std::string &data ) {
+        offscreen::clear();
+        const JsonValue value = json_loader::from_string( data );
+        offscreen::load( value.get_object() );
+    };
+    const std::string original = snapshot();
+    offscreen::clear();
+    const tripoint_abs_omt pos = project_to<coords::omt>( get_map().get_abs_sub() ) + point( 25, 0 );
+    const auto origin = project_to<coords::sm>( pos );
+    const oter_id terrain = overmap_buffer.ter( pos );
+    overmap_buffer.ter_set( pos, oter_str_id( "house_01_north" ).id() );
+    auto backup = std::make_unique<submap[]>( 4 );
+    footprint parts{};
+    for( int q = 0; q < 4; ++q ) {
+        parts[q] = &remote_ground( origin + point( q % 2, q / 2 ) );
+        backup[q] = std::move( *parts[q] );
+        *parts[q] = submap();
+        parts[q]->set_all_ter( dirt.id() );
+        parts[q]->get_items( point_sm_ms( 5, 5 ) ).insert( item( itype_id( "apple" ) ) );
+    }
+    on_out_of_scope reset( [&]() {
+        for( int q = 0; q < 4; ++q ) {
+            *parts[q] = std::move( backup[q] );
+        }
+        overmap_buffer.ter_set( pos, terrain );
+        reload( original );
+    } );
+    calendar::turn = calendar::start_of_cataclysm + 10_days;
+    SECTION( "unsaved preview does not create site history" ) {
+        const std::string before = snapshot();
+        // This standalone building does not require a city special's palette arguments.
+        overmap_buffer.ter_set( pos, oter_str_id( "abandonedwarehouse_north" ).id() );
+        smallmap preview;
+        preview.generate( pos, calendar::turn, false );
+        preview.delete_unmerged_submaps();
+        CHECK( snapshot() == before );
+        return;
+    }
+    SECTION( "legacy map without a trusted generation stamp" ) {
+        const std::string before = snapshot();
+        arrive( pos );
+        CHECK( snapshot() == before );
+        return;
+    }
+    std::string expected = "applied";
+    int expected_days = 730;
+    SECTION( "disabled interval is not counted as missing history" ) {
+        remember( pos );
+        {
+            override_option disabled( "OFFSCREEN_SIMULATION", "false" );
+            offscreen::sync_option();
+            calendar::turn += 700_days;
+        }
+        offscreen::sync_option();
+        expected_days = 30;
+    }
+    SECTION( "pre-generated, saved and restored" ) {
+        remember( pos );
+        reload( snapshot() );
+    }
+    SECTION( "generated on a late start" ) {
+        calendar::turn += 720_days;
+        remember( pos );
+    }
+    SECTION( "modified after generation" ) {
+        remember( pos );
+        parts[2]->get_items( point_sm_ms( 5, 5 ) ).insert( item( itype_id( "apple" ) ) );
+        expected = "changed";
+    }
+    SECTION( "starting point" ) {
+        remember( pos );
+        protect_start( pos );
+        expected = "start";
+    }
+    SECTION( "simulation disabled on first contact" ) {
+        remember( pos );
+        override_option disabled( "OFFSCREEN_SIMULATION", "false" );
+        arrive( pos );
+        expected = "disabled";
+    }
+    calendar::turn = calendar::start_of_cataclysm + 730_days;
+    arrive( pos );
+    const std::string once = snapshot();
+    const JsonValue value = json_loader::from_string( once );
+    JsonObject root = value.get_object();
+    root.allow_omitted_members();
+    JsonObject history = root.get_object( "history" );
+    history.allow_omitted_members();
+    JsonArray sites = history.get_array( "sites" );
+    REQUIRE( sites.size() == 1 );
+    JsonObject data = sites.get_object( 0 );
+    data.allow_omitted_members();
+    CHECK( data.get_string( "status" ) == expected );
+    if( expected == "applied" ) {
+        CHECK( data.get_int( "days" ) == expected_days );
+        CHECK( data.get_int( "eligible" ) == 4 );
+        const site place = identify( pos, "house_01", 0 );
+        CHECK( data.get_array( "visits" ).size() == visit_days( place, g->get_seed(), expected_days ).size() );
+    } else {
+        CHECK( data.get_int( "removed" ) == 0 );
+    }
+    reload( once );
+    calendar::turn += 1095_days;
+    auto &stash = parts[3]->get_items( point_sm_ms( 1, 1 ) );
+    stash.insert( item( itype_id( "apple" ) ) );
+    remember( pos );
+    arrive( pos );
+    CHECK( snapshot() == once );
+    CHECK( stash.size() == 1 );
 }

@@ -39,6 +39,7 @@
 #include "omdata.h"
 #include "options.h"
 #include "offscreen_events.h"
+#include "offscreen_history.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
 #include "player_activity.h"
@@ -1075,6 +1076,7 @@ void overmapbuffer::track_offscreen( const tripoint_abs_sm &pos )
     tripoint_om_sm key;
     std::tie( region, key ) = project_remain<coords::om>( pos );
     if( get( region ).offscreen_updates.emplace( key, calendar::turn ).second ) {
+        offscreen::history::arrive( project_to<coords::omt>( pos ) );
         offscreen::progress( pos, calendar::turn );
         automation::telemetry::scheduled( pos );
     }

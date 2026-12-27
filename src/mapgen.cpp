@@ -77,6 +77,7 @@
 #include "options.h"
 #include "output.h"
 #include "offscreen_events.h"
+#include "offscreen_history.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
 #include "pocket_type.h"
@@ -1005,6 +1006,13 @@ void map::generate( const tripoint_abs_omt &p, const time_point &when, bool save
                     }
                 }
             }
+        }
+        bool new_surface = true;
+        for( int q = 0; q < 4; ++q ) {
+            new_surface &= !generated.at( get_nonant( tripoint_rel_sm( q % 2, q / 2, 0 ) ) );
+        }
+        if( new_surface ) {
+            offscreen::history::remember( tripoint_abs_omt( p.xy(), 0 ) );
         }
     }
 
