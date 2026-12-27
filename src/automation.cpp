@@ -43,6 +43,7 @@
 #include "offscreen_wilderness.h"
 #include "offscreen_anomaly.h"
 #include "animal_needs.h"
+#include "animal_habitat.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
 #include "offscreen_region.h"
@@ -868,7 +869,8 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
                     const auto pos = center + point( dx, dy );
                     const auto key = project_to<coords::sm>( pos );
                     if( wild ) {
-                        if( free_ground( pos ) && here.ter( here.get_bub( pos ) ) == ter_str_id( "t_grass" ) ) {
+                        if( free_ground( pos ) && here.ter( here.get_bub( pos ) ) == ter_str_id( "t_grass" ) &&
+                            animal_habitat::suitable_site( pos, *MAPBUFFER.lookup_submap( key ) ) ) {
                             site = pos;
                             break;
                         }

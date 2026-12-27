@@ -268,6 +268,7 @@ void fields( JsonOut &out, const std::string &slot, const target &t, bool playin
         out.member( "forage_stock", area.portions );
         out.member( "forage_limit", area.limit );
         out.member( "range_meals", area.meals );
+        out.member( "winter_store", area.winter_store );
         out.member( "regrowing", area.recovering );
         out.member( "regrown", area.restored );
     }

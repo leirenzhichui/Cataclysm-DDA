@@ -19,10 +19,12 @@ struct observation {
     int meals = 0;
     int recovering = 0;
     int restored = 0;
+    int winter_store = 0;
 };
 
 observation inspect( const tripoint_abs_sm &key );
 bool open_range( const monster &mon, const submap &sm );
+bool suitable_site( const tripoint_abs_ms &pos, const submap &sm );
 bool feed( const monster &mon, submap &sm, time_point when, bool local );
 bool protected_grass( const tripoint_abs_ms &at );
 bool graze( submap &sm, const tripoint_abs_ms &at, time_point when, bool local );

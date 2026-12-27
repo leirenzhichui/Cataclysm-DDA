@@ -79,6 +79,7 @@ def target_lines(target, connected):
                 detail += f" · 野采 {t['wild_meals']} 次"
                 if t.get("forage_limit") or t.get("regrowing") or t.get("regrown"):
                     detail += (f"\n本区草料 {t['forage_stock']}/{t['forage_limit']} 份"
+                               f" · 越冬 {t.get('winter_store', 0)} 份"
                                f" · 恢复中 {t['regrowing']} 格 · 已恢复 {t['regrown']} 次")
         if t["type"] == "npc" and "sleepiness" in t:
             food = (f"饥饿 {t['hunger']} · 口渴 {t['thirst']}" if t["needs_food"] else "无需进食")

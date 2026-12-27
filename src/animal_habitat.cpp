@@ -105,6 +105,23 @@ int capacity( int rate )
     return rate * 84 * portion;
 }
 
+// Dormant roots and seeds become available gradually in winter. This is
+// part of existing stock, never a second source of food. Reserve the winter
+// deficit of one small grazer, capped at three quarters of the local stock limit.
+int dormant( int rate, time_point when )
+{
+    if( !rate || calendar::eternal_season() ) {
+        return 0;
+    }
+    const int length = to_turns<int>( calendar::season_length() );
+    const int elapsed = to_turn<int>( when ) % length;
+    const season_type season = season_of_year( when );
+    const int duration = season == SPRING ? elapsed : season == WINTER ? length - elapsed : length;
+    const int64_t budget = std::min<int64_t>( static_cast<int64_t>( length ) * ( 20 - rate ),
+                           capacity( rate ) * 3 / 4 );
+    return static_cast<int>( budget * duration / length );
+}
+
 void replenish( range &r, int now )
 {
     if( r.last < 0 || now <= r.last ) {
@@ -134,13 +151,10 @@ bool clear_surface( const submap &sm, const point_sm_ms &p )
         return entry.first == fd_fire || entry.second.is_dangerous();
     } );
 }
-} // namespace
 
-bool open_range( const monster &mon, const submap &sm )
+bool corridor( const tripoint_abs_ms &pos, const submap &sm )
 {
-    if( mon.posz() != 0 || mon.friendly != 0 || mon.is_pet() || sm.camp ||
-        !sm.vehicles.empty() || !sm.partial_constructions.empty() ||
-        mon.type->default_faction.str() == "herbivore_domestic" ) {
+    if( pos.z() != 0 || sm.camp || !sm.vehicles.empty() || !sm.partial_constructions.empty() ) {
         return false;
     }
     // A closed pen in a forest must not draw on grass outside its walls.
@@ -156,7 +170,7 @@ bool open_range( const monster &mon, const submap &sm )
             queue[count++] = i;
         }
     };
-    add( index( mon.pos_abs() ) );
+    add( index( pos ) );
     for( int n = 0; n < count; ++n ) {
         const int i = queue[n];
         const int x = i % SEEX;
@@ -189,6 +203,19 @@ bool open_range( const monster &mon, const submap &sm )
         }
     }
     return false;
+}
+
+} // namespace
+
+bool suitable_site( const tripoint_abs_ms &pos, const submap &sm )
+{
+    return corridor( pos, sm ) && rate_at( project_to<coords::sm>( pos ) ) > 0;
+}
+
+bool open_range( const monster &mon, const submap &sm )
+{
+    return mon.friendly == 0 && !mon.is_pet() && mon.type->default_faction.str() != "herbivore_domestic" &&
+           corridor( mon.pos_abs(), sm );
 }
 
 bool graze( submap &sm, const tripoint_abs_ms &at, time_point when, bool local )
@@ -284,7 +311,7 @@ bool feed( const monster &mon, submap &sm, time_point when, bool local )
     range &r = found->second;
     const int cost = mon.get_size() >= creature_size::large ? 2 * portion : portion;
     replenish( r, to_turn<int>( when ) );
-    if( r.stock < cost ) {
+    if( r.stock - cost < dormant( r.rate, when ) ) {
         return false;
     }
     r.stock -= cost;
@@ -344,7 +371,8 @@ observation inspect( const tripoint_abs_sm &key )
     }
     const range &r = found->second;
     return { r.stock / portion, capacity( r.rate ) / portion, r.meals,
-             static_cast<int>( r.patches.size() ), r.restored };
+             static_cast<int>( r.patches.size() ), r.restored,
+             std::min( r.stock, dormant( r.rate, time_point( std::max( r.last, 0 ) ) ) ) / portion };
 }
 
 void clear()
