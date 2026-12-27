@@ -25,6 +25,7 @@
 #include "field.h"
 #include "field_type.h"
 #include "map.h"
+#include "map_scale_constants.h"
 #include "mapbuffer.h"
 #include "memory_fast.h"
 #include "monster.h"
@@ -759,6 +760,63 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             record( "command", "hazard:" + mode + ":" + target.to_string(), "ok", ++serial );
         }
         respond( id, valid ? "ok" : "unavailable", &ctxt );
+        return nullptr;
+    }
+    if( action == "teleport" ) {
+        if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ) {
+            respond( id, paused ? "paused" : "wrong_context", &ctxt );
+            return nullptr;
+        }
+        tripoint_abs_omt target;
+        // Keep the test interface within a range safe for map-square arithmetic.
+        constexpr int limit = 1000000;
+        if( !obj.read( "position", target ) || target.x() < -limit || target.x() > limit ||
+            target.y() < -limit || target.y() > limit || target.z() < -OVERMAP_DEPTH ||
+            target.z() > OVERMAP_HEIGHT ) {
+            respond( id, "invalid", &ctxt );
+            return nullptr;
+        }
+        avatar &who = get_avatar();
+        map &here = get_map();
+        const tripoint_abs_ms before = who.pos_abs();
+        const tripoint_abs_sm origin = here.get_abs_sub();
+        const point offset = project_remain<coords::sm>( before.xy() ).remainder.raw();
+        const tripoint_abs_ms preferred = project_to<coords::ms>( target ) + offset;
+        record( "note", "指令 " + std::to_string( ++serial ) + "  传送到地块 " +
+                target.to_string() + "，首选落点 " + preferred.to_string() );
+        const bool moved = g->place_player_overmap( target );
+        const tripoint_abs_ms actual = who.pos_abs();
+        const bool inside = here.inbounds( actual ) && here.get_abs_sub().z() == actual.z();
+        const bool arrived = moved && inside && who.pos_abs_omt() == target;
+        const bool restored = !moved && inside && actual == before && here.get_abs_sub() == origin;
+        const bool alternate = arrived && preferred != actual;
+        const std::string status = arrived ? "ok" : restored ? "blocked" : "location_mismatch";
+        const std::string detail = arrived ? ( alternate ? "首选格不可用，改到附近安全格 " : "已到达 " ) :
+                                   restored ? "没有可用落点，已返回原地，终止本次测试 " : "位置核对失败，终止本次测试 ";
+        record( "note", detail + actual.to_string() + "，地块 " + who.pos_abs_omt().to_string(),
+                arrived ? ( alternate ? "redirected" : "arrived" ) : status );
+        g->invalidate_main_ui_adaptor();
+        ui_manager::redraw();
+        tracking::sample_changes( true );
+        if( !arrived ) {
+            telemetry::end();
+        }
+        std::ostringstream data;
+        JsonOut out( data );
+        out.start_object();
+        out.member( "status", status );
+        out.member( "target", target );
+        out.member( "before", before );
+        out.member( "preferred", preferred );
+        out.member( "actual", actual );
+        out.member( "omt", who.pos_abs_omt() );
+        out.member( "origin", here.get_abs_sub() );
+        out.member( "inside", inside );
+        out.member( "alternate", alternate );
+        out.member( "restored", restored );
+        out.member( "turn", turn() );
+        out.end_object();
+        server::reply( id, data.str() );
         return nullptr;
     }
     if( action == "encounter" ) {

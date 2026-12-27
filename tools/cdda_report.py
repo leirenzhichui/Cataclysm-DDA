@@ -71,6 +71,7 @@ FILES = {
 }
 METRICS = {
     **HISTORY_METRICS,
+    "teleports": "核对到达", "redirects": "改用邻格", "teleport_blocked": "传送退回", "mismatches": "落点不符",
     "safety_stops": "安全暂停", "safety_cleared": "自动解除", "warnings": "游戏警告",
     "attacks": "已标记的攻击数", "shots": "射击次数", "spent": "耗弹数", "retreats": "撤退步数",
     "escaped": "曾脱离接触", "bodies": "已放置遗体数", "turns": "游戏推进秒", "errors": "游戏报错", "timeouts": "超时", "anomalies": "异常总数",
@@ -153,6 +154,7 @@ class _Case:
         self.totals = Counter()
         self.perf = {}
         self.values = {"turns": 0, "errors": 0, "timeouts": 0, "anomalies": 0}
+        self.values.update(teleports=0, redirects=0, teleport_blocked=0, mismatches=0)
         self.values.update(safety_stops=0, safety_cleared=0, warnings=0, attacks=0, shots=0, spent=0, retreats=0)
         self.values.update(dict.fromkeys(HISTORY_METRICS, 0))
         self.last_action = None
@@ -361,6 +363,14 @@ class _Case:
         elif kind in ("error", "anomaly", "timeout"):
             self._incident(row, line)
         else:
+            if kind == "note":
+                outcome = row.get("status")
+                if outcome in ("arrived", "redirected"):
+                    self.values["teleports"] += 1
+                    self.values["redirects"] += outcome == "redirected"
+                elif outcome in ("blocked", "location_mismatch"):
+                    self.values["teleport_blocked" if outcome == "blocked" else "mismatches"] += 1
+                    self._incident(row, line)
             if kind == "end":
                 self.ended = True
             if kind == "unwatch":
@@ -390,7 +400,13 @@ class _Case:
                  f"现实耗时 {(self.wall_ms - self.start_ms) / 1000:.2f} 秒"]
         results = []
         counts = Counter()
-        for condition in self.checks:
+        checks = list(self.checks)
+        if self.values["mismatches"] and "mismatches=0" not in checks:
+            checks.append("mismatches=0")
+        if self.values["teleport_blocked"] and not any(
+                c.strip().startswith("teleport_blocked") for c in checks):
+            checks.append("teleport_blocked=0")
+        for condition in checks:
             match = CHECK.fullmatch(condition.strip())
             value, desired = None, condition
             if match:
