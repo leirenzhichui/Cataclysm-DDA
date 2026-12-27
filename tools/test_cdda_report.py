@@ -53,6 +53,15 @@ class ReportTests(unittest.TestCase):
             rows = list(csv.DictReader(f))
         self.assertEqual(rows[1]["交接编号"], "(4,3,0)/1")
 
+    def test_animal_meals(self):
+        self.send("start", "动物", checks=["hunted=1", "grazed=1", "animal_food=2", "animal_starved=1"])
+        for effect in ("hunted", "grazed", "animal_food", "animal_food", "animal_starved"):
+            self.send("linked", "动物", effect=effect, occurred=self.turn)
+        self.send("end")
+        self.assertIn("通过 4 项", self.pages()["测试报告"])
+        self.assertIn("取食 2 份", self.pages()["后台模拟"])
+        self.assertIn("捕食成功 1 次", self.pages()["后台模拟"])
+
     def test_settlement_costs(self):
         self.send("start", "据点", checks=["founded=1", "water_made=4", "boarded=1", "raid=1",
                                          "population=1", "abandoned=1", "camp_kcal=690"])

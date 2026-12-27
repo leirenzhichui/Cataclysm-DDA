@@ -73,6 +73,8 @@ def target_lines(target, connected):
             detail += f"\n易腐物品 {t['perishable']} 件   ·   腐烂 {t['rotten']} 件"
             detail += f"   ·   最高腐烂度 {t['max_rot']}%"
     if not t.get("dead"):
+        if t.get("diet"):
+            detail += f"\n{t['diet']} · 饱腹 {t['fullness']}% · 储能 {t['reserve']}%"
         if t["type"] == "npc" and "sleepiness" in t:
             food = (f"饥饿 {t['hunger']} · 口渴 {t['thirst']}" if t["needs_food"] else "无需进食")
             detail += f"\n{food} · 困倦 {t['sleepiness']}"
@@ -254,6 +256,10 @@ def describe(label):
         mode, _, point = arg.partition(":")
         return {"gunfire": "布置守卫、近敌与远处丧尸", "fire": "布置火场、居民和避险小屋",
                 "duel": "布置敌对商队守卫和劫掠者", "monsters": "布置丧尸和三尖树",
+                "pasture": "布置家兔与一格可食牧草",
+                "feed": "布置鸡与有限饲料",
+                "hunt": "布置狼和野兔",
+                "fasting": "布置无食物的兔舍",
                 "settlement": "布置两名幸存者、待净化的水、药片和封窗材料",
                 "resupply": "布置缺水居民、食品、瓶装水和远处饮水机",
                 "survival": "布置受伤居民、两份净水和小屋食品",

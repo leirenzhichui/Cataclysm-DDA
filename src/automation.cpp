@@ -42,6 +42,7 @@
 #include "json_loader.h"
 #include "offscreen_wilderness.h"
 #include "offscreen_anomaly.h"
+#include "animal_needs.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
 #include "offscreen_region.h"
@@ -824,18 +825,22 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ||
             ( mode != "gunfire" && mode != "fire" && mode != "duel" && mode != "monsters" &&
               mode != "home" && mode != "survival" && mode != "resupply" &&
-              mode != "settlement" ) || get_avatar().posz() != 0 ) {
+              mode != "settlement" && mode != "pasture" && mode != "hunt" &&
+              mode != "feed" && mode != "fasting" ) || get_avatar().posz() != 0 ) {
             respond( id, paused ? "paused" : "wrong_context", &ctxt );
             return nullptr;
         }
         const bool armed = mode == "gunfire";
         const bool duel = mode == "duel";
         const bool monsters = mode == "monsters";
+        const bool hunt = mode == "hunt";
+        const bool pen = mode == "pasture" || mode == "feed" || mode == "fasting" || hunt;
         const bool settlement = mode == "settlement";
         const bool resupply = mode == "resupply";
         const bool home = mode == "home" || mode == "survival" || resupply;
         const bool room = mode == "fire" || home;
-        const int distance = settlement ? 1 : armed ? 9 : room ? 2 : 3;
+        const int distance = pen ? ( mode == "pasture" ? 3 : 1 ) :
+                             settlement ? 1 : armed ? 9 : room ? 2 : 3;
         map &here = get_map();
         const auto center = get_avatar().pos_abs();
         const auto free_ground = [&]( const tripoint_abs_ms &pos ) {
@@ -860,6 +865,19 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
                     const int dx = n <= 12 ? n : 12 - n;
                     const auto pos = center + point( dx, dy );
                     const auto key = project_to<coords::sm>( pos );
+                    if( pen ) {
+                        bool clear = key == project_to<coords::sm>( pos + point( distance, 0 ) );
+                        for( int x = -1; clear && x <= distance + 1; ++x ) {
+                            for( int y = -1; clear && y <= 1; ++y ) {
+                                clear = free_ground( pos + point( x, y ) );
+                            }
+                        }
+                        if( clear ) {
+                            site = pos;
+                            break;
+                        }
+                        continue;
+                    }
                     if( settlement ? key != project_to<coords::sm>( pos + point::east ) ||
                         key != project_to<coords::sm>( pos + point::north ) ||
                         !free_ground( pos + point::north ) :
@@ -906,7 +924,37 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             }
             return person;
         };
-        if( settlement ) {
+        if( pen ) {
+            monster *animal = g->place_critter_at( mtype_id( hunt ? "mon_wolf" :
+                              mode == "feed" ? "mon_chicken" : "mon_rabbit" ), here.get_bub( site ) );
+            monster *prey = animal && hunt ? g->place_critter_at( mtype_id( "mon_wild_rabbit" ),
+                            here.get_bub( far_pos ) ) : nullptr;
+            if( !animal || ( hunt && !prey ) ) {
+                if( animal ) {
+                    g->remove_zombie( *animal );
+                }
+                respond( id, "unavailable", &ctxt );
+                return nullptr;
+            }
+            animal_needs::arrive( *animal );
+            if( prey ) {
+                animal_needs::arrive( *prey );
+            }
+            for( int x = -1; x <= distance + 1; ++x ) {
+                for( int y = -1; y <= 1; ++y ) {
+                    const char *terrain = y != 0 || x < 0 || x > distance ? "t_reinforced_glass" :
+                                          mode == "pasture" && x == distance ? "t_grass" : "t_dirt";
+                    here.ter_set( here.get_bub( site + point( x, y ) ), ter_str_id( terrain ).id() );
+                }
+            }
+            if( mode == "feed" ) {
+                for( int i = 0; i < 3; ++i ) {
+                    item grain( itype_id( "kernels" ), calendar::turn, 1 );
+                    grain.is_favorite = i == 2;
+                    here.add_item( here.get_bub( far_pos ), grain );
+                }
+            }
+        } else if( settlement ) {
             auto worker = survivor( site, "周宁", "no_faction", false );
             auto partner = survivor( far_pos, "苏禾", "no_faction", false );
             item water( itype_id( "water" ), calendar::turn, 2 );
@@ -1024,7 +1072,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         JsonOut out( data );
         out.start_object();
         out.member( "status", "ok" );
-        out.member( monsters ? "monster" : "npc", site );
+        out.member( monsters || pen ? "monster" : "npc", site );
         out.member( "near", near_pos );
         out.member( "far", far_pos );
         if( settlement ) {

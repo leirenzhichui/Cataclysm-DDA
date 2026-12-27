@@ -42,6 +42,9 @@ LINKED = {"npc_conflicts": "幸存者接敌", "monster_conflicts": "怪物接敌
           "migrating": "迁居步数", "arrivals": "迁入次数", "migration_blocked": "迁居受阻",
           "supply_search": "寻找补给", "supply_empty": "未找到补给", "supply_blocked": "补给中断",
           "supply_trips": "补给迁徙", "resettling": "迁徙步数", "supply_arrivals": "抵达补给点",
+          "animal_hungry": "开始觅食", "animal_fed": "投喂或采食", "grazed": "吃草",
+          "animal_food": "取食份数", "scavenged": "啃食残骸", "hunted": "捕食成功",
+          "animal_starved": "动物饿死",
           "founded": "建立据点", "population": "驻留变更", "abandoned": "据点空置",
           "purified": "净水批次", "boarded": "封窗数量", "raid": "据点遇袭", "camp_meal": "营地领粮",
           "water_carried": "带走瓶装水", "drink_source": "取水次数",
@@ -63,6 +66,7 @@ HISTORY_METRICS = {
 FILES = {
     "关联事件.csv": {"effect": "事件类型", "actor": "参与者或声源编号", "occurred": "发生游戏秒",
                  "from": "位置", "to": "目标位置", "item": "物品类型", "transfer": "交接编号",
+                 "fullness": "饱腹百分比", "reserve": "储能百分比",
                  "site": "据点子地图", "population": "驻留人数", "kcal": "领粮千卡",
                  "used": "水量份数", "left": "剩余净水份数"},
     "地点历史.csv": HISTORY_FIELDS,
@@ -464,6 +468,11 @@ class _Case:
             history += ("迁居 {departures} 次  ·  移动 {migrating} 步  ·  迁入 {arrivals} 次"
                         "  ·  受阻 {migration_blocked} 次\n"
                         "实际带走食品 {collected} 件  ·  搜寻未得 {empty_search} 次\n").format(**self.values)
+        if any(self.values[k] for k in ("animal_hungry", "animal_fed", "grazed", "animal_food",
+                                        "scavenged", "hunted", "animal_starved")):
+            history += ("动物觅食 {animal_hungry} 次  ·  吃草 {grazed} 次  ·  投喂或采食 {animal_fed} 次"
+                        "  ·  取食 {animal_food} 份\n捕食成功 {hunted} 次  ·  啃食残骸 {scavenged} 次"
+                        "  ·  饿死 {animal_starved} 只\n").format(**self.values)
         if any(self.values[k] for k in ("founded", "population", "abandoned", "raid", "camp_meal",
                                         "purified", "boarded")):
             history += ("据点成立 {founded} 处  ·  人员变更 {population} 次  ·  空置 {abandoned} 处"

@@ -27,6 +27,7 @@
 #include "map_scale_constants.h"
 #include "mapbuffer.h"
 #include "mapdata.h"
+#include "animal_needs.h"
 #include "monster.h"
 #include "npc.h"
 #include "overmap.h"
@@ -67,6 +68,7 @@ struct target {
     int sleepiness = 0;
     int kcal = 0;
     bool needs_food = false;
+    animal_needs::status nutrition;
     bool current = false;
     bool asleep = false;
     bool fleeing = false;
@@ -150,6 +152,7 @@ void inspect_creature( target &t, const Creature &who )
         t.hp = who.get_hp();
         t.maximum = who.get_hp_max();
         t.fleeing = mon->is_fleeing( get_avatar() );
+        t.nutrition = animal_needs::inspect( *mon );
     } else {
         t.hp = who.get_part_hp_cur( body_part_torso );
         t.maximum = who.get_part_hp_max( body_part_torso );
@@ -251,6 +254,13 @@ void fields( JsonOut &out, const std::string &slot, const target &t, bool playin
         out.member( "kcal", t.kcal );
         out.member( "needs_food", t.needs_food );
     }
+    if( t.nutrition.kind != animal_needs::diet::none ) {
+        const auto diet = t.nutrition.kind;
+        out.member( "diet", diet == animal_needs::diet::herbivore ? "草食" :
+                    diet == animal_needs::diet::carnivore ? "肉食" : "杂食" );
+        out.member( "fullness", t.nutrition.fullness );
+        out.member( "reserve", t.nutrition.reserve );
+    }
     out.member( "distance", t.distance );
     out.member( "position", std::vector<int>{ t.pos.x(), t.pos.y(), t.pos.z() } );
     out.member( "confirmed", t.confirmed );
@@ -325,6 +335,12 @@ void publish( const std::string &slot, const target &t, const target *old = null
                     delta += std::to_string( old->hp ) + " → ";
                 }
                 delta += std::to_string( t.hp ) + "/" + std::to_string( t.maximum );
+            }
+            if( t.nutrition.kind != animal_needs::diet::none &&
+                ( !old || old->nutrition.fullness != t.nutrition.fullness ||
+                  old->nutrition.reserve != t.nutrition.reserve ) ) {
+                delta += "  饱腹 " + std::to_string( t.nutrition.fullness ) + "%  储能 " +
+                         std::to_string( t.nutrition.reserve ) + "%";
             }
             if( t.dead && ( !old || !old->dead ) ) {
                 delta += "  已死亡，发生于游戏秒 " + std::to_string( t.died );

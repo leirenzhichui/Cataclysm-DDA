@@ -21,6 +21,8 @@ class SurvivalDisplayTests(unittest.TestCase):
         self.assertIn("饥饿 60 · 口渴 80 · 困倦 96", target_lines(target, True)[1])
         target.update(needs_food=False)
         self.assertIn("无需进食", target_lines(target, True)[1])
+        target.update(type="monster", diet="草食", fullness=25, reserve=83)
+        self.assertIn("草食 · 饱腹 25% · 储能 83%", target_lines(target, True)[1])
 
 
 @unittest.skipIf(tk is None, "Tk is not installed")
