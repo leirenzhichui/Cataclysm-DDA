@@ -57,6 +57,14 @@ class DebugLog(unittest.TestCase):
             self.assertIn(label, region_text(sample))
         self.assertIn("扑灭火源", describe("wildfire:extinguish:(4, 3, 0)"))
 
+        sample.update(pos=[1, 2, 0], hazard_now=72000, hazard_enabled=True, fungal_enabled=True,
+                      hazards=[dict(pos=[2, 2, 0], kind="portal", since=1440, until=2880),
+                               dict(pos=[0, 2, 0], kind="fungal", since=1440, until=-1)],
+                      hazard_edge=dict(result="真菌边缘", minute=72000, marks=[25, 49]))
+        for label in ("第 2 天封闭或到期", "真菌地表", "人流避让", "改变 2 格", "(1,2)"):
+            self.assertIn(label, region_text(sample))
+        self.assertIn("放置测试传送门", describe("hazard:portal:(4, 3, 0)"))
+
     def test_input_labels(self):
         self.assertEqual(describe("do:换弹"), "换弹")
         self.assertEqual(describe("choose:等待"), "选择 等待")
@@ -289,6 +297,11 @@ class LocalController(unittest.TestCase):
             self.send("unwatch", slot="A")
             self.send("unwatch", slot="B")
         self.assertEqual(self.send("events")["targets"], [])
+
+    def test_fixture_requires_active_case(self):
+        state = self.send("events")
+        for mode in ("portal", "fungal", "clear"):
+            self.assertEqual(self.send("hazard", mode=mode, session=state["session"])["status"], "wrong_context")
 
     def test_debug_outside_prompt(self):
         before = self.send("events")

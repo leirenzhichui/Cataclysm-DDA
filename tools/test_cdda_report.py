@@ -92,6 +92,16 @@ class ReportTests(unittest.TestCase):
         self.send("end")
         self.assertIn("通过 6 项", self.pages()["测试报告"])
 
+    def test_hazards(self):
+        self.send("start", "异常", checks=["hazard_events=2", "fungal_tiles=3"])
+        for effect, count in (("真菌边缘", 3), ("重叠影响，保留原状", 0)):
+            self.send("hazard", effect, pos=[4, 2, 0], origin=[4, 1, 0], effect=effect, count=count, minute=72000)
+        self.send("end")
+        report = self.pages()["测试报告"]
+        self.assertIn("通过 2 项", report)
+        self.assertIn("真菌边缘 3 格", report)
+        self.assertIn("重叠影响", next(self.base.rglob("异常影响.csv")).read_text(encoding="utf-8-sig"))
+
     def test_wild_terrain(self):
         self.send("start", "荒野", checks=["wild_tracks=3", "wild_burned=2", "wild_recovered=1",
                                         "wild_cancelled=1", "history_removed=0"])

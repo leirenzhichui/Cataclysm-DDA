@@ -35,7 +35,11 @@
 #include "json.h"
 #include "json_loader.h"
 #include "offscreen_wilderness.h"
+#include "offscreen_anomaly.h"
+#include "offscreen_events.h"
 #include "offscreen_region.h"
+#include "mapdata.h"
+#include "trap.h"
 #include "output.h"
 #include "path_info.h"
 #include "point.h"
@@ -667,6 +671,88 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
     // Never let an ordinary key (or a delayed menu reply) dismiss a diagnostic.
     if( ctxt.debug_id ) {
         respond( id, "wrong_context", &ctxt );
+        return nullptr;
+    }
+    if( action == "hazard" ) {
+        const std::string mode = obj.get_string( "mode", "" );
+        if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ||
+            ( mode != "portal" && mode != "fungal" && mode != "clear" ) ) {
+            respond( id, paused ? "paused" : "wrong_context", &ctxt );
+            return nullptr;
+        }
+        // Fixtures are confined to ordinary bare grass. Never clear a natural
+        // source or accept caller-supplied coordinates for destructive actions.
+        const auto pos = get_avatar().pos_abs_omt();
+        const auto loc = offscreen::region::inspect( pos );
+        const auto origin = project_to<coords::ms>( pos );
+        const auto base = project_to<coords::sm>( pos );
+        const ter_str_id grass( "t_grass" );
+        const ter_str_id bed( "t_fungus" );
+        const trap_str_id gate( "tr_portal" );
+        struct fixture {
+            std::string session;
+            std::string mode;
+            tripoint_abs_ms target;
+        };
+        static std::map<tripoint_abs_omt, fixture> fixtures;
+        offscreen::history::footprint parts{};
+        for( int q = 0; q < 4; ++q ) {
+            parts[q] = MAPBUFFER.lookup_submap( base + point( q % 2, q / 2 ) );
+        }
+        map &here = get_map();
+        auto it = fixtures.find( pos );
+        bool valid = false;
+        tripoint_abs_ms target = origin;
+        if( !offscreen::anomaly::target( loc ) || offscreen::history::is_start( pos ) ||
+            std::find( parts.begin(), parts.end(), nullptr ) != parts.end() ) {
+            respond( id, "unavailable", &ctxt );
+            return nullptr;
+        }
+        if( mode == "clear" && it != fixtures.end() && it->second.session == session ) {
+            target = it->second.target;
+            const auto p = here.get_bub( target );
+            if( it->second.mode == "portal" && here.tr_at( p ).id == gate ) {
+                here.remove_trap( p );
+                valid = true;
+            } else if( it->second.mode == "fungal" && here.ter( p ) == bed.id() ) {
+                valid = here.ter_set( p, grass.id() );
+            }
+            if( valid ) {
+                fixtures.erase( it );
+                offscreen::anomaly::refresh( pos );
+            }
+        } else if( mode != "clear" && !offscreen::anomaly::protected_core( pos ) &&
+                   !offscreen::anomaly::avoids( pos, to_minutes<int>( offscreen::enabled_elapsed(
+                                                calendar::start_of_cataclysm, calendar::turn ) ) ) ) {
+            for( int y = 0; y < 2 * SEEY && !valid; ++y ) {
+                for( int x = 2 * SEEX - 1; x >= 0; --x ) {
+                    target = origin + point( x, y );
+                    const auto p = here.get_bub( target );
+                    const auto offset = project_remain<coords::sm>( target.xy() ).remainder;
+                    const auto &sm = *parts[x / SEEX + 2 * ( y / SEEY )];
+                    if( !here.inbounds( target ) || here.ter( p ) != grass.id() ||
+                        get_creature_tracker().creature_at<Creature>( target ) ||
+                        sm.get_field( offset ).field_count() || !offscreen::wild::fuel( target, sm, offset ) ) {
+                        continue;
+                    }
+                    if( mode == "portal" ) {
+                        here.trap_set( p, gate.id() );
+                        valid = true;
+                    } else {
+                        valid = here.ter_set( p, bed.id() );
+                    }
+                    if( valid ) {
+                        fixtures[pos] = { session, mode, target };
+                        offscreen::anomaly::observe( loc, parts );
+                        break;
+                    }
+                }
+            }
+        }
+        if( valid ) {
+            record( "command", "hazard:" + mode + ":" + target.to_string(), "ok", ++serial );
+        }
+        respond( id, valid ? "ok" : "unavailable", &ctxt );
         return nullptr;
     }
     if( action == "wildfire" ) {

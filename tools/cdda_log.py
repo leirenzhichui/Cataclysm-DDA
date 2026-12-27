@@ -122,6 +122,26 @@ def region_text(r):
         lines.append("特殊地点  " + r["special"])
     if r.get("extra") or r.get("anomaly"):
         lines.append("… 异常或额外事件  " + "  ".join(filter(None, (r.get("anomaly"), r.get("extra")))))
+    hazards = r.get("hazards", [])
+    edge = r.get("hazard_edge")
+    if hazards or edge:
+        kinds = {"portal": "传送门", "rift": "短时裂隙", "fungal": "真菌地表",
+                 "fungal_zone": "真菌事件（未确认菌床）", "conflict": "重叠异常，保留原状",
+                 "triffid": "三尖树", "ants": "蚁巢", "mi-go": "米戈", "nether": "异界", "crater": "陨坑"}
+        lines += ["", "异常影响  ·  " + ("允许真菌边缘变化" if r.get("fungal_enabled") else "仅观察外围")]
+        for h in hazards:
+            here = h["pos"] == r["pos"]
+            active = h["since"] <= r["hazard_now"] and (h["until"] < 0 or r["hazard_now"] < h["until"])
+            state = "人流避让" if active and r["hazard_enabled"] else "当前不避让"
+            if not active and h["until"] >= 0:
+                state = f"第 {h['until'] // 1440} 天封闭或到期"
+            where = "本地" if here else "邻区"
+            lines.append(f"{where} {tuple(h['pos'][:2])}  {kinds.get(h['kind'], h['kind'])}  ·  {state}")
+            lines.append(f"有效第 {h['since'] // 1440} 天确认" + ("  ·  核心保护" if here else ""))
+        if edge:
+            lines.append(f"{edge['result']}  ·  第 {edge['minute'] // 1440} 天  ·  改变 {len(edge['marks'])} 格")
+            if edge["marks"]:
+                lines.append("地块内坐标  " + "、".join(f"({i % 24},{i // 24})" for i in edge["marks"]))
     lines += ["", "首访历史  ·  " + statuses.get(status, "无可追溯记录")]
     if status == "applied":
         lines.append(f"✓ 第 {r['days']} 天结算  ·  来访 {r['visits']} 次  ·  带走 {r['removed']}/{r['eligible']} 堆")
@@ -204,6 +224,9 @@ def describe(label):
         return COMMANDS.get(arg, MENU.get(arg, arg))
     if kind == "choose":
         return "选择 " + arg if arg else "核对列表选项"
+    if kind == "hazard":
+        mode, _, point = arg.partition(":")
+        return {"portal": "放置测试传送门", "fungal": "放置测试真菌", "clear": "清除测试源头"}.get(mode, "核对异常") + " " + point
     if kind == "wildfire":
         mode, _, point = arg.partition(":")
         return {"inspect": "选择测试草地", "ignite": "点燃草地", "extinguish": "扑灭火源"}.get(mode, "查看火场") + " " + point

@@ -38,6 +38,7 @@ HISTORY_FIELDS = {
     "moved": "移位生成点", "events": "逐次来访（天、带走、破窗、开门、移位）", "cargo": "迁出物资",
 }
 HISTORY_METRICS = {
+    "hazard_events": "异常影响记录", "fungal_tiles": "真菌边缘格数",
     "wild_tracks": "踩踏格数", "wild_burned": "草灌烧损格数", "wild_original": "原版烧迹格数",
     "wild_recovered": "恢复格数", "wild_cancelled": "取消恢复格数", "wild_animal": "动物避让数",
     "evac_waves": "撤离波次", "evac_buildings": "撤离搜寻建筑", "evac_removed": "撤离带走堆数",
@@ -47,6 +48,8 @@ HISTORY_METRICS = {
 }
 FILES = {
     "地点历史.csv": HISTORY_FIELDS,
+    "异常影响.csv": {"pos": "大地图格", "origin": "影响来源", "effect": "处理结果",
+                   "count": "真菌边缘格数", "minute": "灾变起有效分钟"},
     "荒野变化.csv": {"pos": "大地图格", "effect": "变化类别", "count": "数量", "minute": "灾变起有效分钟"},
     "对象变化.csv": {"slot": "标记", "label": "名称", "position": "坐标", "current": "当前可见数据",
                  "confirmed": "最后确认秒", "weather": "天气", "max_hp": "生命上限",
@@ -262,7 +265,7 @@ class _Case:
         stamp = f"[{game}]  "
         line = f"{wall}  {stamp}{row.get('text', '')}"
         self.dirty = True
-        if kind in ("target", "environment", "combat", "travel", "remains", "history", "wilderness", "simulation", "performance"):
+        if kind in ("target", "environment", "combat", "travel", "remains", "history", "wilderness", "hazard", "simulation", "performance"):
             if kind == "target":
                 self._target(row)
             if kind == "remains":
@@ -293,7 +296,11 @@ class _Case:
                 if stamp and "occurred" in row:
                     stamp = (f"[{_clock(row['occurred'])}]  {row['stage']} 第 {row['round']} 轮"
                              f"（{game} 处理） ")
-            if kind == "wilderness":
+            if kind == "hazard":
+                name, page = "异常影响.csv", "后台模拟"
+                self.values["hazard_events"] += 1
+                self.values["fungal_tiles"] += row["count"]
+            elif kind == "wilderness":
                 name, page = "荒野变化.csv", "后台模拟"
                 key = "wild_" + row["effect"]
                 if key in HISTORY_METRICS:
@@ -396,6 +403,8 @@ class _Case:
             history = ("地点历史  最长 {history_days} 天  ·  结算 {history_sites} 块  ·  跳过 {history_skipped} 块\n"
                        "来访 {history_visits} 次  ·  带走 {history_removed}/{history_eligible} 堆"
                        "  ·  破窗 {history_broken}  ·  开门 {history_opened}  ·  移位 {history_moved}\n").format(**self.values)
+        if self.count["hazard"]:
+            history += "异常影响 {hazard_events} 条  ·  真菌边缘 {fungal_tiles} 格\n".format(**self.values)
         if self.count["wilderness"]:
             history += ("荒野  踩踏 {wild_tracks} 格  ·  烧损 {wild_burned} 格  ·  原版烧迹 {wild_original} 格\n"
                         "恢复 {wild_recovered} 格  ·  取消 {wild_cancelled} 格  ·  动物避让 {wild_animal} 处\n").format(**self.values)
