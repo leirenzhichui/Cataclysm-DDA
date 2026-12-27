@@ -7,6 +7,9 @@
 
 #include "activity_actor_definitions.h"
 #include "avatar.h"
+#include "basecamp.h"
+#include "faction.h"
+#include "stomach.h"
 #include "calendar.h"
 #include "cata_catch.h"
 #include "cata_scope_helpers.h"
@@ -445,6 +448,170 @@ TEST_CASE( "offscreen_survival", "[offscreen][overmap][survival]" )
     gun.ammo_set( itype_id( "9mm" ), 2 );
     REQUIRE( gun.ammo_remaining() == 2 );
     who->set_wielded_item( gun );
+    SECTION( "idle camp guards draw real rations only when enabled" ) {
+        override_option needs( "NO_NPC_FOOD", "false" );
+        override_option life( "OFFSCREEN_SURVIVAL", "true" );
+        override_option meals( "OFFSCREEN_CAMP_RATIONS", "false" );
+        const auto location = who->pos_abs_omt();
+        REQUIRE_FALSE( overmap_buffer.find_camp( location.xy() ) );
+        basecamp camp( "Test", location );
+        who->set_fac( faction_id( "free_merchants" ) );
+        who->assigned_camp = location;
+        faction &owner = *who->get_faction();
+        camp.set_owner( owner.id );
+        overmap_buffer.add_camp( camp );
+        on_out_of_scope remove_base( [&]() {
+            overmap_buffer.remove_camp( camp );
+        } );
+        restore_on_out_of_scope food( std::move( owner.debug_food_supply() ) );
+        restore_on_out_of_scope consume( owner.consumes_food );
+        owner.consumes_food = true;
+        owner.empty_food_supply();
+        nutrients stock;
+        stock.calories = 1100000;
+        owner.add_to_food_supply( { { calendar::turn_zero, stock } } );
+        who->set_hunger( 0 );
+        advance( 1_days );
+        REQUIRE( owner.food_supply().kcal() == 1100 );
+        override_option enable( "OFFSCREEN_CAMP_RATIONS", "true" );
+        const int cost = std::clamp( who->get_bmr() / 3, 400, 1000 );
+        advance( 8_hours - 1_seconds );
+        REQUIRE( owner.food_supply().kcal() == 1100 );
+        advance( 1_seconds );
+        REQUIRE( owner.food_supply().kcal() == 1100 - cost );
+        SECTION( "unassigned or travelling guards cannot draw rations" ) {
+            who->assigned_camp.reset();
+            advance( 8_hours );
+            who->assigned_camp = location;
+            who->mission = NPC_MISSION_TRAVELLING;
+            advance( 8_hours );
+            CHECK( owner.food_supply().kcal() == 1100 - cost );
+        }
+        SECTION( "stock cannot be overdrawn" ) {
+            advance( 1_days );
+            CHECK( owner.food_supply().kcal() == 0 );
+        }
+    }
+    SECTION( "settlement uses its residents and physical inventory" ) {
+        override_option enabled_homes( "OFFSCREEN_SETTLEMENTS", "true" );
+        override_option no_needs( "NO_NPC_FOOD", "true" );
+        override_option settle_indoors( "OFFSCREEN_MIGRATION", "true" );
+        override_option no_gather( "OFFSCREEN_SCAVENGE", "false" );
+        who->mission = NPC_MISSION_NULL;
+        who->set_fac( faction_id( "no_faction" ) );
+        auto other = make_shared_fast<npc>();
+        other->normalize();
+        other->setID( g->assign_npc_id(), false );
+        other->spawn_at_precise( start + point::west );
+        other->mission = NPC_MISSION_NULL;
+        other->set_fac( faction_id( "no_faction" ) );
+        om.insert_npc( other );
+        on_out_of_scope remove( [&]() {
+            om.erase_npc( other->getID() );
+        } );
+        const point_sm_ms room( SEEX - 1, 5 );
+        const auto window = room + point::north;
+        const ter_str_id empty( "t_window_empty" );
+        const ter_str_id boarded( "t_window_boarded_noglass" );
+        sm.set_ter( room, floor_wood.id() );
+        sm.set_ter( room + point::west, floor_wood.id() );
+        sm.set_ter( window, empty.id() );
+        auto &pile = sm.get_items( room );
+        const itype_id nail( "nail" );
+        const itype_id tablet( "pur_tablets" );
+        const itype_id clean( "water_clean" );
+        REQUIRE( other->wear_item( item( itype_id( "backpack" ) ), false ) );
+        item raw( itype_id( "water" ), calendar::turn, 2 );
+        REQUIRE( other->try_add( raw.in_its_container(), nullptr, nullptr, false ) );
+        REQUIRE( other->try_add( item( tablet, calendar::turn, 1 ), nullptr, nullptr, false ) );
+        for( int i = 0; i < 6; ++i ) {
+            item it( itype_id( i < 4 ? "2x4" : i == 4 ? "hammer" : "nail" ),
+                     calendar::turn, i == 5 ? 11 : 1 );
+            offscreen::history::mark_food( it, start, i );
+            pile.insert( it );
+        }
+        const auto snapshot = [&]() {
+            std::stringstream stream;
+            JsonOut out( stream );
+            offscreen::save( out );
+            return json_loader::from_string( stream.str() );
+        };
+        const auto homes = []( const JsonValue &state ) {
+            JsonObject root = state.get_object();
+            root.allow_omitted_members();
+            return root.get_array( "settlements" );
+        };
+        const auto household = [&]( const JsonValue &state ) {
+            const JsonArray rows = homes( state );
+            REQUIRE( rows.size() == 1 );
+            JsonObject home = rows.get_object( 0 );
+            home.allow_omitted_members();
+            return home;
+        };
+        const auto check_finished = [&]() {
+            CHECK( sm.get_ter( window ) == boarded );
+            CHECK( pile.size() == 2 );
+            for( const item &it : pile ) {
+                CHECK( ( it.typeId() == nail ? it.charges == 3 : it.typeId() == itype_id( "hammer" ) ) );
+            }
+            CHECK_FALSE( other->has_item_with( [&]( const item &it ) {
+                return it.typeId() == tablet;
+            } ) );
+            CHECK( other->has_item_with( [&]( const item &it ) {
+                return it.typeId() == clean && it.charges == 2;
+            } ) );
+        };
+        SECTION( "disabled and solo residents do not build" ) {
+            {
+                override_option disable( "OFFSCREEN_SETTLEMENTS", "false" );
+                advance( 1_days );
+            }
+            other->mission = NPC_MISSION_GUARD;
+            advance( 365_days );
+            CHECK( homes( snapshot() ).empty() );
+            CHECK( pile.size() == 6 );
+        }
+        SECTION( "a protected board prevents even partial material consumption" ) {
+            for( item &it : pile ) {
+                if( it.typeId() == itype_id( "2x4" ) ) {
+                    it.is_favorite = true;
+                    break;
+                }
+            }
+            advance( 30_days );
+            CHECK( sm.get_ter( window ) == empty );
+            CHECK( pile.size() == 6 );
+        }
+        SECTION( "a real enemy interrupts work" ) {
+            advance( 32_hours - 1_seconds );
+            spawn( -2 );
+            advance( 1_seconds );
+            REQUIRE( sm.get_ter( window ) == empty );
+            CHECK( household( snapshot() ).get_bool( "attacked" ) );
+        }
+        SECTION( "save and reload at both deadlines and revisit twenty years later" ) {
+            advance( 1_days - 1_seconds );
+            const auto before = snapshot();
+            REQUIRE_FALSE( household( before ).get_bool( "established" ) );
+            offscreen::load( before.get_object() );
+            advance( 1_seconds );
+            REQUIRE( household( snapshot() ).get_bool( "established" ) );
+            advance( 8_hours - 1_seconds );
+            REQUIRE( sm.get_ter( window ) == empty );
+            const auto pending = snapshot();
+            offscreen::load( pending.get_object() );
+            advance( 1_seconds );
+            check_finished();
+            advance( 7300_days );
+            check_finished();
+            other->mission = NPC_MISSION_GUARD;
+            advance( 1_seconds );
+            CHECK( household( snapshot() ).get_array( "members" ).size() == 1 );
+            who->mission = NPC_MISSION_GUARD;
+            advance( 1_seconds );
+            CHECK( homes( snapshot() ).empty() );
+        }
+    }
     SECTION( "hostile survivors use real ammunition across the edge" ) {
         override_option conflict( "OFFSCREEN_NPC_CONFLICT", "true" );
         auto rival = make_shared_fast<npc>();
