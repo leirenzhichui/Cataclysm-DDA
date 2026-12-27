@@ -855,9 +855,24 @@ static const item *supply_content( const item &it, bool water )
     return food;
 }
 
+static bool building_material( const item &it )
+{
+    static const itype_id board( "2x4" );
+    static const itype_id nails( "nail" );
+    static const itype_id hammer( "hammer" );
+    return ( it.typeId() == board || it.typeId() == nails || it.typeId() == hammer ) &&
+           !protected_item( it ) && !it.active && it.all_items_ptr().empty();
+}
+
+bool original_material( const item &it, const tripoint_abs_ms &pos )
+{
+    return building_material( it ) && it.has_var( "__offscreen_stock" ) &&
+           it.get_var( "__offscreen_stock" ).find( pos.to_string() + "/" ) == 0;
+}
+
 void mark_food( item &it, const tripoint_abs_ms &pos, int index )
 {
-    if( supply_content( it, false ) || supply_content( it, true ) ) {
+    if( supply_content( it, false ) || supply_content( it, true ) || building_material( it ) ) {
         it.set_var( "__offscreen_stock", pos.to_string() + "/" + std::to_string( index ) );
     }
 }

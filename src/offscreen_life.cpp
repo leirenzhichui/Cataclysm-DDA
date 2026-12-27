@@ -1,4 +1,5 @@
 #include "offscreen_life.h"
+#include "offscreen_settlement.h"
 
 #include <algorithm>
 #include <limits>
@@ -118,7 +119,7 @@ int life_deadline( const npc &who )
     return who.needs_food() ? shift - counter( who, phase_key, day - 1 ) % shift : std::numeric_limits<int>::max();
 }
 
-int advance_life( npc &who, int seconds, time_point end, bool danger )
+int advance_life( npc &who, int seconds, time_point end, bool danger, basecamp *camp )
 {
     const int previous = counter( who, phase_key, day - 1 );
     const int total = previous + seconds;
@@ -136,11 +137,15 @@ int advance_life( npc &who, int seconds, time_point end, bool danger )
     bool drank = false;
     if( needs ) {
         // The encounter scheduler stops at each eight-hour boundary.
-        who.mod_stored_kcal( -std::clamp( who.get_bmr() / 3, 400, 1000 ), true );
+        const int cost = std::clamp( who.get_bmr() / 3, 400, 1000 );
+        who.mod_stored_kcal( -cost, true );
         who.mod_hunger( 60 );
         who.mod_thirst( 80 );
         if( !danger ) {
-            ate = who.get_hunger() > 0 && ration( who, end, false );
+            if( camp ) {
+                settlement::feed( *camp, who, cost, end, ate, drank );
+            }
+            ate = ate || ( who.get_hunger() > 0 && ration( who, end, false ) );
             for( int i = 0; i < 2 && who.get_thirst() >= 50 && ration( who, end, true ); ++i ) {
                 drank = true;
             }

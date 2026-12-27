@@ -46,6 +46,7 @@
 #include "offscreen_events.h"
 #include "offscreen_history.h"
 #include "offscreen_life.h"
+#include "offscreen_settlement.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
 #include "player_activity.h"
@@ -307,6 +308,7 @@ struct area_state {
     int people = 0;
     int monsters = 0;
     int steps = 0;
+    offscreen::settlement::group house = {};
 };
 
 struct participant {
@@ -315,6 +317,7 @@ struct participant {
     std::string id;
     area_state *original = nullptr;
     bool survival = false;
+    basecamp *camp = nullptr;
 };
 
 struct encounter {
@@ -328,6 +331,8 @@ struct encounter {
     bool monster_conflict = get_option<bool>( "OFFSCREEN_MONSTER_CONFLICT" );
     bool migration = get_option<bool>( "OFFSCREEN_MIGRATION" );
     bool survival = get_option<bool>( "OFFSCREEN_SURVIVAL" );
+    bool settlements = get_option<bool>( "OFFSCREEN_SETTLEMENTS" );
+    bool camp_rations = survival && get_option<bool>( "OFFSCREEN_CAMP_RATIONS" );
     bool resupply = get_option<bool>( "OFFSCREEN_RESUPPLY" );
     bool scavenge = get_option<bool>( "OFFSCREEN_SCAVENGE" );
 };
@@ -894,7 +899,7 @@ constexpr int search_seconds = 600;
 
 bool independent_survivor( const actor &a )
 {
-    return a.person && a.mobile() && a.person->mission == NPC_MISSION_NULL &&
+    return a.person && !a.person->assigned_camp && a.mobile() && a.person->mission == NPC_MISSION_NULL &&
            !a.person->is_player_ally() && !a.person->is_following() && !a.person->is_travelling() &&
            ordinary( *a.person ) && a.person->chatbin.missions.empty() &&
            a.person->pos_abs().z() == 0;
@@ -1525,6 +1530,59 @@ int strike( participant &p, participant &target, const offscreen::action &state,
     return amount;
 }
 
+// A small household needs a shared indoor space, not just matching map
+// coordinates. Never manufacture residents or an abstract attacking force.
+void households( encounter &batch, int at, int now, transfers *edges,
+                 const std::vector<intent> &plans, int &dt )
+{
+    for( auto &entry : batch.areas ) {
+        area_state &area = entry.second;
+        if( area.start > at ) {
+            continue;
+        }
+        auto &group = area.house;
+        group.residents.clear();
+        group.unsafe = false;
+        group.attacked = false;
+        for( size_t i = 0; i < batch.units.size(); ++i ) {
+            const participant &p = batch.units[i];
+            if( &area != p.area || !available( p, at, edges ) || !independent_survivor( p.unit ) ||
+                area.sm->camp || !area.sm->vehicles.empty() ) {
+                continue;
+            }
+            npc &who = *p.unit.person;
+            if( !refuge( who.pos_abs() ) ) {
+                continue;
+            }
+            bool connected = group.residents.empty();
+            bool hostile = false;
+            for( npc *other : group.residents ) {
+                const actor neighbor{ nullptr, other };
+                hostile |= p.unit.hostile( neighbor ) || neighbor.hostile( p.unit );
+                connected |= clear_lane( batch, who.pos_abs(), other->pos_abs() );
+            }
+            if( !connected || hostile ) {
+                continue;
+            }
+            group.residents.push_back( &who );
+            group.unsafe |= exposed( batch, who.pos_abs(), at );
+            if( at < 0 ) {
+                group.attacked |= plans[i].target != nullptr;
+            }
+        }
+        if( at < 0 ) {
+            for( const intent &plan : plans ) {
+                if( plan.target && plan.target->area == &area && plan.target->unit.person &&
+                    std::find( group.residents.begin(), group.residents.end(),
+                               plan.target->unit.person ) != group.residents.end() ) {
+                    group.attacked = true;
+                }
+            }
+        }
+        group.prepare( entry.first, time_point( now + at ), dt );
+    }
+}
+
 void advance_until( encounter &batch, time_point until, int walk_interval, transfers *edges )
 {
     const int now = to_turn<int>( until );
@@ -1537,7 +1595,10 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
     } );
     for( participant &p : batch.units ) {
         p.original = p.area;
-        p.survival = batch.survival && independent_survivor( p.unit );
+        if( batch.camp_rations && p.unit.person && ordinary( *p.unit.person ) ) {
+            p.camp = offscreen::settlement::assigned_base( *p.unit.person );
+        }
+        p.survival = p.camp || ( batch.survival && independent_survivor( p.unit ) );
         if( p.unit.mon ) {
             p.id = offscreen::identity( *p.unit.mon );
         }
@@ -1576,6 +1637,15 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             }
             if( plans[i].action ) {
                 dt = std::min( dt, plans[i].action->duration - plans[i].action->seconds );
+            }
+        }
+        if( batch.settlements ) {
+            households( batch, at, now, edges, plans, dt );
+            for( auto &entry : batch.areas ) {
+                area_state &area = entry.second;
+                if( area.start <= at ) {
+                    area.house.advance( entry.first, *area.sm, dt, time_point( now + at + dt ), batch.occupied );
+                }
             }
         }
         // Reserve all hits before changing anyone's health. A mutual lethal
@@ -1618,7 +1688,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             if( p.survival && available( p, at, edges ) ) {
                 const bool danger = damage[i] > 0 || plans[i].target ||
                                     exposed( batch, p.unit.creature().pos_abs(), at );
-                damage[i] += offscreen::advance_life( *p.unit.person, dt, time_point( now + at + dt ), danger );
+                damage[i] += offscreen::advance_life( *p.unit.person, dt, time_point( now + at + dt ), danger, p.camp );
             }
             if( damage[i] ) {
                 quiet_steps = 0;
@@ -1727,6 +1797,10 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             ++idle_steps;
         }
         at += dt;
+    }
+    if( batch.settlements ) {
+        int no_time = 0;
+        households( batch, 0, now, edges, plans, no_time );
     }
 }
 

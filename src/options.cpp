@@ -2823,6 +2823,10 @@ void options_manager::add_options_world_default()
         add( "OFFSCREEN_RESUPPLY", page_id, to_translation( "Distant survivors look for supplies" ),
              to_translation( "Hungry or thirsty survivors can revisit real supplies and relocate after repeated shortages. Requires distant survivor needs and gathering." ),
              true );
+        add( "OFFSCREEN_SETTLEMENTS", page_id, to_translation( "Distant survivor settlements" ),
+             to_translation( "Allow survivors sharing shelter to purify carried water and board up empty windows using original supplies." ), true );
+        add( "OFFSCREEN_CAMP_RATIONS", page_id, to_translation( "Spend distant camp rations" ),
+             to_translation( "With distant survival enabled, idle residents at their assigned camp eat from their faction's food supply.  Excludes companions on missions." ), false );
         add( "OFFSCREEN_GUNFIRE", page_id, to_translation( "Investigate distant gunfire" ),
              to_translation( "Nearby hostile monsters can walk toward shots fired outside the reality bubble." ),
              true

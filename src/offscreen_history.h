@@ -52,6 +52,7 @@ std::vector<int> visit_days( const site &place, unsigned seed, int days );
 result resolve( const site &place, const tripoint_abs_omt &pos, const footprint &parts,
                 unsigned seed, int days );
 // Only mark unclaimed food at a verified, unmodified site or in a test fixture.
+bool original_material( const item &it, const tripoint_abs_ms &pos );
 void mark_food( item &it, const tripoint_abs_ms &pos, int index );
 bool original_food( const item &it, const tripoint_abs_ms &pos );
 // The outer item bears the provenance. Check its contents again at pickup.

@@ -5,6 +5,7 @@
 #include "calendar.h"
 
 class npc;
+class basecamp;
 class item;
 
 namespace offscreen
@@ -14,7 +15,7 @@ int life_deadline( const npc &who );
 bool safe_ration( const npc &who, const item &food, time_point when, bool drink );
 int supply_request( const npc &who );
 void request_supplies( npc &who, int mask );
-int advance_life( npc &who, int seconds, time_point end, bool danger );
+int advance_life( npc &who, int seconds, time_point end, bool danger, basecamp *camp = nullptr );
 time_point body_through( const npc &who );
 } // namespace offscreen
 
