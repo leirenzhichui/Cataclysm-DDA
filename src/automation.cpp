@@ -823,14 +823,15 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         const std::string mode = obj.get_string( "mode", "" );
         if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ||
             ( mode != "gunfire" && mode != "fire" && mode != "duel" && mode != "monsters" &&
-              mode != "home" && mode != "survival" ) || get_avatar().posz() != 0 ) {
+              mode != "home" && mode != "survival" && mode != "resupply" ) || get_avatar().posz() != 0 ) {
             respond( id, paused ? "paused" : "wrong_context", &ctxt );
             return nullptr;
         }
         const bool armed = mode == "gunfire";
         const bool duel = mode == "duel";
         const bool monsters = mode == "monsters";
-        const bool home = mode == "home" || mode == "survival";
+        const bool resupply = mode == "resupply";
+        const bool home = mode == "home" || mode == "survival" || resupply;
         const bool room = mode == "fire" || home;
         const int distance = armed ? 9 : room ? 2 : 3;
         map &here = get_map();
@@ -859,7 +860,8 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
                     if( project_to<coords::sm>( pos ) == project_to<coords::sm>( pos + point( distance, 0 ) ) ) {
                         continue;
                     }
-                    bool ok = true;
+                    bool ok = !resupply || ( free_ground( pos + point( 23, 0 ) ) &&
+                                              free_ground( pos + point( 24, 0 ) ) );
                     for( int x = -1; ok && x <= ( armed ? 9 : 3 ); ++x ) {
                         ok = free_ground( pos + point( x, 0 ) );
                         if( room && x > 0 ) {
@@ -934,7 +936,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
                     respond( id, "unavailable", &ctxt );
                     return nullptr;
                 }
-                if( mode == "survival" ) {
+                if( mode == "survival" || resupply ) {
                     person->set_part_hp_cur( body_part_torso, person->get_part_hp_max( body_part_torso ) - 10 );
                     person->set_thirst( 0 );
                     person->set_hunger( 0 );
@@ -951,7 +953,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             }
             for( int x = 1; x <= 3; ++x ) {
                 for( int y = -1; y <= 1; ++y ) {
-                    const char *tile = y == 0 && x == 1 ? "t_door_c" :
+                    const char *tile = y == 0 && ( x == 1 || ( resupply && x == 3 ) ) ? "t_door_c" :
                                        y == 0 && x == 2 ? "t_floor" : "t_wall";
                     here.ter_set( here.get_bub( site + point( x, y ) ), ter_str_id( tile ).id() );
                 }
@@ -960,6 +962,24 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
                 item apple( itype_id( "apple" ) );
                 offscreen::history::mark_food( apple, far_pos, 0 );
                 here.add_item( here.get_bub( far_pos ), apple );
+                if( resupply ) {
+                    for( int index = 1; index <= 2; ++index ) {
+                        item extra( itype_id( "apple" ) );
+                        offscreen::history::mark_food( extra, far_pos, index );
+                        here.add_item( here.get_bub( far_pos ), extra );
+                    }
+                    item bottle = item( itype_id( "water_clean" ), calendar::turn, 2 ).in_its_container();
+                    offscreen::history::mark_food( bottle, far_pos, 3 );
+                    here.add_item( here.get_bub( far_pos ), bottle );
+                    const auto source = site + point( 24, 0 );
+                    here.ter_set( here.get_bub( source ), ter_str_id( "t_water_dispenser" ).id() );
+                    for( item &water : here.i_at( here.get_bub( source ) ) ) {
+                        if( water.typeId() == itype_id( "water_clean" ) ) {
+                            water.charges = 12;
+                            offscreen::history::mark_food( water, source, 0 );
+                        }
+                    }
+                }
                 item kept( itype_id( "apple" ) );
                 kept.is_favorite = true;
                 here.add_item( here.get_bub( far_pos ), kept );
@@ -976,6 +996,9 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         out.member( monsters ? "monster" : "npc", site );
         out.member( "near", near_pos );
         out.member( "far", far_pos );
+        if( resupply ) {
+            out.member( "source", site + point( 24, 0 ) );
+        }
         out.end_object();
         server::reply( id, data.str() );
         return nullptr;

@@ -53,6 +53,19 @@ class ReportTests(unittest.TestCase):
             rows = list(csv.DictReader(f))
         self.assertEqual(rows[1]["交接编号"], "(4,3,0)/1")
 
+    def test_finite_water_and_resupply(self):
+        self.send("start", "找水", checks=["supply_search=1", "water_used=3", "drink_source=2"])
+        self.send("linked", "寻找补给", effect="supply_search", actor="n7", occurred=self.turn)
+        for used, left in [(2, 1), (1, 0)]:
+            self.send("linked", "饮水", effect="drink_source", actor="n7", occurred=self.turn,
+                      used=used, left=left, transfer="(3,5,0)/0")
+        self.send("end")
+        self.assertIn("通过 3 项", self.pages()["测试报告"])
+        self.assertIn("饮水机用水 3 份", self.pages()["后台模拟"])
+        with (self.rec.case.folder / "关联事件.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(rows[-1]["剩余净水份数"], "0")
+
     def test_linked_events_keep_actual_time(self):
         self.send("start", "关联事件", checks=["listeners=1", "contacts=1", "doors=1", "sheltered=1", "hordes=0"])
         for effect in ("listeners", "contacts", "doors", "sheltered"):

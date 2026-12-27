@@ -40,12 +40,15 @@ HISTORY_FIELDS = {
 }
 LINKED = {"npc_conflicts": "幸存者接敌", "monster_conflicts": "怪物接敌", "departures": "开始迁居",
           "migrating": "迁居步数", "arrivals": "迁入次数", "migration_blocked": "迁居受阻",
+          "supply_search": "寻找补给", "supply_empty": "未找到补给", "supply_blocked": "补给中断",
+          "supply_trips": "补给迁徙", "resettling": "迁徙步数", "supply_arrivals": "抵达补给点",
+          "water_carried": "带走瓶装水", "drink_source": "取水次数",
           "collected": "实际带走食品", "empty_search": "搜寻未得", "home_doors": "迁居开门",
           "listeners": "循声出发", "investigating": "循声步数", "contacts": "循声接敌",
           "stopped": "循声结束", "hordes": "尸潮转向", "escape": "开始避险", "blocked": "避险受阻",
           "evacuating": "避险步数", "sheltered": "室内避险", "doors": "避险开门"}
 HISTORY_METRICS = {
-    **LINKED,
+    **LINKED, "water_used": "饮水机净水消耗份数",
     "perimeter_sites": "外围核查地块", "perimeter_wear": "外围磨损格数",
     "hazard_events": "异常影响记录", "fungal_tiles": "真菌边缘格数",
     "wild_tracks": "踩踏格数", "wild_burned": "草灌烧损格数", "wild_original": "原版烧迹格数",
@@ -57,7 +60,8 @@ HISTORY_METRICS = {
 }
 FILES = {
     "关联事件.csv": {"effect": "事件类型", "actor": "参与者或声源编号", "occurred": "发生游戏秒",
-                 "from": "位置", "to": "目标位置", "item": "物品类型", "transfer": "交接编号"},
+                 "from": "位置", "to": "目标位置", "item": "物品类型", "transfer": "交接编号",
+                 "used": "用水份数", "left": "剩余净水份数"},
     "地点历史.csv": HISTORY_FIELDS,
     "异常影响.csv": {"pos": "大地图格", "origin": "影响来源", "effect": "处理结果",
                    "count": "真菌边缘格数", "minute": "灾变起有效分钟"},
@@ -313,6 +317,8 @@ class _Case:
                 name, page = "关联事件.csv", "后台模拟"
                 if row["effect"] in LINKED:
                     self.values[row["effect"]] += 1
+                if row["effect"] == "drink_source":
+                    self.values["water_used"] += row["used"]
                 stamp = f"[{_clock(row['occurred'])}] （{game} 处理） "
             elif kind == "hazard":
                 name, page = "异常影响.csv", "后台模拟"
@@ -451,6 +457,10 @@ class _Case:
             history += ("迁居 {departures} 次  ·  移动 {migrating} 步  ·  迁入 {arrivals} 次"
                         "  ·  受阻 {migration_blocked} 次\n"
                         "实际带走食品 {collected} 件  ·  搜寻未得 {empty_search} 次\n").format(**self.values)
+        if self.values["supply_search"] or self.values["drink_source"]:
+            history += ("补给搜寻 {supply_search} 次  ·  落空 {supply_empty} 次  ·  中断 {supply_blocked} 次\n"
+                        "迁徙 {supply_trips} 次  ·  步行 {resettling} 格  ·  到达 {supply_arrivals} 次\n"
+                        "带走瓶装水 {water_carried} 件  ·  饮水机用水 {water_used} 份\n").format(**self.values)
         if self.count["hazard"]:
             history += "异常影响 {hazard_events} 条  ·  真菌边缘 {fungal_tiles} 格\n".format(**self.values)
         if self.count["wilderness"]:

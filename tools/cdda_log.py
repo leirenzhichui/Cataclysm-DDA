@@ -254,6 +254,7 @@ def describe(label):
         mode, _, point = arg.partition(":")
         return {"gunfire": "布置守卫、近敌与远处丧尸", "fire": "布置火场、居民和避险小屋",
                 "duel": "布置敌对商队守卫和劫掠者", "monsters": "布置丧尸和三尖树",
+                "resupply": "布置缺水居民、食品、瓶装水和远处饮水机",
                 "survival": "布置受伤居民、两份净水和小屋食品",
                 "home": "布置居民、小屋和两枚苹果"}.get(mode, "查看遭遇") + " " + point
     if kind == "wildfire":
