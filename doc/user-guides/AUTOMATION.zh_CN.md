@@ -108,6 +108,8 @@ python tools/cdda_automation.py --port 18889 read-log
 
 P3.2 支持 `evac_waves`、`evac_buildings` 和 `evac_removed`，分别统计本用例已落地的撤离波次、每波实际搜索的建筑数合计、撤离带走的堆数。同一城心和日期计一波，同一波内按建筑原点去重。撤离带走量包含在 `history_removed` 内。第七页的“计划”只表示已预留机会，实际物资以地块回执为准。
 
+P3.5 在 `region` 中增加外围通行结果 `access`、磨损序号 `wear` 和最近来访日 `last_visit`。地块内序号按每行 24 格展开。报告可检查 `perimeter_sites` 和 `perimeter_wear`，明细见地点历史 CSV。运行 `python tools/cdda_region_audit.py --port 18889 地形核查.csv` 可导出当前世界的地形注册表和建筑首访分类。候选仍需通过现场保护检查。只读一栏仅针对建筑首访，不代表没有荒野或异常规则。
+
 P3.4 的 `region` 回执提供 `hazards` 和有处理记录时的 `hazard_edge`。报告的 `异常影响.csv` 记录地点、来源、有效分钟、结果和实际改变格数。`hazard_events` 统计本用例内的异常记录条数，`fungal_tiles` 只统计地表新增格数。
 
 仅在测试副本运行 `case-start` 后使用 `python tools/cdda_automation.py --port 18889 hazard portal` 或 `hazard fungal`。指令在当前普通林地、密林或原野选择无人空草格，真实放置传送门陷阱或真菌地表。返回同一地点可用 `hazard clear` 清除本进程当前会话放置的源头，不能用它删除自然生成的源头。试验地表需要在访问前开启世界选项 **Allow fungal edge changes**。从确认开始计时，离开后分别在满 30 天前后返回相邻大地图格查看第七页。早于试验的旧存档不会凭空追加早年异常。
