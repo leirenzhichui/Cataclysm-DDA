@@ -1,0 +1,228 @@
+"""Offline tests for the automation report exporter. No running game needed."""
+import csv
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from cdda_report import Recorder
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.base = Path(d.name)
+        self.path = self.base / "automation-771.jsonl"
+        self.rec = Recorder()
+        self.reply = {"telemetry": str(self.path), "session": "771"}
+        self.turn = 5212800
+
+    def send(self, kind, text="", **data):
+        row = dict(kind=kind, turn=self.turn, wall_ms=1798253820000 + self.turn, text=text, **data)
+        with self.path.open("ab") as f:
+            f.write(json.dumps(row, ensure_ascii=False).encode() + b"\n")
+
+    def pages(self):
+        return self.rec.update(self.reply)
+
+    def test_numeric_checks_and_multiple_phases(self):
+        self.send("start", "离开再返回", goal="观察 NPC 与明火", checks=[
+            "B.background>=1", "B.resume=1", "C.catch_up == 1", "B.background_seconds=30",
+            "B.catch_up_seconds = 75", "B.gap=4", "B.overlap=1", "B.exited=1",
+            "B.returned=1", "C.burning_peak>3", "B.hp<80", "B.dead!=1", "turns<=109",
+            "errors==0", "anomalies=0", "B.hp>100", "bad_field=0", "A.exited=0"])
+        self.send("target", "妮可在泡泡外", slot="B", inside=False, hp=79, dead=False)
+        self.send("target", "火灾", slot="C", inside=False, burning=5)
+        self.turn += 30
+        self.send("simulation", "区域推进 30 秒", slots="BC", phase="background",
+                  seconds=30, gap=0, overlap=0)
+        self.assertIn("进行中", self.pages()["测试报告"])
+        self.turn += 79
+        self.send("simulation", "补算", slots="BC", phase="catch_up", seconds=75, gap=0, overlap=1)
+        self.send("simulation", "重新载入", slots="BC", phase="resume", seconds=4, gap=4, overlap=0)
+        self.send("target", "返回", slot="B", inside=True, hp=79, dead=False)
+        self.send("target", "熄灭", slot="C", inside=True, burning=0)
+        self.send("performance", "调度", active=80, due=76, processed=64, backlog=12,
+                  npcs=2, monsters=8, ms=0.5, peak_ms=2, memory_mb=1000, fps=30)
+        self.send("end")
+        pages = self.pages()
+        self.assertIn("通过 15 项  ·  失败 1 项  ·  未判定 2 项", pages["测试报告"])
+        self.assertIn("积压 12 区", pages["性能监测"])
+        self.assertIn("区域推进 30 秒", pages["后台模拟"])
+        self.assertIn("熄灭", pages["跟踪对象"])
+
+    def test_one_attack_emitted_for_two_markers(self):
+        self.send("start", "跨区", checks=["attacks=2", "B.fought=1", "C.fought=1"])
+        for slot in ("B", "C"):
+            self.send("target", slot=slot, inside=False, combat=False)
+        for action in ("a", "b"):
+            for slot in ("B", "C"):
+                self.send("combat", "命中", action_id=action, slot=slot, stage="补算近战",
+                          occurred=self.turn-5, round=1)
+        self.send("end")
+        pages = self.pages()
+        self.assertIn("通过 3 项", pages["测试报告"])
+        self.assertEqual(pages["跟踪对象"].count("命中"), 2)
+        self.assertIn("07:59:55", pages["跟踪对象"])
+
+    def test_missed_shot_and_retreat(self):
+        self.send("start", "射击与撤退", checks=["shots=1", "spent=1", "B.ammo=0",
+                                           "B.fled=1", "retreats=1", "C.died=5212800"])
+        for slot in ("B", "C"):
+            self.send("combat", "未命中", slot=slot, spent=1, damage=0, action_id="s1",
+                      occurred=self.turn, stage="后台射击", round=1)
+        self.send("travel", "撤退", slot="B", position=[1, 2, 0], fleeing=True, occurred=self.turn)
+        self.send("target", slot="B", ammo=0, fleeing=False)
+        self.send("target", slot="C", died=self.turn, dead=True)
+        self.send("end")
+        pages = self.pages()
+        self.assertIn("通过 6 项", pages["测试报告"])
+        self.assertEqual(pages["跟踪对象"].count("未命中"), 1)
+
+    def test_unmarked_region_coverage(self):
+        self.send("start", "无标记区域", checks=["gap=0", "overlap=0"])
+        self.send("end")
+        self.assertIn("未判定 2 项", self.pages()["测试报告"])
+        self.send("start", "区域重访", checks=["gap=5", "overlap=2", "resume=2", "catch_up=1",
+                                          "catch_up_seconds=60", "background_seconds=0"])
+        self.send("simulation", "补算", phase="catch_up", seconds=60, gap=0, overlap=2)
+        self.send("simulation", "载入", phase="resume", seconds=61, gap=1, overlap=0)
+        self.send("simulation", "载入", phase="resume", seconds=64, gap=4, overlap=0)
+        self.send("end")
+        self.assertIn("通过 6 项", self.pages()["测试报告"])
+
+    def test_site_history(self):
+        self.send("start", "多年后进城", checks=["history_sites=1", "history_skipped=1", "history_days=1825",
+                                          "history_removed=3", "history_visits=2", "history_broken=1"])
+        self.send("history", "保留住宅", status="occupied", days=1900)
+        self.send("history", "超市初访", status="applied", days=1825, visits=2, eligible=9,
+                  removed=3, broken=1, opened=1, moved=0, cargo={"apple": 3})
+        self.send("end")
+        pages = self.pages()
+        self.assertIn("通过 6 项", pages["测试报告"])
+        self.assertIn("超市初访", pages["后台模拟"])
+        self.assertIn("带走 3/9 堆", pages["后台模拟"])
+        path = next(self.base.rglob("地点历史.csv"))
+        with path.open(encoding="utf-8-sig") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 2)
+        self.assertIn("apple", rows[-1]["迁出物资"])
+
+    def test_remains_and_disengagement(self):
+        self.send("start", "撤出后重访", checks=["B.escaped=1", "C.bodies=1", "retreats=0"])
+        self.send("target", slot="B", inside=False, dead=False)
+        self.send("target", slot="C", inside=False, dead=True)
+        self.send("travel", "脱离接触", slot="B", stage="脱离", occurred=self.turn)
+        self.send("remains", "遗体", slot="C", occurred=self.turn-120, items=4)
+        self.send("end")
+        pages = self.pages()
+        self.assertIn("通过 3 项", pages["测试报告"])
+        self.assertIn("07:58:00", pages["跟踪对象"])
+
+    def test_unobserved_is_not_zero(self):
+        self.send("start", "未返回", checks=["B.gap=0", "B.overlap=0", "B.hp>=0",
+                                         "B.dead=0", "B.work=0", "A.background=0"])
+        self.send("target", slot="B", current=True, inside=False, hp=10, dead=False)
+        self.send("target", slot="B", current=False, inside=False, hp=10, dead=False)
+        self.send("end")
+        self.assertIn("未判定 6 项", self.pages()["测试报告"])
+
+    def test_safety_messages(self):
+        self.send("start", "安全模式", checks=["warnings=1", "safety_stops=1", "safety_cleared=1"])
+        self.send("message", "发现丧尸", status="warning", number=2)
+        self.send("safety", "安全暂停", status="detected")
+        self.send("message", "忽略敌人", status="info", number=1)
+        self.send("safety", "安全提示已解除", status="cleared")
+        self.send("end")
+        pages = self.pages()
+        self.assertIn("通过 3 项", pages["测试报告"])
+        self.assertIn("安全提示已解除", pages["异常记录"])
+        live = self.rec.case.folder / "游戏消息.txt"
+        self.assertIn("游戏警告  发现丧尸  ×2", live.read_text("utf-8"))
+        self.send("message", "测试后消息", status="info")
+        self.assertEqual(pages, self.pages())
+        self.assertNotIn("测试后消息", live.read_text("utf-8"))
+        self.assertIn("测试后消息", (self.rec.ambient.folder / "游戏消息.txt").read_text("utf-8"))
+
+    def test_fixed_fire_area_and_transient_events(self):
+        self.send("start", "火灾", checks=["C.exited=1", "C.returned=1", "C.spread=1",
+                                        "B.hurt=1", "B.fled=1", "B.slept=1", "B.moved=1",
+                                        "B.fought=1", "B.dead=1", "B.fleeing=0"])
+        self.send("target", slot="C", type="fire", current=True, inside=True, burning=1)
+        self.send("target", slot="C", type="fire", current=False, inside=False, burning=1)
+        self.send("target", slot="C", type="fire", current=True, inside=True, burning=8)
+        self.send("target", slot="B", position=[1, 2, 0], asleep=True, hp=90)
+        self.send("target", slot="B", position=[2, 3, 0], asleep=False, fleeing=True, hp=50)
+        self.send("combat", slot="B", damage=80)
+        self.send("target", slot="B", hp=0, dead=True, fleeing=False)
+        self.send("target", slot="B", current=False)
+        self.send("end")
+        self.assertIn("通过 9 项  ·  失败 0 项  ·  未判定 1 项", self.pages()["测试报告"])
+
+    def test_error_context_and_image_restrictions(self):
+        self.send("start", "异常检查", checks=["errors=1", "timeouts=1", "anomalies=3"])
+        self.send("command", "wait", number=41, status="pending")
+        self.send("result", number=41, status="waited", elapsed_ms=100, game_seconds=1)
+        self.send("target", "妮可", slot="B", position=[10, 20, 0], hp=79, current=True)
+        shot = self.base / "automation-771-1.png"
+        shot.write_bytes(b"\x89PNG\t")
+        self.send("error", "模拟报错", seq=3, shot=str(shot))
+        self.send("anomaly", "未覆盖", shot=str(self.path))
+        self.send("timeout", "等待超时")
+        self.send("end")
+        results = self.pages()
+        self.assertIn("通过 3 项", results["测试报告"])
+        folder = self.rec.case.folder
+        errors = (folder / "错误记录.txt").read_text("utf-8")
+        for fragment in ["指令 41", "实际耗时 100 毫秒", "妮可", "10, 20", "模拟报错", "未覆盖", "等待超时"]:
+            self.assertIn(fragment, errors)
+        copies = list((folder / "游戏截图").glob("*.png"))
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0].read_bytes(), shot.read_bytes())
+
+    def test_partial_line_sanitized_path_and_restart(self):
+        self.send("start", "../测试:断行", checks=["A.hp=89"])
+        self.send("target", "状态", label="=abc", hp=89, slot="A")
+        self.send("end")
+        data = self.path.read_bytes()
+        self.path.write_bytes(data[:-2])
+        self.assertIn("进行中", self.pages()["测试报告"])
+        self.path.write_bytes(data)
+        saved = self.pages()
+        self.assertIn("通过 1 项", saved["测试报告"])
+        folder = self.rec.case.folder
+        self.assertEqual(folder.parent, self.base / "测试记录")
+        self.assertEqual(self.pages(), saved)
+        self.assertEqual(Recorder().update(self.reply), saved)
+        with (folder / "对象变化.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["名称"], "'=abc")
+
+    def test_session_and_same_name_case_isolation(self):
+        self.send("note", "准备")
+        self.send("start", "同名")
+        self.send("note", "第一轮")
+        self.send("end")
+        first = self.pages()
+        folder = self.rec.case.folder
+        self.send("note", "闲置")
+        self.assertEqual(first, self.pages())
+        self.send("start", "同名")
+        self.send("note", "第二轮")
+        self.send("end")
+        self.pages()
+        self.assertNotEqual(self.rec.case.folder, folder)
+        log = (folder / "指令日志.txt").read_text("utf-8")
+        self.assertIn("第一轮", log)
+        self.assertNotIn("第二轮", log)
+        self.assertNotIn("闲置", log)
+        self.send("error", "测试结束后的错误")
+        self.assertIn("测试结束后的错误", self.pages()["异常记录"])
+        # Preparation, two test cases, the interval between them and a late error.
+        self.assertEqual(len(list((self.base / "测试记录").iterdir())), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

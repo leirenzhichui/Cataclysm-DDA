@@ -1,0 +1,606 @@
+"""Independent, resizable Chinese command log for the CDDA test controller."""
+import queue
+import re
+import threading
+import tkinter as tk
+from datetime import datetime
+
+from cdda_automation import request
+from cdda_report import Recorder
+
+
+DIRECTIONS = dict(north="北", south="南", east="东", west="西",
+                  northeast="东北", northwest="西北", southeast="东南", southwest="西南")
+COMMANDS = dict(open="开门", close="关门", smash="砸击", examine="检查", pickup="拾取",
+                inventory="打开物品栏", eat="进食", reload_weapon="装填武器", fire="射击",
+                look="查看四周", map="打开地图", craft="打开制作菜单", sleep="尝试睡觉",
+                autoattack="自动攻击", save="保存并返回主菜单", quicksave="快速保存",
+                debug_scent="查看气味分布", debug_scent_type="查看气味类型",
+                debug_temp="查看温度分布", debug_visibility="查看可见范围",
+                debug_lighting="查看光照分布", debug_radiation="查看辐射分布")
+COMMANDS["Debug Toggle hour timer"] = "切换每小时计时器"
+MENU = dict(UP="向上", DOWN="向下", LEFT="向左", RIGHT="向右", CONFIRM="确认", QUIT="返回",
+            NEXT_TAB="下一页签", PREV_TAB="上一页签", PAGE_UP="上翻页", PAGE_DOWN="下翻页",
+            LEFTUP="左上", RIGHTUP="右上", LEFTDOWN="左下", RIGHTDOWN="右下")
+STATUS = dict(pending="等待回执", sent="已发送", read="已读取", moved="位置已改变",
+              waited="时间已推进", unchanged="位置未变", same_turn="时间未变",
+              needs_input="需要选择", dispatched="已交给游戏", paused="已暂停，未执行",
+              wrong_context="界面不符，未执行", unavailable="当前不可用", ended="游戏已结束",
+              invalid="参数无效，未执行", safety_stop="安全提示未解除，已停止")
+CONTROL = dict(pause="已暂停指令，仍可手动操作", resume="已恢复指令", ended="本局结束")
+BG, CARD, LINE = "#12181c", "#1c282e", "#2b393e"
+TEXT, MUTED, MINT, GOLD = "#e3ebe9", "#a1b1b5", "#79d7b8", "#eac78a"
+FONT = "Microsoft YaHei UI"
+PAGES = ("操作日志", "跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告")
+EMPTY = ("等待游戏指令", "标记对象后，这里会显示状态变化。", "等待区域离开泡泡或进行补算。",
+         "等待下一次后台模拟采样。", "暂无异常记录", "开始测试后，这里会显示检查结果。")
+RED, SELECTED = "#ff9985", "#22413f"
+
+
+def clock(turn):
+    return f"{turn // 3600 % 24:02d}:{turn // 60 % 60:02d}:{turn % 60:02d}"
+
+
+def target_lines(target, connected):
+    t = target
+    current = connected and t["current"]
+    area = "泡泡内" if t["inside"] else "泡泡外"
+    if t.get("type") == "npc" and t["inside"] and "active_npc" in t:
+        area += " · " + ("已激活" if t["active_npc"] else "未激活")
+    if not current:
+        area = "上次记录"
+    if t["type"] == "fire":
+        stat = f"明火 {t['burning']} 格  ·  最高 {t['intensity']} 级" if t["burning"] else "区域无明火"
+    else:
+        part = "生命" if t["type"] == "monster" else "躯干"
+        stat = "已死亡" if t["dead"] else f"{part} {t['hp']}/{t['max_hp']}"
+        if "ammo" in t:
+            stat += f"  ·  余弹 {t['ammo']}"
+        if t.get("dead") and "died" in t:
+            stat += "  ·  " + clock(t["died"])
+        if t["work"] >= 0:
+            stat += f"  ·  进度 {t['work']}%"
+    x, y, z = t["position"]
+    detail = f"{area}   ·   {t['distance']} 格   ·   ({x}, {y}, {z})   ·   {clock(t['confirmed'])}"
+    if t.get("dead"):
+        # The actor is gone. Its last sampled range may be the distance to
+        # the departing player, not the current distance to any remains.
+        detail = f"死亡位置   ·   ({x}, {y}, {z})"
+    if t["type"] == "fire" and "furniture_lost" in t:
+        detail += f"\n家具减少 {t['furniture_lost']} 件   ·   地形变化 {t['terrain_changed']} 格"
+        if t.get("perishable"):
+            detail += f"\n易腐物品 {t['perishable']} 件   ·   腐烂 {t['rotten']} 件"
+            detail += f"   ·   最高腐烂度 {t['max_rot']}%"
+    if not t.get("dead"):
+        states = [title for k, title in (("asleep", "睡眠"), ("fleeing", "逃跑"),
+                                         ("combat", "锁定敌人")) if t.get(k)]
+        if states:
+            detail += "\n" + "   ·   ".join(states)
+    if t["type"] != "player":
+        detail += f"\n区域后台 {t['background']} 次   ·   回来补算 {t['catch_up']} 次"
+        if t["last_update"] >= 0:
+            detail += "   ·   最近 " + clock(t["last_update"])
+    color = GOLD if not current or t.get("dead") else MINT
+    return stat, detail, color
+
+
+def describe(label):
+    kind, _, arg = label.partition(":")
+    if kind == "do":
+        return COMMANDS.get(arg, MENU.get(arg, arg))
+    if kind == "choose":
+        return "选择 " + arg if arg else "核对列表选项"
+    if kind == "screen":
+        return "查看游戏画面"
+    if kind == "text":
+        return "在输入框中填写文字"
+    if kind == "gamepad":
+        return "手柄输入 " + arg
+    if kind == "mouse":
+        name, _, pos = arg.partition(":")
+        mouse = {"MOUSE_LEFT": "松开左键", "MOUSE_LEFT_PRESSED": "按下左键",
+                 "MOUSE_RIGHT": "松开右键", "MOUSE_RIGHT_PRESSED": "按下右键",
+                 "MOUSE_MOVE": "移动指针", "SCROLL_UP": "向上滚动", "SCROLL_DOWN": "向下滚动",
+                 "MOUSE_BACK": "松开后退键", "MOUSE_BACK_PRESSED": "按下后退键",
+                 "MOUSE_FORWARD": "松开前进键", "MOUSE_FORWARD_PRESSED": "按下前进键"}
+        return mouse.get(name, "鼠标操作") + (" (" + pos + ")" if pos else "")
+    if kind == "debug":
+        return "本次运行忽略同一处报错" if arg == "ignore" else "跳过这一次报错"
+    if kind == "move":
+        return "向" + DIRECTIONS.get(arg, "") + "走一格"
+    if kind == "key":
+        return "按下 " + ("空格" if arg == " " else arg)
+    if kind == "command":
+        return COMMANDS.get(arg, "操作")
+    if kind == "menu":
+        return "菜单 · " + MENU.get(arg, "选择")
+    return {"wait": "等待一回合", "state": "查看当前状态",
+            "observe": "查看可见生物"}.get(kind, "操作")
+
+
+def error_summary(text):
+    """Keep the original diagnostic beneath a short explanation when known."""
+    duplicate = re.search(r"submap (\([\d, -]+\)) was already loaded", text)
+    if duplicate:
+        return f"子地图 {duplicate[1]} 重复加载"
+    missing = re.search(r"did not contain the expected submap (\([\d, -]+\))", text)
+    if missing:
+        return f"存档中缺少子地图 {missing[1]}"
+    return ""
+
+
+class LogWindow:
+    def __init__(self, root, port):
+        self.root = root
+        self.port = port
+        self.session = ""
+        self.cursor = 0
+        self.paused = False
+        self.busy = False
+        self.timer = None
+        self.responses = queue.Queue()
+        self.rows = []
+        self.recorder = Recorder()
+        self.pages = {}
+        self.archive_error = ""
+        self.page = 0
+        self.scroll_positions = {}
+        self.follow = True
+        self.content = None
+        root.title("CDDA  ·  指令日志")
+        root.geometry("590x700")
+        root.minsize(380, 400)
+        root.configure(bg=BG)
+        header = tk.Frame(root, bg=BG)
+        header.pack(fill="x", padx=16, pady=(12, 9))
+        tk.Label(header, bg=BG, fg=TEXT, text="指令日志",
+                 font=(FONT, 14, "bold")).pack(side="left")
+        self.game_time = tk.Label(header, bg=BG, fg=MINT, font=("Consolas", 12, "bold"))
+        self.game_time.pack(side="left", padx=12)
+        self.status = tk.Label(header, bg=BG, fg=MUTED, text="等待连接", font=(FONT, 10))
+        self.status.pack(side="right")
+        card = tk.Frame(root, bg=CARD)
+        card.pack(fill="x", padx=16)
+        tk.Frame(card, width=3, bg=MINT).pack(side="left", fill="y")
+        tk.Label(card, text="当前计划", bg=CARD, fg=MINT,
+                 font=(FONT, 9, "bold")).pack(anchor="w", padx=12, pady=(7, 0))
+        self.plan = tk.Label(card, text="等待新计划", bg=CARD, fg=TEXT,
+                             font=(FONT, 11), anchor="w", justify="left", wraplength=400)
+        self.plan.pack(fill="x", padx=12, pady=(0, 9))
+        card.bind("<Configure>", lambda e: self.plan.configure(wraplength=max(240, e.width - 32)))
+
+        self.targets = []
+        self.connected = False
+        self.panel = tk.Frame(root, bg=BG)
+        self.panel.pack(fill="x", padx=14)
+        self.blocks = {}
+        self.alert = tk.Frame(root, bg=CARD)
+        self.error_label = tk.Label(self.alert, bg=CARD, fg=GOLD, font=(FONT, 10, "bold"))
+        self.error_label.pack(side="left", padx=8)
+        self.error_buttons = []
+        for title, mode in (("忽略同一处", "ignore"), ("仅本次继续", "continue")):
+            button = tk.Button(self.alert, text=title, bg=LINE, fg=TEXT, relief="flat",
+                               font=(FONT, 10), padx=6, pady=4)
+            button.pack(side="right", padx=4, pady=5)
+            self.error_buttons.append((button, mode))
+        bar = tk.Frame(root, bg=CARD)
+        bar.pack(side="bottom", fill="x")
+        self.pin = tk.BooleanVar()
+        tk.Checkbutton(bar, text="窗口置顶", variable=self.pin, fg=MUTED, bg=CARD,
+                       activebackground=CARD, activeforeground=TEXT, selectcolor=BG,
+                       command=lambda: root.attributes("-topmost", self.pin.get()),
+                       font=(FONT, 10)).pack(side="left", padx=12)
+        self.toggle = tk.Button(bar, text="暂停指令", command=self.toggle_pause,
+                                bg=LINE, fg=TEXT, activebackground=MINT, relief="flat",
+                                padx=12, pady=4, state="disabled", font=(FONT, 10))
+        self.toggle.pack(side="right", padx=16, pady=10)
+        tk.Button(bar, text="回到最新", bg=CARD, fg=MINT, activebackground=CARD,
+                  activeforeground=TEXT, relief="flat", font=(FONT, 10),
+                  command=self.latest).pack(side="right")
+        self.tabs = tk.Frame(root, bg=LINE)
+        self.tabs.pack(fill="x", padx=16, pady=(10, 0))
+        self.buttons = []
+        for index, title in enumerate(PAGES):
+            button = tk.Button(self.tabs, text=title, font=(FONT, 10, "bold"), padx=0, pady=7,
+                               relief="flat", borderwidth=0, highlightthickness=0, cursor="hand2",
+                               activebackground=SELECTED, activeforeground=MINT,
+                               command=lambda n=index: self.select_page(n))
+            self.buttons.append(button)
+            self.tabs.columnconfigure(index, weight=1, uniform="nav")
+            root.bind(f"<Control-Key-{index+1}>", lambda event, n=index: self.select_page(n))
+        self.navigation_width = max(btn.winfo_reqwidth() + 10 for btn in self.buttons) * len(PAGES)
+        self.columns = None
+        self.tabs.bind("<Configure>", lambda event: self.layout_tabs(event.width))
+        self.layout_tabs(558)
+        self.highlight_tab()
+        frame = tk.Frame(root, bg=BG)
+        self.log_frame = frame
+        frame.pack(fill="both", expand=True, padx=(16, 8), pady=8)
+        scroll = tk.Scrollbar(frame, width=10)
+        scroll.pack(side="right", fill="y")
+        self.log = tk.Text(frame, wrap="char", bg=BG, fg=TEXT, state="disabled", relief="flat",
+                           font=(FONT, 11), highlightthickness=0, spacing1=5, spacing3=5,
+                           yscrollcommand=scroll.set, selectbackground=LINE, cursor="arrow")
+        self.log.pack(side="left", fill="both", expand=True)
+        self.log.bind("<Configure>", lambda e: self.root.after_idle(self.follow_tail))
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>", "<KeyRelease>"):
+            self.log.bind(event, lambda e: self.root.after_idle(self.check_scroll))
+        scroll.configure(command=self.scroll)
+        for tag, color in dict(plan=MINT, note=GOLD, normal=TEXT, muted=MUTED, warn=GOLD).items():
+            self.log.tag_configure(tag, foreground=color)
+        self.log.tag_configure("number", foreground=MUTED, font=(FONT, 10))
+        self.log.tag_configure("error", foreground=RED, font=(FONT, 10, "bold"))
+        self.log.tag_configure("heading", foreground=MINT, font=(FONT, 11, "bold"), spacing1=10)
+        self.log.tag_configure("stamp", foreground=MUTED, font=("Consolas", 10))
+        self.render_page()
+        self.poll()
+        root.after(50, self.drain)
+
+    def check_scroll(self):
+        self.follow = self.log.yview()[1] >= 0.995
+
+    def scroll(self, *args):
+        self.log.yview(*args)
+        self.check_scroll()
+
+    def follow_tail(self):
+        if self.follow:
+            self.log.yview_moveto(1.0)
+
+    def latest(self):
+        self.follow = True
+        self.follow_tail()
+
+    @property
+    def page_name(self):
+        return PAGES[self.page]
+
+    def layout_tabs(self, width):
+        columns = len(PAGES) if width >= self.navigation_width else 3
+        if self.columns == columns:
+            return
+        self.columns = columns
+        span = len(PAGES) // columns
+        for index, button in enumerate(self.buttons):
+            button.grid(row=index // columns, column=(index % columns) * span,
+                        columnspan=span, sticky="ew")
+
+    def highlight_tab(self):
+        for i, btn in enumerate(self.buttons):
+            btn.configure(bg=SELECTED if i == self.page else CARD,
+                          fg=MINT if i == self.page else MUTED)
+
+    def select_page(self, index):
+        if not 0 <= index < len(PAGES):
+            raise ValueError("页签编号无效")
+        if index != self.page:
+            self.scroll_positions[self.page] = (self.follow, self.log.yview()[0])
+            self.page = index
+            self.highlight_tab()
+            self.follow, top = self.scroll_positions.get(index, (index == 0, 0.0))
+            self.render_page(top)
+
+    def control(self, operation, a, b):
+        root = self.root
+        if operation in ("pin", "unpin"):
+            self.pin.set(operation == "pin")
+            root.attributes("-topmost", self.pin.get())
+        elif operation == "move":
+            root.geometry(f"+{a}+{b}")
+        elif operation == "resize":
+            root.geometry(f"{a}x{b}")
+        elif operation == "scroll":
+            self.scroll("scroll", a, "units")
+        elif operation == "latest":
+            self.latest()
+        elif operation == "tab":
+            self.select_page(a - 1)
+        elif operation == "minimize":
+            root.iconify()
+        elif operation == "restore":
+            root.deiconify()
+        root.update_idletasks()
+        return "  ·  ".join((root.geometry(), "最小化" if root.state() == "iconic" else "已显示",
+                            "已置顶" if self.pin.get() else "未置顶",
+                            "跟随最新" if self.follow else "查看历史", self.page_name))
+
+    def target_summary(self):
+        for target in self.targets:
+            stat, detail, _ = target_lines(target, self.connected)
+            yield f"[{target['slot']}] {target['label']}  {stat}    {detail}"
+
+    def render_targets(self, targets, connected=True):
+        if self.targets == targets and self.connected == connected:
+            return
+        self.targets = targets
+        self.connected = connected
+        slots = [item["slot"] for item in targets]
+        if list(self.blocks) != slots:
+            for child in self.panel.winfo_children():
+                child.destroy()
+            self.blocks.clear()
+            for slot in slots:
+                row = tk.Frame(self.panel, bg=CARD, cursor="hand2")
+                row.pack(fill="x", padx=2, pady=(4, 0))
+                badge = tk.Label(row, bg=CARD, fg=GOLD, text=f"[{slot}]", font=(FONT, 9, "bold"))
+                badge.pack(side="left", padx=(9, 5), pady=3)
+                area = tk.Label(row, bg=CARD, fg=MUTED, font=(FONT, 9))
+                area.pack(side="right", padx=(8, 10))
+                stat = tk.Label(row, bg=CARD, font=(FONT, 9))
+                stat.pack(side="right")
+                label = tk.Label(row, bg=CARD, fg=TEXT, anchor="w", font=(FONT, 10, "bold"))
+                label.pack(side="left", fill="x", expand=True)
+                for widget in (row, badge, label, stat, area):
+                    widget.bind("<Button-1>", lambda event: self.select_page(1))
+                self.blocks[slot] = (label, stat, area)
+            self.update_minimum_size()
+        for target in targets:
+            name, stat, area = self.blocks[target["slot"]]
+            summary, _, color = target_lines(target, connected)
+            name.configure(text=target["label"])
+            stat.configure(text=summary, fg=color)
+            location = "泡泡内" if target["inside"] else "泡泡外"
+            if not connected or not target["current"]:
+                location = "上次记录"
+            area.configure(text=f"{location}  ·  {target['distance']} 格")
+        self.content = None
+
+    def update_minimum_size(self):
+        # Preserve room for the status, diagnosis controls and at least a few log lines.
+        minimum = 398 + 34 * len(self.blocks) + (46 if self.alert.winfo_manager() else 0)
+        self.root.minsize(380, minimum)
+
+    def toggle_pause(self):
+        self.toggle.configure(state="disabled")
+        self.poll("resume" if self.paused else "pause")
+
+    def show_error(self, reply):
+        error_id = reply.get("debug_id")
+        if not error_id:
+            if self.alert.winfo_manager():
+                self.alert.pack_forget()
+                self.update_minimum_size()
+            return
+        self.error_label.configure(text=f"游戏报错 #{error_id}")
+        for button, mode in self.error_buttons:
+            command = ("debug", dict(session=reply["session"], debug_id=error_id, mode=mode))
+            button.configure(state="disabled" if reply["paused"] else "normal",
+                             command=lambda cmd=command: self.handle_error(cmd))
+        if not self.alert.winfo_manager():
+            self.alert.pack(fill="x", padx=16, pady=(6, 0), before=self.tabs)
+            self.update_minimum_size()
+
+    def handle_error(self, command):
+        for button, _ in self.error_buttons:
+            button.configure(state="disabled")
+        self.poll(command)
+
+    def poll(self, control=None):
+        if self.busy:
+            if control:
+                self.root.after(60, self.poll, control)
+            return
+        if self.timer is not None:
+            self.root.after_cancel(self.timer)
+            self.timer = None
+        self.busy = True
+        session, cursor = self.session, self.cursor
+
+        def fetch():
+            try:
+                if isinstance(control, tuple):
+                    action, fields = control
+                    request(self.port, action, timeout=2, **fields)
+                elif control:
+                    request(self.port, control, timeout=2)
+                reply = request(self.port, "events", timeout=2, since=cursor, session=session)
+                if reply.get("status") != "ok" or not isinstance(reply.get("events"), list):
+                    raise ValueError()
+            except (OSError, ValueError, AttributeError):
+                reply = None
+            if reply is not None:
+                # File processing stays on this worker. A failed archive should never
+                # hide an active game prompt or block the diagnostic buttons.
+                try:
+                    reply["pages"] = self.recorder.update(reply)
+                    report = reply["pages"].get("测试报告", "")
+                    if report.startswith(("无法读写", "警告")):
+                        reply["archive_error"] = report.splitlines()[0]
+                except Exception as exc:
+                    reply["archive_error"] = f"记录处理失败 · {type(exc).__name__}  {exc}"
+            self.responses.put(reply)
+
+        threading.Thread(target=fetch, daemon=True).start()
+
+    def drain(self):
+        try:
+            reply = self.responses.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self.busy = False
+            if reply is None:
+                self.alert.pack_forget()
+                self.status.configure(text="等待游戏响应", fg=GOLD)
+                self.render_targets(self.targets, False)
+                self.toggle.configure(state="disabled")
+                self.render_page()
+            else:
+                self.apply(reply)
+            self.timer = self.root.after(280 if reply else 950, self.poll)
+        self.root.after(50, self.drain)
+
+    def apply(self, reply):
+        reset = self.session != reply["session"]
+        if reset:
+            self.follow = self.page == 0
+            self.scroll_positions.clear()
+            self.rows.clear()
+            self.pages = {}
+            self.session = reply["session"]
+            self.cursor = 0
+        self.pages = reply.get("pages", self.pages)
+        self.archive_error = reply.get("archive_error", "")
+        self.paused = reply["paused"]
+        self.toggle.configure(text="恢复指令" if self.paused else "暂停指令", state="normal")
+        phase = "角色行动" if reply["playing"] else "菜单或对话"
+        self.show_error(reply)
+        if reply.get("debug_id"):
+            phase = "等待处理报错"
+        elif reply.get("safe_mode") == "stop":
+            phase = "安全模式暂停"
+        elif self.archive_error:
+            phase = "记录处理失败"
+        self.game_time.configure(text=clock(reply["turn"]) if "turn" in reply else "")
+        self.status.configure(text="●  " + ("指令已暂停" if self.paused else "已连接 · " + phase),
+                              fg=GOLD if self.paused or reply.get("debug_id") or self.archive_error else MINT)
+        plan = reply["plan"] or "等待新计划"
+        self.plan.configure(text=plan if len(plan) <= 64 else plan[:63] + "…")
+        self.render_targets(reply.get("targets", []))
+        for event in reply["events"]:
+            if event["seq"] <= self.cursor:
+                continue
+            self.cursor = event["seq"]
+            if event["kind"] == "result":
+                for row in reversed(self.rows):
+                    if row["kind"] == "command" and row["number"] == event["number"]:
+                        row["status"] = event["status"]
+                        for key in ("game_seconds", "elapsed_ms"):
+                            if key in event:
+                                row[key] = event[key]
+                        break
+            elif (event["kind"] == "message" and event["number"] > 1 and self.rows
+                  and self.rows[-1]["kind"] == "message" and self.rows[-1]["text"] == event["text"]):
+                self.rows[-1] = dict(event)
+            else:
+                self.rows.append(dict(event))
+        self.rows = self.rows[-256:]
+        self.render_page()
+
+    def render_page(self, top=None):
+        log = self.log
+        body = self.pages.get(self.page_name) or EMPTY[self.page]
+        key = (self.session, self.page, self.plan.cget("text"), self.archive_error,
+               self.status.cget("text"), self.game_time.cget("text"),
+               self.error_label.cget("text") if self.alert.winfo_manager() else "",
+               self.cursor if self.page == 0 else body)
+        if self.content == key:
+            return
+        self.content = key
+        if top is None:
+            top = log.yview()[0]
+        log.configure(state="normal")
+        log.delete("1.0", "end")
+        if self.archive_error and not body.startswith(self.archive_error):
+            log.insert("end", self.archive_error + "\n", "error")
+        if self.page == 0 and self.rows:
+            self.render_commands()
+        else:
+            if self.page == 1 and self.targets:
+                log.insert("end", "最新状态\n", "heading")
+                for target in self.targets:
+                    summary, detail, color = target_lines(target, self.connected)
+                    log.insert("end", f"[{target['slot']}]  {target['label']}    ", "normal")
+                    log.insert("end", summary + "\n", "plan" if color == MINT else "note")
+                    log.insert("end", detail + "\n", "number")
+            for i, line in enumerate(body.splitlines()):
+                tag = "normal"
+                if line.startswith(("无法读写", "警告", "✗")):
+                    tag = "error"
+                elif i == 0:
+                    tag = "heading"
+                elif line.startswith("✓"):
+                    tag = "plan"
+                elif line.startswith(("?", "…")):
+                    tag = "note"
+                elif line == "归档位置":
+                    tag = "number"
+                log.insert("end", line + "\n", tag)
+        log.configure(state="disabled")
+        from cdda_session import publish_log
+        publish_log(self.port, self)
+        if self.follow:
+            self.follow_tail()
+            log.after_idle(self.follow_tail)
+        else:
+            log.yview_moveto(top)
+
+    def render_commands(self):
+        log = self.log
+        for row in self.rows:
+            kind, text, status = row["kind"], row["text"], row["status"]
+            if "turn" in row:
+                log.insert("end", clock(row["turn"]) + "  ", "stamp")
+            if kind == "command":
+                log.insert("end", f"指令 {row['number']:02d}    ", "number")
+                log.insert("end", describe(text) + "    ", "normal")
+                tag = "muted" if status in ("read", "sent", "dispatched") else (
+                    "plan" if status in ("moved", "waited") else "warn")
+                log.insert("end", STATUS.get(status, "等待回执") + "\n", tag)
+                times = []
+                if "wall_ms" in row:
+                    wall = datetime.fromtimestamp(row["wall_ms"] / 1000)
+                    times.append("本机 " + wall.strftime("%H:%M:%S"))
+                if "game_seconds" in row:
+                    times.append(f"游戏 {row['game_seconds']:+} 秒")
+                if "elapsed_ms" in row:
+                    ms = row["elapsed_ms"]
+                    times.append(f"用时 {ms:.1f} 毫秒" if ms < 1000 else f"用时 {ms/1000:.2f} 秒")
+                if times:
+                    log.insert("end", "    " + "  ·  ".join(times) + "\n", "number")
+            elif kind == "message":
+                warning = status == "warning"
+                log.insert("end", "游戏警告    " if warning else "游戏消息    ",
+                           "warn" if warning else "number")
+                count = row["number"]
+                log.insert("end", text + (f"  ×{count}" if count > 1 else "") + "\n",
+                           "warn" if warning else "normal")
+            elif kind == "safety":
+                log.insert("end", "安全提示    " + text + "\n", "plan" if status == "cleared" else "warn")
+            elif kind == "error":
+                suffix = "  ·  已按同一处忽略" if status == "ignored" else ""
+                log.insert("end", f"游戏报错 #{row['seq']}{suffix}\n", "error")
+                summary = error_summary(text)
+                if summary:
+                    log.insert("end", summary + "\n", "normal")
+                log.insert("end", text + "\n", "muted" if summary else "normal")
+            elif kind == "error_result":
+                result = "已继续，本次运行忽略同一处报错" if status == "ignored" else "已仅跳过这一次"
+                log.insert("end", f"报错 #{row['number']}    {result}\n", "note")
+            elif kind == "control":
+                log.insert("end", CONTROL.get(text, "状态更新") + "\n", "note")
+            elif kind in ("watch", "unwatch"):
+                log.insert("end", "标记    " if kind == "watch" else "取消标记    ", "plan")
+                log.insert("end", text + "\n", "normal")
+            elif kind in ("plan", "note"):
+                log.insert("end", "计划    " if kind == "plan" else "说明    ", kind)
+                log.insert("end", text + "\n", "normal")
+            elif kind in ("start", "end"):
+                log.insert("end", "开始测试    " if kind == "start" else "结束测试    ", "heading")
+                log.insert("end", text + "\n", "normal")
+            else:
+                log.insert("end", text + "\n", "normal")
+
+
+def run(port=18888):
+    from cdda_session import register_log
+    root = tk.Tk()
+    release = register_log(root, port)
+    if not release:
+        root.destroy()
+        return
+    root.command_log = LogWindow(root, port)
+    if root.tk.call("tk", "windowingsystem") == "win32":
+        import ctypes
+        root.update_idletasks()
+        user = ctypes.windll.user32
+        hwnd = user.GetParent(root.winfo_id())
+        user.SetPropW(hwnd, "CDDA.TestPort", port)
+    try:
+        root.mainloop()
+    finally:
+        release()
+
+
+if __name__ == "__main__":
+    run()

@@ -1,0 +1,260 @@
+"""Integration checks against a dedicated test game at its main menu or player prompt.
+
+Run with python tools/test_cdda_automation.py PORT. Does not move the character.
+"""
+import socket
+import sys
+import time
+import unittest
+from unittest.mock import Mock
+
+from cdda_automation import request
+from cdda_log import describe, error_summary
+from cdda_session import _exit_game, _log_control
+
+PORT = None
+
+
+class DebugLog(unittest.TestCase):
+    def test_summaries(self):
+        self.assertEqual(error_summary("submap (396,945,0) was already loaded"),
+                         "子地图 (396,945,0) 重复加载")
+        self.assertEqual(error_summary("file x did not contain the expected submap (396,944,-1)"),
+                         "存档中缺少子地图 (396,944,-1)")
+        self.assertEqual(error_summary("unknown error"), "")
+
+    def test_debug_labels(self):
+        self.assertEqual(describe("debug:continue"), "跳过这一次报错")
+        self.assertEqual(describe("debug:ignore"), "本次运行忽略同一处报错")
+
+    def test_input_labels(self):
+        self.assertEqual(describe("do:换弹"), "换弹")
+        self.assertEqual(describe("choose:等待"), "选择 等待")
+        self.assertEqual(describe("mouse:SCROLL_DOWN:20,10"), "向下滚动 (20,10)")
+        self.assertIn("输入框", describe("text"))
+        self.assertEqual(describe("choose"), "核对列表选项")
+        self.assertEqual(describe("do:debug_lighting"), "查看光照分布")
+
+
+class SessionCommands(unittest.TestCase):
+    def test_log_command_bounds(self):
+        for operation, values in (("move", [30]), ("resize", [320, 50]), ("pin", [1]),
+                                  ("scroll", [40000])):
+            with self.assertRaises(RuntimeError):
+                _log_control(18888, operation, values)
+
+    def test_pause_and_diagnostic_block_exit(self):
+        for paused, context in ((True, "DEFAULTMODE"), (False, "DEBUG_MSG"), (False, "YESNO")):
+            client = Mock(return_value=dict(session="s", paused=paused, context=context,
+                                            playing=context == "DEFAULTMODE"))
+            with self.assertRaises(RuntimeError):
+                _exit_game(client, 18888, False)
+            client.assert_called_once_with(18888, "events")
+
+    def test_failed_save_does_not_quit(self):
+        client = Mock(side_effect=[
+            dict(session="s", paused=False, context="DEFAULTMODE", playing=True, cursor=1),
+            dict(session="s", status="ok"),
+            dict(session="s", status="needs_input", context="YESNO"),
+            dict(session="s", status="sent", context="YESNO"),
+            dict(session="s", status="ok", context="DEBUG_MSG")
+        ])
+        with self.assertRaises(RuntimeError):
+            _exit_game(client, 18888, False)
+        actions = [call.args[1] for call in client.call_args_list]
+        self.assertEqual(actions, ["events", "note", "command", "key", "events"])
+        self.assertEqual(client.call_args_list[2].kwargs["name"], "save")
+
+    def test_replaced_session_cannot_confirm(self):
+        client = Mock(side_effect=[
+            dict(session="s", paused=False, context="DEFAULTMODE", playing=True, cursor=1),
+            dict(session="s", status="ok"),
+            dict(session="other", status="needs_input", context="YESNO")
+        ])
+        with self.assertRaises(RuntimeError):
+            _exit_game(client, 18888, False)
+        self.assertEqual(client.call_count, 3)
+
+
+class LocalController(unittest.TestCase):
+    def setUp(self):
+        if PORT is None:
+            self.skipTest("Requires a running dedicated CDDA test game")
+
+    def send(self, action, **fields):
+        return request(PORT, action, **fields)
+
+    def test_feedback(self):
+        before = self.send("state")
+        self.assertFalse(before["paused"], "Use an unpaused test controller")
+        snapshot = self.send("events")
+        self.send("plan", text="检查暂停和恢复功能。")
+        self.send("note", text="暂停期间，移动指令应被拦截。")
+        try:
+            self.send("pause")
+            rejected = self.send("move", direction="north")
+            self.assertEqual(rejected["status"], "paused")
+        finally:
+            self.send("resume")
+        after = self.send("state")
+        for key in ("position", "turn", "context"):
+            self.assertEqual(before.get(key), after.get(key))
+        diff = self.send("events", since=snapshot["cursor"], session=snapshot["session"])
+        events = diff["events"]
+        self.assertEqual([item["kind"] for item in events],
+                         ["plan", "note", "control", "command", "control", "command"])
+        self.assertEqual(events[3]["number"], before["number"] + 1)
+        self.assertEqual(describe(events[3]["text"]), "向北走一格")
+        self.assertEqual(events[3]["status"], "paused")
+        self.assertEqual(self.send("events", since=diff["cursor"], session=diff["session"])["events"], [])
+        self.assertTrue(self.send("events", since=diff["cursor"], session="previous")["events"])
+
+    def test_bad_input(self):
+        self.assertEqual(self.send("command", session="stale", name="save")["status"],
+                         "wrong_context")
+        self.assertEqual(self.send("move", direction="west", steps=3)["status"], "invalid")
+        self.assertEqual(self.send("command", name="invalid")["status"], "invalid")
+        self.assertEqual(self.send("key", context="wrong", name="a")["status"], "wrong_context")
+        with socket.create_connection(("127.0.0.1", PORT), 3) as client:
+            client.sendall(b'{"action":\n')
+            self.assertIn(b"invalid", client.recv(4096))
+        self.assertEqual(self.send("events")["status"], "ok")
+
+    def test_context_actions(self):
+        state = self.send("state")
+        info = self.send("actions")
+        self.assertEqual(info["status"], "read")
+        self.assertEqual(info["context"], state["context"])
+        self.assertEqual(info["actions"], state["actions"])
+        self.assertEqual(info["actions"], [b["name"] for b in info["bindings"]])
+        self.assertTrue(all(isinstance(b["gamepad"], list) for b in info["bindings"]))
+        if info["playing"]:
+            self.assertTrue({"wear", "chat", "LEVEL_UP", "control_vehicle", "debug",
+                             "construct", "main_menu"}.issubset(info["actions"]))
+        self.assertEqual(self.send("actions", offset=-1)["status"], "invalid")
+        self.assertEqual(self.send("command", name="ANY_INPUT")["status"], "invalid")
+        self.assertEqual(self.send("state").get("turn"), state.get("turn"))
+
+    def test_case_recording(self):
+        before = self.send("events")
+        if not before["playing"] or before.get("testing"):
+            self.skipTest("Requires an idle player prompt outside an active case")
+        self.assertTrue(before["telemetry"].endswith(".jsonl"))
+        data = dict(name="指令记录自检", goal="验证测试边界，确保读取状态不推进时间。",
+                    checks=["turns=0", "errors=0"])
+        self.assertEqual(self.send("case-start", session="stale", **data)["status"], "wrong_context")
+        self.assertEqual(self.send("case-start", **data)["status"], "ok")
+        try:
+            self.assertEqual(self.send("case-start", **data)["status"], "wrong_context")
+            self.assertEqual(self.send("state")["turn"], before["turn"])
+            entries = self.send("events", session=before["session"], since=before["cursor"])
+            self.assertTrue(entries["testing"])
+            self.assertTrue(all("turn" in e and "wall_ms" in e for e in entries["events"]))
+        finally:
+            self.assertEqual(self.send("case-end")["status"], "ok")
+        self.assertFalse(self.send("events")["testing"])
+        self.assertEqual(self.send("case-end")["status"], "wrong_context")
+
+    def test_list_and_text_input(self):
+        before = self.send("state")
+        if not before["playing"]:
+            self.skipTest("Requires a player prompt")
+        session = before["session"]
+        self.send("plan", text="打开行动菜单，验证选项校验、文字筛选和返回。")
+        reply = self.send("command", name="action_menu", session=session)
+        self.assertEqual(reply["context"], "UILIST")
+        try:
+            info = self.send("actions")
+            first = info["rows"][0]["text"]
+            self.assertEqual(self.send("choose", context="UILIST", index=0, text=first + "!",
+                                       session=session)["status"], "wrong_context")
+            self.assertEqual(self.send("actions", offset=1)["rows"], info["rows"][1:])
+            self.send("menu", context="UILIST", name="UILIST.FILTER", session=session)
+            field = self.send("actions")
+            self.assertEqual(field["context"], "STRING_INPUT")
+            self.assertTrue(field["text_input"])
+            self.assertEqual(self.send("text", context="STRING_INPUT", session=session,
+                                       text=first)["status"], "sent")
+            # The GUI applies input on its next render tick.
+            time.sleep(.25)
+            self.send("menu", context="STRING_INPUT", name="TEXT.CONFIRM", session=session)
+            filtered = self.send("actions")
+            self.assertEqual(filtered["context"], "UILIST")
+            self.assertFalse(filtered["text_input"])
+            self.assertEqual(filtered["rows"][0]["text"], first)
+            self.assertLess(filtered["total"], info["total"])
+            self.assertEqual(self.send("text", context="UILIST", text="x",
+                                       session=session)["status"], "wrong_context")
+        finally:
+            if self.send("actions")["context"] == "STRING_INPUT":
+                self.send("menu", context="STRING_INPUT", name="TEXT.QUIT", session=session)
+            if self.send("actions")["context"] == "UILIST":
+                self.send("menu", context="UILIST", name="UILIST.QUIT", session=session)
+        after = self.send("state")
+        for key in ("context", "turn", "position"):
+            self.assertEqual(after[key], before[key])
+
+    def test_remote_input_guards(self):
+        state = self.send("state")
+        category = state["context"]
+        for action, fields in (("key", dict(name="ESC")), ("text", dict(text="测试")),
+                               ("mouse", dict(name="MOUSE_LEFT", x=1, y=2)),
+                               ("gamepad", dict(name="JOY_0"))):
+            self.assertEqual(self.send(action, context="not-current", **fields)["status"],
+                             "wrong_context")
+        self.assertEqual(self.send("key", context=category, name="UNKNOWN_31")["status"], "invalid")
+        self.assertEqual(self.send("mouse", context=category, name="MOUSE_LEFT", x=-1,
+                                   y=0)["status"], "invalid")
+        self.assertEqual(self.send("text", context=category, text="a")["status"], "wrong_context")
+        self.assertEqual(self.send("gamepad", context=category, name="JOY_500")["status"], "invalid")
+        self.send("pause")
+        try:
+            self.assertEqual(self.send("key", context=category, name="ESC")["status"], "paused")
+            self.assertEqual(self.send("mouse", context=category, name="MOUSE_LEFT", x=1,
+                                       y=1)["status"], "paused")
+            self.assertEqual(self.send("actions")["status"], "read")
+        finally:
+            self.send("resume")
+        after = self.send("state")
+        self.assertEqual(after["context"], category)
+        self.assertEqual(after.get("turn"), state.get("turn"))
+
+    def test_tracking(self):
+        first = self.send("events")
+        if not first["playing"] or first.get("targets"):
+            self.skipTest("Requires a player prompt without existing markers")
+        player = self.send("state")
+        try:
+            tagged = self.send("watch", slot="A", type="player", label="角色")
+            a = tagged["targets"][0]
+            self.assertEqual(a["position"], player["position"])
+            self.assertEqual(a["hp"], player["torso_hp"])
+            self.assertTrue(a["inside"] and a["current"])
+            duplicate = self.send("watch", slot="B", type="player", label="重复")
+            self.assertEqual(duplicate["status"], "duplicate")
+            area = self.send("watch", slot="B", type="fire", label="火情", position=player["position"])
+            self.assertIn("burning", area["targets"][1])
+            same = self.send("events", since=area["cursor"], session=area["session"])
+            self.assertEqual(same["events"], [])
+            self.assertEqual(same["targets"], area["targets"])
+            self.assertEqual(self.send("state")["turn"], player["turn"])
+        finally:
+            self.send("unwatch", slot="A")
+            self.send("unwatch", slot="B")
+        self.assertEqual(self.send("events")["targets"], [])
+
+    def test_debug_outside_prompt(self):
+        before = self.send("events")
+        self.assertNotIn("debug_id", before)
+        for mode in ("continue", "ignore"):
+            reply = self.send("debug", mode=mode, session=before["session"], debug_id=1)
+            self.assertEqual(reply["status"], "wrong_context")
+        self.assertEqual(self.send("debug", mode="other")["status"], "invalid")
+        self.assertEqual(self.send("events")["context"], before["context"])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("Usage: python tools/test_cdda_automation.py PORT")
+    PORT = int(sys.argv.pop(1))
+    unittest.main()

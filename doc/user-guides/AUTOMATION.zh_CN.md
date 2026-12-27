@@ -1,0 +1,215 @@
+# 本机测试与中文指令日志
+
+## 打开两个独立窗口
+
+用本分支编译游戏，安装带 Tk 的 Python 3.9 或以上版本。在代码根目录执行以下命令。
+
+~~~powershell
+pythonw tools/cdda_start.pyw --game .\cataclysm-tiles.exe
+~~~
+
+如果在 Ubuntu 的 WSL 里编译了终端版，可以从 Windows 启动。
+
+~~~powershell
+pythonw tools/cdda_start.pyw --wsl-dir /你的/Linux/构建目录
+~~~
+
+启动器在游戏目录下使用单独的 automation-user 存放测试世界。端口已打开时只启动日志窗口。游戏与日志分别运行，可用标题栏拖动、缩放、最小化，也可将日志置顶。关闭日志不关闭游戏，也不会暂停控制。需要暂停外部操作时，点击“暂停指令”，本地键盘仍可用。需要重新打开日志时运行以下命令。
+
+~~~powershell
+pythonw tools/cdda_start.pyw --log-only
+~~~
+
+也可以手动启动游戏和日志。两个程序的 --port 需一致，默认值为 18888。
+
+~~~powershell
+.\cataclysm-tiles.exe --automation --port 18888 --userdir ./automation-user/
+pythonw tools/cdda_start.pyw --log-only --port 18888
+~~~
+
+直接运行游戏时接口默认关闭。启用后只监听 127.0.0.1，同一台电脑上能访问这个端口的程序都可以控制游戏。仅在可信环境中用于测试，请勿转发端口。
+
+## 用指令管理 Windows 游戏和日志
+
+在编译好的游戏目录里执行以下命令。这里使用本机启动脚本的 18889 端口，工具默认端口是 18888。
+
+| 操作 | 指令 |
+| --- | --- |
+| 启动游戏与日志 | `python tools/cdda_automation.py --port 18889 start` |
+| 读取独立日志窗口显示的计划、跟踪对象和记录 | `python tools/cdda_automation.py --port 18889 read-log` |
+| 查看日志窗口位置、尺寸、置顶和跟随状态 | `python tools/cdda_automation.py --port 18889 log status` |
+| 移动日志窗口到 X、Y 坐标 | `python tools/cdda_automation.py --port 18889 log move 80 80` |
+| 调整日志宽度和高度 | `python tools/cdda_automation.py --port 18889 log resize 520 720` |
+| 置顶、取消置顶、最小化或恢复 | `python tools/cdda_automation.py --port 18889 log pin`，也可用 `unpin`、`minimize`、`restore` |
+| 向上滚动三行、返回最新记录 | `python tools/cdda_automation.py --port 18889 log scroll -3`，正数向下，`log latest` 恢复跟随 |
+| 只关日志，游戏继续运行 | `python tools/cdda_automation.py --port 18889 close-log` |
+| 重新打开日志 | `python tools/cdda_automation.py --port 18889 open-log` |
+| 快速保存 | `python tools/cdda_automation.py --port 18889 command quicksave` |
+| 保存并返回主菜单，保留两个窗口 | `python tools/cdda_automation.py --port 18889 save-exit` |
+| 保存并关闭两个窗口 | `python tools/cdda_automation.py --port 18889 stop` |
+| 保存、关闭两个窗口、再启动 | `python tools/cdda_automation.py --port 18889 restart` |
+
+`start` 与 `restart` 默认进入 `./automation-user/` 的主菜单。指定测试副本时，两条命令都要传入相同的 `--userdir ./目录名/ --world 世界名`。相对用户目录以游戏程序所在目录为准，也可用 `--game` 指定程序路径。
+
+退出流程从玩家操作界面或主菜单开始。遇到报错、其他对话框、指令暂停或保存失败时会停止切换，保留窗口。游戏还在加载时请等待接口就绪。指令只通过本机游戏接口和日志窗口自己的退出信号运行，不需要桌面键盘或鼠标。日志文本通过当前 Windows 登录会话内的共享内存供本机工具读取，关闭日志后释放。
+
+## 实时填写计划与说明
+
+控制端在开始任务或更改目标时主动发送计划。需要解释观察结果时，可随时单独添加简短说明。这两种消息不消耗回合，也不会自动生成。窗口顶部保留当前计划，下面按时间顺序列出计划更新、说明、编号指令和回执。启动接口本身不会自动运行模型或让角色自行行动。
+
+~~~powershell
+python tools/cdda_automation.py plan "先在避难所内测试时间推进。"
+python tools/cdda_automation.py state
+python tools/cdda_automation.py observe
+python tools/cdda_automation.py move north
+python tools/cdda_automation.py note "接下来原地等待，核对时间变化。"
+python tools/cdda_automation.py wait
+~~~
+
+## 六页签测试日志
+
+日志窗口支持 Ctrl+1 至 Ctrl+6，也可用 `python tools/cdda_automation.py --port 18889 log tab 6` 切换。用 `read-log` 读取当前页，包含计划、状态、目标摘要和正文。
+
+| 页签 | 内容 |
+| --- | --- |
+| 1 操作日志 | 游戏时钟、现实时间、指令、回执。行动和输入在下一个可处理输入的时点记录游戏推进量和实际耗时。进入对话框或活动时，后续等待时间单独算。 |
+| 2 跟踪对象 | A、B、C 当前或最后确认的状态，以及位置、生命、死亡、工作、睡眠、逃跑、战斗、天气和火情变化。 |
+| 3 后台模拟 | 按子地图区分登记、后台推进、重新加载补算、返回。恢复行的秒数是距上次调度的间隔，不再加到推进总数中。 |
+| 4 性能监测 | 每次后台调度的区域数、积压、实际参与的 NPC 和怪物数、调度与峰值耗时、游戏实际呈现帧率、Windows 进程工作集。 |
+| 5 异常记录 | 游戏报错、已派发行动超时、泡泡内目标持续失联、跟踪区域时间不连续。记录近期操作与目标状态，图形版尝试保存最近游戏画面。 |
+| 6 测试报告 | 目标、条件、实测值、通过、失败、未判定和归档路径。 |
+
+### 开始和结束测试
+
+在测试副本的角色操作界面运行。示例假定已把 NPC 标记为 B。在两条指令之间执行离开、等待、返回等操作。每次只运行一项测试，条件用引号包围。
+
+~~~powershell
+python tools/cdda_automation.py --port 18889 case-start "离场验证" "确认离场期间后台按时调度，返回后没有漏算或重复。" "B.exited=1" "B.background>=1" "B.returned=1" "B.gap=0" "B.overlap=0" "errors=0"
+python tools/cdda_automation.py --port 18889 case-end
+python tools/cdda_automation.py --port 18889 log tab 6
+python tools/cdda_automation.py --port 18889 read-log
+~~~
+
+条件支持数值比较 `=`、`==`、`!=`、`<`、`<=`、`>`、`>=`。布尔值 1 表示是，0 表示否。缺少数据时显示未判定。槽位应在用例内保持指向同一对象。
+
+| 适用范围 | 字段 |
+| --- | --- |
+| 整个用例 | `turns` 游戏经过秒数，`attacks` 涉及标记对象的攻击次数，`shots` 射击次数，`spent` 耗弹数，`retreats` 撤退步数，`errors` 报错数，`timeouts` 超时数，`anomalies` 异常总数，`warnings` 游戏警告数，`safety_stops` 安全暂停次数，`safety_cleared` 自动解除次数 |
+| 子地图，前缀如 B. | `exited returned inside background catch_up background_seconds catch_up_seconds resume gap overlap` |
+| 对象，前缀如 A. | `hp dead work distance asleep fleeing combat`。NPC 可用 `active_npc`，持枪时可查 `ammo`。死亡时记录 `died` 游戏秒，`bodies` 统计本用例实际放置的对应遗体。曾经发生的状态用 `moved hurt slept fled fought escaped` |
+| 火灾和环境，前缀如 C. | `burning intensity burning_peak spread furniture_lost terrain_changed perishable rotten max_rot` |
+
+后台调度按游戏内每 30 秒检查一次。每个子地图独立核对覆盖区间。多个区域的累计秒数会大于角色经历的时间。只有看到了重新载入事件，才能对该标记的遗漏和重复作结论。小于调度门槛且未补算的尾差也列入未覆盖时间。区域处理次数不能证明其中某个 NPC 实际移动过，需另看对象变化。天气为玩家所在区域的实测值。火灾范围按标记所在的 12×12 子地图计算，家具消失与地形改变均与标记时比较。地面易腐品含容器内物品，观察过程不会强制加载地图或推进腐烂。
+
+跨区交战时，跟踪对象页注明实际发生时间、后台或补算、轮次和处理时间。若攻击者与受击者分别标记为 B、C，同一次攻击按动作编号只展示和计数一次，原始 CSV 保留双方记录。双方各攻击一次时 attacks 等于 2。后台模拟 CSV 另记待处理秒数和关闭期间秒数。
+
+P3 的地点历史显示在“后台模拟”页。开始测试后靠近未访问地点，查看“地点历史.csv”中的生成时间、结算时间、建筑原点、逐次来访和迁出清单。多格建筑按地块统计，来访次数不能作为独立人数。可断言 `history_sites`、`history_skipped`、`history_days`（最大有效天数）、`history_visits`、`history_eligible`、`history_removed`、`history_broken`、`history_opened`、`history_moved`。不带标记前缀的 `gap`、`overlap` 统计整个用例中记录的区域时间，至少需要一次重新载入。重访同一片完整覆盖的区域，应检查 `history_sites=0` 并比对首次保存的历史记录。
+
+P2 的射击记录含起止坐标、耗弹和射后余弹。未命中仍计一次射击。跟踪页单独显示撤退、追击、脱离接触及遗体放置。遗体内物品数包括嵌套物品。物品去向和重复加载仍应用存档交叉核对。未观察到遗体或脱离时，不推断死亡或逃脱。
+
+检查 NPC 再次离场时，在每次返回后验证 `B.active_npc=1`。仅凭坐标在加载范围内或能查到大地图记录，无法确认 NPC 已重新加入活动列表。下一次离场再检查 `B.resume=1`、`B.gap=0` 和 `B.overlap=0`，确认新一轮的时间结算完整。
+
+### 归档和恢复
+
+游戏在用户目录写入 `automation-会话号.jsonl`。独立日志窗口增量生成 `测试记录/日期时间_测试名称_标识/`，其中有测试报告、指令日志、对象变化、后台模拟、性能记录、错误记录和游戏截图。正常结束后保留本次报告，开始新测试会开新目录。请保留原始记录和同目录下的异常截图。日志窗口关闭时游戏仍记录事件。重开窗口会重建导出文件。也可以在游戏结束后用 `python tools/cdda_report.py 原始记录路径` 回放。不要同时用两个程序写同一份报告。
+
+游戏只有恢复到可处理输入的时点，才能确认已派发行动是否超过请求时限。进程崩溃、永久死锁、连接尚未建立时无法保证取得最后的画面或回执。截图来自游戏渲染缓冲区，不读取桌面。
+
+### 游戏消息与安全暂停
+
+操作日志同时显示游戏消息栏新增的文字，原文和重复次数保存在 `游戏消息.txt`。程序可从 `events` 读取 `message`、`safety` 事件。角色输入阶段另有 `safe_mode`（on、stop、off）、`threats`、`safety_ignored`、`last_message` 和 `last_warning`。最后一条警告保留供复核，是否仍暂停以实时状态为准。
+
+测试进行中或刚执行远程操作时，如果游戏处于发现敌人后的安全暂停，控制器自动执行一次游戏原生的“忽略当前敌人”。它在下一次角色输入时确认是否恢复，仍然会响应新威胁。不会关闭安全模式、设置白名单或忽略激光锁定。暂停外部指令时不执行自动操作。遇到 `safety_stop`、`same_turn` 或其他不推进时间的结果，应停止连续等待并检查游戏日志。
+
+## 控制接口
+
+### 标记测试对象
+
+本机带标记的 Windows 演示版启动脚本使用 18889 端口。手动启动的其他版本按实际端口填写。先用 observe 确认眼前的生物及绝对坐标，再指定标记 A、B 或 C。以下坐标是演示存档中的示例。
+
+~~~powershell
+python tools/cdda_automation.py --port 18889 observe
+python tools/cdda_automation.py --port 18889 watch A npc "妮可·刘易斯" 4547 11338 0
+python tools/cdda_automation.py --port 18889 watch B player "玩家"
+python tools/cdda_automation.py --port 18889 watch C fire "避难所火情" 4548 11337 0
+python tools/cdda_automation.py --port 18889 unwatch C
+~~~
+
+watch 接受 slot、type、label，除 player 外还要提供三项整数数组 position。monster 和 npc 只能从同层当前可见的生物中选取。已经标记的对象可以在泡泡外继续查询。给同一字母指定另一个有效对象会替换旧标记。unwatch 只要 slot。标记和取消不消耗回合。图形版在当前楼层可见的位置绘制字母。结束本局会清空标记，重开日志可以继续查看同一局的标记。
+
+events 每次都返回 targets 快照，即使没有新日志。current 为假表示菜单中或找不到对象，此时保留上次记录。NPC 和玩家显示躯干生命，怪物显示生命。火情统计标记所在的整个 12×12 子地图，计数为明火格数和最高强度，标记本身不会点火。距离按水平两轴差值的较大值计算。后台和补算次数从设置标记起累计，统计对象所在区域调用模拟的次数，不能据此推断对象每次都移动或受伤。确认时间取游戏时钟，游戏等待操作时不会自行增加。
+
+### 处理游戏报错
+
+开启本机控制后，游戏的黑底调试报错会同步到独立日志。日志显示编号、源文件、行号、函数和原始报错。很长的内容只显示前约 1200 字节，完整内容可查游戏的 `debug.log`。没有指令时，游戏仍等待本地按键。
+
+- **仅本次继续** 相当于按空格。下一次遇到同一处报错仍会停下。
+- **忽略同一处** 相当于按 I。本次进程中同一源文件、同一行触发的普通报错都会被忽略，即使具体坐标或文字不同。日志仍会记录它们。游戏强制显示的重复报错提示仍可能出现。
+
+命令行也能处理。例如日志显示「游戏报错 #42」，可在下面两条指令里选一条。示例使用本机 Windows 启动脚本指定的 18889 端口，直接启动时请按实际端口填写。
+
+~~~powershell
+python tools/cdda_automation.py --port 18889 debug continue 42
+python tools/cdda_automation.py --port 18889 debug ignore 42
+~~~
+
+程序调用时先读 `events`，确认 `context` 为 `DEBUG_MSG`，将返回的 `session` 和 `debug_id` 原样带入 `action=debug` 的请求，`mode` 选 `continue` 或 `ignore`。指令暂停、编号过期或会话不符时不会执行。日志中的“已发送”表示指令已接收，随后按报错编号记录实际处理结果。手动在游戏窗口按空格或 I 也会留下记录。
+
+该功能只处理游戏自身的可继续调试提示。程序崩溃、死锁和系统弹窗无法通过这两条指令恢复。
+
+### 在游戏内查询和操作当前界面
+
+先执行 `actions`。返回的 `context` 是当前界面名，`playing` 表示是否正在等待玩家行动。每个 `bindings` 条目包含动作名、游戏当前语言下的名称、绑定按键和 `direct`。`gamepad` 列出手柄绑定，即使没有连接手柄也可查询。`direct` 为真时可以直发动作名，即使没有绑定快捷键也能用。其余条目是通用输入、坐标或鼠标事件，需通过按键或带坐标的鼠标指令触发。角色装备、体力和地形仍会影响实际结果。
+
+| 指令 | 用法 |
+| --- | --- |
+| `actions` | 查询此刻注册的动作、按键、输入框状态和窗口尺寸。通用列表另有标题、当前行和最多 80 个条目，可用 `actions --offset 80` 翻页。 |
+| `command 动作名` | 执行当前角色界面的动作，如 `toggle_run`、`wear`、`control_vehicle`、`construct`、`debug`。 |
+| `menu 界面名 动作名` | 执行当前非角色界面的具名动作，如 `UILIST.DOWN`、`TEXT.QUIT`。用实际返回的名称。 |
+| `choose 界面名 行号 "条目原文"` | 在通用列表里选择并确认。行号从 0 开始，按过滤后的列表计算。文字不符或条目禁用时拒绝操作。 |
+| `key 界面名 键名` | 送出游戏内按键。支持单个字符、ESC、RETURN、TAB、BACKSPACE、方向键、HOME、END、PAGE_UP、PAGE_DOWN、功能键和游戏支持的组合键。 |
+| `text 界面名 "文字"` | 在当前输入框中插入单行 UTF-8 文字，最多 3000 字节。中文可用。输入内容不写入指令日志。 |
+| `gamepad 界面名 JOY_0` | 发送游戏定义的手柄输入，是否执行取决于当前绑定。 |
+| `mouse 界面名 事件 X Y` | 图形版可发送窗口内坐标事件，原点为游戏内容左上角。支持 MOUSE_MOVE、MOUSE_LEFT_PRESSED、MOUSE_LEFT、MOUSE_RIGHT_PRESSED、MOUSE_RIGHT、SCROLL_UP、SCROLL_DOWN、鼠标前进和后退键。按下和释放为独立事件。 |
+| `screen` | 由图形版读取游戏自身的渲染内容。PNG 存在用户目录，回执中给出路径。每个进程复用自己的文件，保留多张时请及时复制。 |
+
+示例命令在游戏目录执行。每条指令执行后先核对界面，只有仍在相应界面时才发送下一条。
+
+~~~powershell
+python tools/cdda_automation.py --port 18889 actions
+python tools/cdda_automation.py --port 18889 command action_menu
+python tools/cdda_automation.py --port 18889 actions
+python tools/cdda_automation.py --port 18889 screen
+python tools/cdda_automation.py --port 18889 menu UILIST UILIST.FILTER
+python tools/cdda_automation.py --port 18889 text STRING_INPUT "物品"
+python tools/cdda_automation.py --port 18889 menu STRING_INPUT TEXT.CONFIRM
+python tools/cdda_automation.py --port 18889 actions
+python tools/cdda_automation.py --port 18889 choose UILIST 0 "物品栏…"
+~~~
+
+`command debug` 在未绑定快捷键时也能打开完整调试菜单。多人共享限制和成就规则仍然生效，执行作弊操作可能停用成就。处理报错使用另一条指令 `debug continue` 或 `debug ignore`，并带上当前报错编号。
+
+直接调用 JSON 接口时，可将上一步收到的 `session` 和 `context` 随操作一起发送。列表选择使用 `index` 和 `text`，键盘和鼠标使用 `name`，鼠标另带整数 `x` 和 `y`。操作仅进入游戏内部的输入处理，不会给桌面上的其他程序发送按键。暂停期间仍可查询界面和截图，调试提示只接受专用的报错处理指令。若游戏正在加载或暂时没有等待输入，先等接口恢复再核对结果。
+
+### 请求与回执
+
+每个 TCP 连接发送一行 UTF-8 JSON，首字符为左花括号，总长含换行不超过 4096 字节。等待一行 JSON 回执后关闭连接。控制端可直接导入 tools/cdda_automation.py 中的 request 函数。日志界面只展示中文。游戏在等待输入时处理请求，载入地图、长活动或部分对话期间可能暂时没有响应。超时后先查看 events 和 state，避免重复操作。
+
+| 操作 | 用法与反馈 |
+| --- | --- |
+| plan / note | text 为单行短文，最多 900 字节。 |
+| state / observe | 读取当前输入界面。在角色操作阶段返回绝对坐标、回合、躯干生命、体力、饥渴值。observe 还返回 60 格内可见生物。 |
+| move | direction 可用 north、south、east、west 及 northeast 等斜向组合。每次限一步。moved 表示位置发生了变化，unchanged 表示未变。撞门或近战也可能使位置不变。 |
+| wait | 用游戏原有的原地暂停动作。waited 表示游戏时间已推进，same_turn 表示回合未变。 |
+| command | name 取自当前角色界面的动作清单。dispatched 表示已交给游戏，needs_input 表示进入另一个等待输入的界面。 |
+| menu / choose / key / text / mouse / gamepad | context 必须与当前界面名相符。sent 只表示已发送，请用 actions、state 或 screen 核对结果。 |
+| pause / resume | 暂停或恢复控制端对角色和菜单的操作。 |
+| events | 使用上次返回的 session 和 cursor 作为 session 和 since，增量读取记录。首次读取可省略。游戏进程保留最近 512 个事件，窗口最多展示 256 行记录。 |
+
+例如，发送一行 `{"action":"move","direction":"north","steps":1}`，游戏走一次普通行动流程，在下一次等待输入时回报结果。遇到 needs_input，先读界面状态，再根据实际情况处理弹窗。主菜单向下选择可用以下命令。
+
+~~~powershell
+python tools/cdda_automation.py menu MAIN_MENU DOWN
+~~~
+
+在专用测试游戏的主菜单或静止的角色操作界面，可用 `python tools/test_cdda_automation.py 18889` 检查错误输入、暂停、实时计划和增量日志。在角色界面还能验证筛选、列表选择保护和标记。测试会写入计划并短暂暂停指令。
