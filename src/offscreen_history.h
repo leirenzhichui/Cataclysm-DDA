@@ -17,7 +17,7 @@ namespace offscreen::history
 {
 using footprint = std::array<submap *, 4>;
 
-enum class profile : int { none, grocery, home, warehouse };
+enum class profile : int { none, grocery, home, warehouse, perimeter };
 
 struct site {
     tripoint_abs_omt anchor;
@@ -33,6 +33,8 @@ struct site {
 
 struct result {
     int days = 0;
+    std::string access;
+    std::vector<int> wear;
     int eligible = 0;
     int removed = 0;
     int broken = 0;

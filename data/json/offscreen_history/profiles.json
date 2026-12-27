@@ -1,6 +1,51 @@
 [
   {
     "type": "offscreen_history_profile",
+    "id": "hospital_front",
+    "base_profile": "facility",
+    "terrain": [ "hospital_1", "hospital_2", "hospital_3" ],
+    "read_only": false,
+    "properties": { "resource_richness": 55, "human_activity": 68, "defense": 42 },
+    "events": { "looting": true, "doors": true }
+  },
+  {
+    "type": "offscreen_history_profile",
+    "id": "military_front",
+    "base_profile": "facility",
+    "terrain": [ "mil_base_road_entrance", "outpost_parking" ],
+    "read_only": false,
+    "properties": { "resource_richness": 0, "human_activity": 20, "defense": 90 },
+    "events": { "looting": false, "doors": false }
+  },
+  {
+    "type": "offscreen_history_profile",
+    "id": "industrial_front",
+    "base_profile": "facility",
+    "terrain": [ "lumbermill_0_0", "lumbermill_1_0", "steel_mill_0_3" ],
+    "read_only": false,
+    "properties": { "resource_richness": 55, "human_activity": 38, "defense": 46 },
+    "events": { "looting": true, "doors": true }
+  },
+  {
+    "type": "offscreen_history_profile",
+    "id": "underground_entry",
+    "base_profile": "facility",
+    "terrain": [ "cave", "mine_entrance", "sub_station", "road_nesw_manhole" ],
+    "read_only": false,
+    "properties": { "resource_richness": 0, "human_activity": 29, "defense": 53 },
+    "events": { "looting": false, "doors": false }
+  },
+  {
+    "type": "offscreen_history_profile",
+    "id": "protected_facility",
+    "base_profile": "facility",
+    "terrain": [ "hospital_4", "hospital_5", "hospital_6", "hospital_7", "hospital_8", "hospital_9", "looted_hospital", "outpost", "bunker", "mil_base_minefield_gate_left", "mil_base_minefield_gate_right", "mil_base_minefield_n", "lumbermill_0_1", "lumbermill_1_1", "mine_entrance_loading_zone", "cave_underground", "sewer_sub_station", "sewer", "subway", "mine_tunnel", "mine_shaft_lower", "mine_shaft_middle" ],
+    "read_only": true,
+    "properties": { "resource_richness": 0, "human_activity": 0, "defense": 90 },
+    "events": { "looting": false, "doors": false }
+  },
+  {
+    "type": "offscreen_history_profile",
     "id": "roadside_gas",
     "base_profile": "grocery",
     "terrain": [ "s_gas_1", "s_gas_rural", "s_gas_0_0", "s_gas_1_0", "s_gas_0_1", "s_gas_1_1" ],

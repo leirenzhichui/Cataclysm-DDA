@@ -27,6 +27,24 @@ point_abs_omt partition( const point_abs_omt &p, int width )
     return point_abs_omt( index( p.x() ), index( p.y() ) );
 }
 
+static bool facility_special( const location &loc )
+{
+    const std::string &t = loc.type.terrain;
+    const std::string &s = loc.special;
+    if( loc.type.attributes.base != "facility" || loc.type.method != "explicit" ||
+        loc.type.source != "dda" || loc.type.attributes.source != "dda" ) {
+        return false;
+    }
+    return ( s == "hospital" && loc.type.attributes.id == "hospital_front" ) ||
+           ( s == "military_outpost" && t == "outpost_parking" ) ||
+           ( s == "mil_base" && t == "mil_base_road_entrance" ) ||
+           ( s == "Lumbermill" && ( t == "lumbermill_0_0" || t == "lumbermill_1_0" ) ) ||
+           ( s == "steel mill" && t == "steel_mill_0_3" ) ||
+           ( ( s == "Cave" || s == "Cave w/ trail" ) && t == "cave" ) ||
+           ( ( s == "Generic mine" || s == "Spiral mine" || s == "Wyrms mine" ) &&
+             t == "mine_entrance" );
+}
+
 location inspect( const tripoint_abs_omt &pos )
 {
     location loc;
@@ -67,6 +85,7 @@ location inspect( const tripoint_abs_omt &pos )
     } else if( pos.z() != 0 ) {
         m.guard = "level";
     } else if( !loc.special.empty() && loc.special != m.terrain &&
+               !facility_special( loc ) &&
                !( loc.special == "Gas Station" && m.attributes.id == "roadside_gas" ) &&
                !( loc.special == "Rural Gas Station" && m.terrain == "s_gas_rural" ) &&
                !( loc.special == "Farm Mutable" && m.terrain == "farm_2" ) &&
@@ -113,7 +132,12 @@ history::site site_for( const location &loc )
     if( !loc.type.guard.empty() || loc.pos.z() != 0 ) {
         return place;
     }
-    place.kind = r.base == "grocery" ? profile::grocery :
+    if( r.base == "facility" && ( r.source != "dda" || loc.type.source != "dda" ||
+                                  loc.type.method != "explicit" ) ) {
+        return place;
+    }
+    place.kind = r.base == "facility" ? profile::perimeter :
+                 r.base == "grocery" ? profile::grocery :
                  r.base == "warehouse" ? profile::warehouse : profile::home;
     place.activity = r.activity;
     place.loot = r.loot;
@@ -162,6 +186,7 @@ void write( JsonOut &out, const tripoint_abs_omt &pos )
     out.member( "fire", r.fire );
     out.member( "migration", r.migration );
     out.member( "conflict", r.conflict );
+    out.member( "perimeter_enabled", get_option<bool>( "OFFSCREEN_PERIMETER" ) );
     out.member( "town_enabled", get_option<bool>( "OFFSCREEN_EVACUATION" ) );
     out.member( "enabled", get_option<bool>( "OFFSCREEN_SIMULATION" ) );
     out.member( "age", to_days<int>( enabled_elapsed( calendar::start_of_cataclysm, calendar::turn ) ) );

@@ -30,6 +30,7 @@
 #include "overmapbuffer.h"
 #include "point.h"
 #include "submap.h"
+#include "trap.h"
 #include "type_id.h"
 
 namespace offscreen::history
@@ -40,7 +41,7 @@ constexpr int width = 2 * SEEX;
 constexpr int height = 2 * SEEY;
 constexpr int size = width * height;
 constexpr int version = 1; // Stable RNG stream. Independent of the storage format.
-constexpr int storage_version = 5;
+constexpr int storage_version = 6;
 const std::array<point, 4> directions = { point::north, point::east, point::south, point::west };
 const ter_str_id door( "t_door_c" );
 const ter_str_id open_door( "t_door_o" );
@@ -59,6 +60,7 @@ struct record {
     std::string city;
     std::string policy;
     bool regional = false;
+    bool extended = true;
     std::vector<evacuation::visit> waves;
 };
 
@@ -399,7 +401,8 @@ site identify( const tripoint_abs_omt &pos, const std::string &terrain, int rota
 std::vector<int> visit_days( const site &place, unsigned seed, int days )
 {
     // Sparse, bounded opportunities. Late arrival only extends an existing prefix.
-    static constexpr int dates[] = { 2, 14, 31, 66, 101, 145, 181, 271, 366, 550, 731, 1096, 1461, 1826 };
+    static constexpr int dates[] = { 2, 14, 31, 66, 101, 145, 181, 271, 366, 550, 731, 1096, 1461, 1826,
+                                    2191, 2921, 3651, 4746, 5841, 7301 };
     std::vector<int> visits;
     if( place.kind == profile::none ) {
         return visits;
@@ -410,7 +413,8 @@ std::vector<int> visit_days( const site &place, unsigned seed, int days )
     for( size_t i = 1; i < std::size( dates ) && dates[i - 1] <= days; ++i ) {
         const unsigned event = mix( key + i );
         const int day = dates[i - 1] + static_cast<int>( event % ( dates[i] - dates[i - 1] ) );
-        if( day <= days && mix( event ) % 100 < chance ) {
+        const unsigned rate = day <= 1825 ? chance : chance / 2;
+        if( day <= days && mix( event ) % 100 < rate ) {
             visits.push_back( day );
         }
     }
@@ -430,23 +434,205 @@ static bool existed( const item &it, int minute )
     } );
 }
 
+// A public approach is not a generic building. Only the road-facing strip
+// may supply goods. For a shaft, require a real reachable connector first.
+static void perimeter( result &out, const site &place, const tripoint_abs_omt &pos,
+                       const footprint &parts, unsigned seed )
+{
+    const bool underground = place.terrain == "cave" || place.terrain == "mine_entrance" ||
+                             place.terrain == "sub_station" || place.terrain == "road_nesw_manhole";
+    const bool military = place.terrain == "mil_base_road_entrance" ||
+                          place.terrain == "outpost_parking";
+    const int side = ( place.rotation + ( place.terrain == "outpost_parking" ? 2 : 0 ) ) % 4;
+    const auto road = region::inspect( pos + directions[side] );
+    if( !underground && ( road.type.attributes.base != "road" || road.type.source != "dda" ||
+                          !road.extra.empty() || !road.type.attributes.anomaly.empty() ) ) {
+        out.access = "no_road";
+        return;
+    }
+    std::array<int, size> depth;
+    depth.fill( -1 );
+    std::queue<int> open;
+    std::vector<int> strip;
+    std::vector<int> connectors;
+    int first_door = -1;
+    const auto enter = [&]( int i, int n ) {
+        if( depth[i] >= 0 ) {
+            return;
+        }
+        const submap &sm = part( parts, i );
+        const auto p = local( i );
+        const auto t = sm.get_ter( p );
+        if( sm.camp || !sm.partial_constructions.empty() || sm.get_trap( p ) != tr_null ||
+            sm.get_field( p ).field_count() || sm.get_radiation( p ) || sm.has_graffiti( p ) ||
+            sm.get_furn( p ) != furn_str_id::NULL_ID().id() ||
+            t->has_flag( ter_furn_flag::TFLAG_SEALED ) || t->has_flag( ter_furn_flag::TFLAG_SWIMMABLE ) ||
+            t->has_flag( ter_furn_flag::TFLAG_NO_FLOOR ) || t->has_flag( ter_furn_flag::TFLAG_WALL ) ) {
+            return;
+        }
+        if( t->has_flag( ter_furn_flag::TFLAG_GOES_DOWN ) ||
+            t->has_flag( ter_furn_flag::TFLAG_RAMP_DOWN ) ||
+            t.id().str() == "t_manhole_cover" || t.id().str() == "t_elevator" ) {
+            depth[i] = n;
+            connectors.push_back( i );
+            return;
+        }
+        if( t == door.id() && !underground ) {
+            if( !military && first_door < 0 && sm.vehicles.empty() && sm.get_items( p ).empty() ) {
+                first_door = i;
+            }
+            return;
+        }
+        if( t->movecost <= 0 && t != door.id() ) {
+            return;
+        }
+        depth[i] = n;
+        open.push( i );
+        if( n <= 7 && sm.vehicles.empty() && !t->has_flag( ter_furn_flag::TFLAG_GOES_UP ) ) {
+            strip.push_back( i );
+        }
+    };
+    for( int i = 0; i < size; ++i ) {
+        const point p = xy( i );
+        if( ( p.y == 0 && ( underground || side == 0 ) ) ||
+            ( p.x == width - 1 && ( underground || side == 1 ) ) ||
+            ( p.y == height - 1 && ( underground || side == 2 ) ) ||
+            ( p.x == 0 && ( underground || side == 3 ) ) ) {
+            enter( i, 0 );
+        }
+    }
+    while( !open.empty() ) {
+        const int i = open.front();
+        open.pop();
+        if( underground || depth[i] < 7 ) {
+            neighbors( i, [&]( int j ) {
+                enter( j, depth[i] + 1 );
+            } );
+        }
+    }
+    if( underground && connectors.empty() ) {
+        out.access = "no_exit";
+        return;
+    }
+    if( underground ) {
+        // Only the approach to an actual connector, never the exit or a
+        // disconnected patch on another side of the same overmap tile.
+        std::array<bool, size> path{};
+        for( int i : connectors ) {
+            while( depth[i] > 0 ) {
+                int next = -1;
+                neighbors( i, [&]( int j ) {
+                    if( next < 0 && depth[j] == depth[i] - 1 ) {
+                        next = j;
+                    }
+                } );
+                if( next < 0 ) {
+                    break;
+                }
+                i = next;
+                path[i] = true;
+            }
+        }
+        strip.erase( std::remove_if( strip.begin(), strip.end(), [&]( int i ) {
+            return !path[i];
+        } ), strip.end() );
+    }
+    if( strip.empty() && connectors.empty() ) {
+        out.access = "sealed";
+        return;
+    }
+    out.access = underground ? "exit" : "road";
+    const unsigned key = site_key( place, seed );
+    std::vector<std::pair<int, item *>> goods;
+    std::vector<int> ground;
+    for( const int i : strip ) {
+        auto &sm = part( parts, i );
+        const auto p = local( i );
+        if( sm.get_ter( p ).id().str() == "t_grass" && sm.get_items( p ).empty() &&
+            std::none_of( sm.spawns.begin(), sm.spawns.end(), [&]( const spawn_point &sp ) {
+            return sp.pos == p;
+        } ) ) {
+            ground.push_back( i );
+        }
+        if( !military && !underground && place.loot ) {
+            for( item &it : sm.get_items( p ) ) {
+                if( supplies( it ) && it.is_food() && !it.is_medication() && it.all_items_ptr().empty() ) {
+                    goods.emplace_back( i, &it );
+                }
+            }
+        }
+    }
+    out.eligible = goods.size();
+    bool diverted = false;
+    for( int day : visit_days( place, seed, out.days ) ) {
+        if( anomaly::avoids( pos, day * 1440 ) ||
+            ( !underground && anomaly::avoids( road.pos, day * 1440 ) ) ) {
+            diverted = true;
+            continue;
+        }
+        int taken = 0;
+        int opened = 0;
+        if( out.removed < 3 ) {
+            for( auto &[i, it] : goods ) {
+                if( !it || !existed( *it, day * 1440 ) ) {
+                    continue;
+                }
+                auto &sm = part( parts, i );
+                auto &stack = sm.get_items( local( i ) );
+                count_cargo( out, *it );
+                sm.update_lum_rem( local( i ), *it );
+                stack.erase( stack.get_iterator_from_pointer( it ) );
+                it = nullptr;
+                ++out.removed;
+                taken = 1;
+                break;
+            }
+        }
+        if( first_door >= 0 && !out.opened && place.doors && mix( key + day ) % 100 < 25 ) {
+            part( parts, first_door ).set_ter( local( first_door ), open_door.id() );
+            opened = ++out.opened;
+        }
+        out.visits.push_back( { day, taken, 0, opened, 0 } );
+        // Repeated foot traffic wears out at most two ordinary grass squares.
+        if( out.visits.size() % 3 == 0 && out.wear.size() < 2 && !ground.empty() ) {
+            const auto n = mix( key + day ) % ground.size();
+            const int i = ground[n];
+            part( parts, i ).set_ter( local( i ), ter_str_id( "t_dirt" ).id() );
+            out.wear.push_back( i );
+            ground.erase( ground.begin() + n );
+        }
+    }
+    if( diverted && out.visits.empty() ) {
+        out.access = "diverted";
+    }
+}
+
 static result execute( const site &place, const tripoint_abs_omt &pos, const footprint &parts,
-                       unsigned seed, int days, std::vector<evacuation::visit> &waves, bool regional )
+                       unsigned seed, int days, std::vector<evacuation::visit> &waves, bool regional,
+                       bool extended = true )
 {
     result out;
     out.days = std::max( 0, days );
     if( place.kind == profile::none || std::find( parts.begin(), parts.end(), nullptr ) != parts.end() ) {
         return out;
     }
+    if( place.kind == profile::perimeter ) {
+        perimeter( out, place, pos, parts, seed );
+        return out;
+    }
     const unsigned key = location_key( pos, mix( site_key( place, seed ) ) );
-    std::vector<candidate> goods = inventory( parts, routes( parts ), key );
+    access paths = routes( parts );
+    int path_side = -1;
+    std::vector<candidate> goods = inventory( parts, paths, key );
     out.eligible = goods.size();
     const int appeal = place.kind == profile::grocery ? 34 : place.kind == profile::home ? 23 : 14;
     // Independent visits at midnight and arrivals on the road share the same
     // physical inventory. Never rescan deleted items or replace missing stock.
     std::vector<std::pair<int, evacuation::visit *>> queue;
     for( int day : visit_days( place, seed, out.days ) ) {
-        queue.emplace_back( day * 1440, nullptr );
+        if( extended || day <= 1825 ) {
+            queue.emplace_back( day * 1440, nullptr );
+        }
     }
     for( auto &wave : waves ) {
         if( wave.status == "scheduled" ) {
@@ -463,7 +649,13 @@ static result execute( const site &place, const tripoint_abs_omt &pos, const foo
         if( !limit ) {
             continue;
         }
-        const access paths = routes( parts, wave ? wave->side : -1 );
+        // Taking items does not affect reachability. Reuse the previous search
+        // only within this settlement and for the same approach.
+        const int side = wave ? wave->side : -1;
+        if( path_side != side ) {
+            paths = routes( parts, side );
+            path_side = side;
+        }
         const int before = out.removed;
         // Only use the original reachable stock. Never invent a route through
         // a damaged window or replace a missing stack with unrelated loot.
@@ -513,6 +705,9 @@ static result execute( const site &place, const tripoint_abs_omt &pos, const foo
         if( place.movement && !out.moved && mix( event + 3 ) % 100 < 22 && relocate( parts, paths, event ) ) {
             moved = ++out.moved;
         }
+        if( opened || broken || moved ) {
+            path_side = -2; // Invalidate after a terrain or furniture change.
+        }
         if( wave ) {
             wave->removed = out.removed - before;
             wave->status = "applied";
@@ -549,6 +744,10 @@ void write_info( JsonOut &out, const tripoint_abs_omt &pos, const std::string &c
         out.member( "eligible", row.outcome.eligible );
         out.member( "through", row.through );
         out.member( "legacy", !row.regional );
+        out.member( "access", row.outcome.access );
+        out.member( "wear", row.outcome.wear );
+        out.member( "opened", row.outcome.opened );
+        out.member( "last_visit", row.outcome.visits.empty() ? -1 : row.outcome.visits.back()[0] );
         evacuation::write_info( out, row.waves );
     }
 }
@@ -620,6 +819,10 @@ static void describe( JsonOut &out, const tripoint_abs_omt &pos, const record &r
     out.member( "broken", row.outcome.broken );
     out.member( "opened", row.outcome.opened );
     out.member( "moved", row.outcome.moved );
+    if( !row.outcome.access.empty() ) {
+        out.member( "access", row.outcome.access );
+        out.member( "wear", row.outcome.wear );
+    }
 }
 
 void arrive( const tripoint_abs_omt &pos )
@@ -653,6 +856,8 @@ void arrive( const tripoint_abs_omt &pos )
     overmap *om = overmap_buffer.get_existing( project_to<coords::om>( pos.xy() ) );
     if( !get_option<bool>( "OFFSCREEN_SIMULATION" ) ) {
         row.status = "disabled";
+    } else if( row.place.kind == profile::perimeter && !get_option<bool>( "OFFSCREEN_PERIMETER" ) ) {
+        row.status = "disabled";
     } else if( starts.count( row.place.anchor ) ) {
         row.status = "start";
     } else if( now.kind == profile::none || now.kind != row.place.kind ||
@@ -673,19 +878,20 @@ void arrive( const tripoint_abs_omt &pos )
             row.status = "changed";
         } else {
             row.status = "applied";
-            if( row.regional && get_option<bool>( "OFFSCREEN_EVACUATION" ) ) {
+            if( row.regional && now.kind != profile::perimeter && get_option<bool>( "OFFSCREEN_EVACUATION" ) ) {
                 const auto elapsed = enabled_elapsed( calendar::start_of_cataclysm, calendar::turn );
                 row.waves = evacuation::arrivals( pos, g->get_seed(), to_minutes<int>( elapsed ) );
             }
             row.outcome = execute( row.profile_id.empty() ? row.place : now, pos, parts,
-                                   g->get_seed(), days, row.waves, row.regional );
+                                   g->get_seed(), days, row.waves, row.regional, row.extended );
         }
     }
     row.through = to_turn<int>( calendar::turn );
     row.baseline.clear();
     if( automation::telemetry::recording() ) {
         const std::string name = row.place.kind == profile::grocery ? "超市" :
-                                 row.place.kind == profile::home ? "住宅" : "仓库";
+                                 row.place.kind == profile::home ? "住宅" :
+                                 row.place.kind == profile::perimeter ? "设施外围" : "仓库";
         const result &r = row.outcome;
         const std::string info = row.status == "applied" ?
                                  "来访 " + std::to_string( r.visits.size() ) + " 次，带走 " +
@@ -750,6 +956,9 @@ void save( JsonOut &out )
                 out.end_array();
             }
             out.end_array();
+        }
+        if( !row.extended && row.status == "pending" ) {
+            out.member( "extended", false );
         }
         out.member( "kind", static_cast<int>( row.place.kind ) );
         out.member( "rotation", row.place.rotation );
@@ -818,10 +1027,13 @@ void load( const JsonObject &obj )
         data.read( "broken", row.outcome.broken );
         data.read( "opened", row.outcome.opened );
         data.read( "moved", row.outcome.moved );
+        row.extended = format >= 6 && data.get_bool( "extended", true );
+        data.read( "access", row.outcome.access );
+        data.read( "wear", row.outcome.wear );
         data.read( "visits", row.outcome.visits );
         data.read( "cargo", row.outcome.cargo );
         const site verified = identify( pos, row.place.terrain, row.place.rotation );
-        const bool valid_kind = row.place.kind >= profile::grocery && row.place.kind <= profile::warehouse;
+        const bool valid_kind = row.place.kind >= profile::grocery && row.place.kind <= profile::perimeter;
         if( !archive.count( pos ) && pos.z() == 0 && valid_kind &&
             ( !row.profile_id.empty() || verified.kind == row.place.kind ) &&
             verified.anchor == row.place.anchor && ( row.status != "pending" || row.through == -1 ) ) {

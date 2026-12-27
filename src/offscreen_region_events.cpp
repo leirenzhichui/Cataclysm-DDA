@@ -183,7 +183,7 @@ lane trace( const tile &origin, int dir, int minute )
             const auto loc = region::inspect( here + dirs[i] );
             if( anomaly::avoids( loc.pos, minute + step * travel + search ) ||
                 !loc.type.guard.empty() || loc.rotation != ( i + 2 ) % 4 ||
-                !loc.type.attributes.loot || !complete( loc ) ) {
+                loc.type.attributes.base == "facility" || !loc.type.attributes.loot || !complete( loc ) ) {
                 continue;
             }
             result.targets.push_back( { loc.anchor, loc.pos, loc.type.terrain, path } );

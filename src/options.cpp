@@ -2813,6 +2813,10 @@ void options_manager::add_options_world_default()
              to_translation( "Apply one historical evacuation per town on first contact.  Requires distant area simulation." ),
              true
            );
+        add( "OFFSCREEN_PERIMETER", page_id, to_translation( "Simulate facility approaches" ),
+             to_translation( "Apply limited visit history to verified public approaches and underground entrances." ),
+             true
+           );
         add( "OFFSCREEN_ANOMALIES", page_id, to_translation( "Avoid confirmed anomalies" ),
              to_translation( "Record confirmed surface hazards and divert distant evacuation routes." ),
              true

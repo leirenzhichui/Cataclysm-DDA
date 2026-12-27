@@ -204,10 +204,16 @@ match classify( const oter_t &ot )
         m.attributes.read_only = true;
     }
     rule &r = m.attributes;
+    // RISK_EXTREME covers entire hospital complexes and military sites.
+    // Only exact DDA frontage entries have a dedicated, bounded action.
+    const bool frontage = m.method == "explicit" && m.source == "dda" && r.source == "dda" &&
+                          r.base == "facility" && ( r.id == "hospital_front" ||
+                                  r.id == "military_front" || r.id == "industrial_front" ||
+                                  r.id == "underground_entry" );
     // A mod can redefine an existing id without inheriting its old semantics.
     // Don't apply destructive DDA defaults to a changed or sensitive terrain.
     if( m.guard.empty() && ( !r.anomaly.empty() || r.base == "anomaly" ||
-                             ot.has_flag( oter_flags::risk_extreme ) ||
+                             ( ot.has_flag( oter_flags::risk_extreme ) && !frontage ) ||
                              !ot.get_entry_EOC().is_null() || !ot.get_exit_EOC().is_null() ) ) {
         m.guard = "sensitive";
     }
@@ -220,8 +226,11 @@ match classify( const oter_t &ot )
         // Derived terrain includes quest farms, garages and roofs.
         m.guard = "special";
     }
+    if( r.base == "facility" && !r.read_only && !frontage && m.guard.empty() ) {
+        m.guard = "special";
+    }
     if( m.guard.empty() && ( r.read_only || r.base == "unknown" ||
-                             ( !r.loot && !r.doors && !r.windows && !r.movement ) ) ) {
+                             ( !frontage && !r.loot && !r.doors && !r.windows && !r.movement ) ) ) {
         m.guard = m.method == "unknown" ? "unknown" : "readonly";
     }
     return m;
