@@ -73,6 +73,9 @@ def target_lines(target, connected):
             detail += f"\n易腐物品 {t['perishable']} 件   ·   腐烂 {t['rotten']} 件"
             detail += f"   ·   最高腐烂度 {t['max_rot']}%"
     if not t.get("dead"):
+        if t["type"] == "npc" and "sleepiness" in t:
+            food = (f"饥饿 {t['hunger']} · 口渴 {t['thirst']}" if t["needs_food"] else "无需进食")
+            detail += f"\n{food} · 困倦 {t['sleepiness']}"
         states = [title for k, title in (("asleep", "睡眠"), ("fleeing", "逃跑"),
                                          ("combat", "锁定敌人")) if t.get(k)]
         if states:
@@ -251,6 +254,7 @@ def describe(label):
         mode, _, point = arg.partition(":")
         return {"gunfire": "布置守卫、近敌与远处丧尸", "fire": "布置火场、居民和避险小屋",
                 "duel": "布置敌对商队守卫和劫掠者", "monsters": "布置丧尸和三尖树",
+                "survival": "布置受伤居民、两份净水和小屋食品",
                 "home": "布置居民、小屋和两枚苹果"}.get(mode, "查看遭遇") + " " + point
     if kind == "wildfire":
         mode, _, point = arg.partition(":")

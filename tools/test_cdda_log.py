@@ -9,6 +9,21 @@ except ImportError:
 
 
 @unittest.skipIf(tk is None, "Tk is not installed")
+class SurvivalDisplayTests(unittest.TestCase):
+    def test_needs_and_legacy_watch(self):
+        from cdda_log import target_lines
+
+        target = dict(type="npc", current=True, inside=False, hp=80, max_hp=90, dead=False,
+                      work=-1, position=[0, 0, 0], distance=200, confirmed=0, background=1,
+                      catch_up=0, last_update=-1)
+        self.assertNotIn("困倦", target_lines(target, True)[1])
+        target.update(needs_food=True, hunger=60, thirst=80, sleepiness=96)
+        self.assertIn("饥饿 60 · 口渴 80 · 困倦 96", target_lines(target, True)[1])
+        target.update(needs_food=False)
+        self.assertIn("无需进食", target_lines(target, True)[1])
+
+
+@unittest.skipIf(tk is None, "Tk is not installed")
 class LogLayoutTests(unittest.TestCase):
     def test_tab_labels_fit_after_narrowing_and_widening(self):
         from cdda_log import LogWindow, PAGES

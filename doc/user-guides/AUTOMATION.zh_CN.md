@@ -139,6 +139,7 @@ P4 第二批在同一测试入口增加三个场景。先用 `case-start` 开启
 |---|---|
 | `encounter duel` | 商队守卫与劫掠者各持两发弹药，相隔三格，返回 `npc` 和 `far`。检查 29 秒和 30 秒的余弹、生命及射击记录 |
 | `encounter monsters` | 放置丧尸和三尖树，返回 `monster` 和 `far`。追踪跨子地图接近和抵达以后的第一次攻击 |
+| `encounter survival` | 同样的小屋，居民躯干受伤 10 点，背包里有两份净水。标记居民后可读 `hunger`、`thirst`、`sleepiness`、`kcal` 和 `needs_food`。分别核对无需进食和开启饥渴的独立世界 |
 | `encounter home` | 为居民提供背包。小屋里放一枚模拟原始库存的苹果和一枚收藏苹果。返回 `npc` 和 `far`。核对离场半小时、迁途中、搜寻完毕及次日的身份、坐标、原地库存和背包 |
 
 后台模拟页和 `关联事件.csv` 分别统计 `npc_conflicts`、`monster_conflicts`（各攻击方的接敌记录，非战斗场数）、`departures`、`migrating`、`home_doors`、`arrivals`、`migration_blocked`、`collected` 和 `empty_search`。食品转移记录还包含物品类型、交接编号和接收者。

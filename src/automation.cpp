@@ -823,14 +823,15 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         const std::string mode = obj.get_string( "mode", "" );
         if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ||
             ( mode != "gunfire" && mode != "fire" && mode != "duel" && mode != "monsters" &&
-              mode != "home" ) || get_avatar().posz() != 0 ) {
+              mode != "home" && mode != "survival" ) || get_avatar().posz() != 0 ) {
             respond( id, paused ? "paused" : "wrong_context", &ctxt );
             return nullptr;
         }
         const bool armed = mode == "gunfire";
         const bool duel = mode == "duel";
         const bool monsters = mode == "monsters";
-        const bool room = mode == "fire" || mode == "home";
+        const bool home = mode == "home" || mode == "survival";
+        const bool room = mode == "fire" || home;
         const int distance = armed ? 9 : room ? 2 : 3;
         map &here = get_map();
         const auto center = get_avatar().pos_abs();
@@ -927,11 +928,22 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             enemy->set_hp( 1 );
             overmap_buffer.insert_npc( survivor( site, "林哨", "no_faction", true ) );
         } else {
-            auto person = survivor( site, mode == "home" ? "周宁" : "陈安", "no_faction", false );
-            if( mode == "home" ) {
+            auto person = survivor( site, home ? "周宁" : "陈安", "no_faction", false );
+            if( home ) {
                 if( !person->wear_item( item( itype_id( "backpack" ) ), false ) ) {
                     respond( id, "unavailable", &ctxt );
                     return nullptr;
+                }
+                if( mode == "survival" ) {
+                    person->set_part_hp_cur( body_part_torso, person->get_part_hp_max( body_part_torso ) - 10 );
+                    person->set_thirst( 0 );
+                    person->set_hunger( 0 );
+                    person->set_sleepiness( 0 );
+                    item water( itype_id( "water_clean" ), calendar::turn, 2 );
+                    if( !person->try_add( water.in_its_container(), nullptr, nullptr, false ) ) {
+                        respond( id, "unavailable", &ctxt );
+                        return nullptr;
+                    }
                 }
             } else if( !here.add_field( here.get_bub( near_pos ), fd_fire, 1 ) ) {
                 respond( id, "unavailable", &ctxt );
@@ -944,7 +956,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
                     here.ter_set( here.get_bub( site + point( x, y ) ), ter_str_id( tile ).id() );
                 }
             }
-            if( mode == "home" ) {
+            if( home ) {
                 item apple( itype_id( "apple" ) );
                 offscreen::history::mark_food( apple, far_pos, 0 );
                 here.add_item( here.get_bub( far_pos ), apple );

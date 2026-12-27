@@ -62,6 +62,11 @@ struct target {
     bool dead = false;
     bool inside = false;
     bool active_npc = false;
+    int hunger = 0;
+    int thirst = 0;
+    int sleepiness = 0;
+    int kcal = 0;
+    bool needs_food = false;
     bool current = false;
     bool asleep = false;
     bool fleeing = false;
@@ -158,6 +163,11 @@ void inspect_creature( target &t, const Creature &who )
         t.fleeing = worker->has_effect( run_away ) || worker->has_effect( flee_player ) ||
                     worker->get_attitude() == NPCATT_FLEE_TEMP || worker->get_attitude() == NPCATT_FLEE;
         t.active_npc = worker->is_active();
+        t.hunger = worker->get_hunger();
+        t.thirst = worker->get_thirst();
+        t.sleepiness = worker->get_sleepiness();
+        t.kcal = worker->get_stored_kcal();
+        t.needs_food = worker->needs_food();
         t.combat = t.active_npc && worker->current_target() != nullptr;
     }
     if( t.dead ) {
@@ -235,6 +245,11 @@ void fields( JsonOut &out, const std::string &slot, const target &t, bool playin
     out.member( "inside", t.inside );
     if( t.type == "npc" ) {
         out.member( "active_npc", t.active_npc );
+        out.member( "hunger", t.hunger );
+        out.member( "thirst", t.thirst );
+        out.member( "sleepiness", t.sleepiness );
+        out.member( "kcal", t.kcal );
+        out.member( "needs_food", t.needs_food );
     }
     out.member( "distance", t.distance );
     out.member( "position", std::vector<int>{ t.pos.x(), t.pos.y(), t.pos.z() } );
