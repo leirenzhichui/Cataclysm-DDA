@@ -24,6 +24,11 @@ struct site {
     profile kind = profile::none;
     int rotation = 0;
     std::string terrain;
+    int activity = -1;
+    bool loot = true;
+    bool doors = true;
+    bool windows = true;
+    bool movement = true;
 };
 
 struct result {
@@ -49,5 +54,6 @@ void arrive( const tripoint_abs_omt &pos );
 void save( JsonOut &out );
 void load( const JsonObject &obj );
 void clear();
+void write_info( JsonOut &out, const tripoint_abs_omt &pos, const std::string &city );
 } // namespace offscreen::history
 #endif // CATA_SRC_OFFSCREEN_HISTORY_H

@@ -28,6 +28,7 @@
 #include "npc.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
+#include "offscreen_region.h"
 #include "omdata.h"
 #include "options_helpers.h"
 #include "overmap.h"
@@ -1075,6 +1076,7 @@ TEST_CASE( "offscreen_history_first_contact", "[offscreen][history]" )
         reload( original );
     } );
     calendar::turn = calendar::start_of_cataclysm + 10_days;
+    bool skip_arrival = false;
     SECTION( "unsaved preview does not create site history" ) {
         const std::string before = snapshot();
         // This standalone building does not require a city special's palette arguments.
@@ -1083,13 +1085,13 @@ TEST_CASE( "offscreen_history_first_contact", "[offscreen][history]" )
         preview.generate( pos, calendar::turn, false );
         preview.delete_unmerged_submaps();
         CHECK( snapshot() == before );
-        return;
+        skip_arrival = true;
     }
     SECTION( "legacy map without a trusted generation stamp" ) {
         const std::string before = snapshot();
         arrive( pos );
         CHECK( snapshot() == before );
-        return;
+        skip_arrival = true;
     }
     std::string expected = "applied";
     int expected_days = 730;
@@ -1127,6 +1129,9 @@ TEST_CASE( "offscreen_history_first_contact", "[offscreen][history]" )
         arrive( pos );
         expected = "disabled";
     }
+    if( skip_arrival ) {
+        return;
+    }
     calendar::turn = calendar::start_of_cataclysm + 730_days;
     arrive( pos );
     const std::string once = snapshot();
@@ -1156,4 +1161,69 @@ TEST_CASE( "offscreen_history_first_contact", "[offscreen][history]" )
     arrive( pos );
     CHECK( snapshot() == once );
     CHECK( stash.size() == 1 );
+}
+
+TEST_CASE( "offscreen_regions_do_not_depend_on_player_or_load_order", "[offscreen][history]" )
+{
+    namespace region = offscreen::region;
+    using region::partition;
+    CHECK( partition( point_abs_omt( -1, -8 ), 8 ) == point_abs_omt( -1, -1 ) );
+    CHECK( partition( point_abs_omt( -9, 8 ), 8 ) == point_abs_omt( -2, 1 ) );
+    CHECK( partition( point_abs_omt( -33, 32 ), 32 ) == point_abs_omt( -2, 1 ) );
+    CHECK( partition( point_abs_omt( 179, 180 ), 32 ) == point_abs_omt( 5, 5 ) );
+    const size_t maps = overmap_buffer.loaded_overmaps().size();
+    const auto missing = region::inspect( tripoint_abs_omt( -1700000, 770000, 0 ) );
+    CHECK( missing.type.guard == "unloaded" );
+    CHECK( overmap_buffer.loaded_overmaps().size() == maps );
+    const auto grocery = region::classify( *oter_str_id( "s_grocery_north" ) );
+    CHECK( grocery.source == "dda" );
+    CHECK( grocery.method == "explicit" );
+    CHECK( grocery.attributes.base == "grocery" );
+    CHECK( grocery.attributes.activity == 80 );
+    CHECK( grocery.guard.empty() );
+    CHECK( region::classify( *oter_str_id( "forest" ) ).attributes.base == "forest" );
+    CHECK_FALSE( region::classify( *oter_str_id( "forest" ) ).guard.empty() );
+    const auto tower = region::classify( *oter_str_id( "fungal_tower" ) );
+    CHECK( tower.attributes.anomaly == "fungal" );
+    CHECK_FALSE( tower.guard.empty() );
+    region::location example;
+    example.pos = tripoint_abs_omt( 1, 1, 0 );
+    example.type = grocery;
+    example.type.attributes.activity = 0;
+    example.type.attributes.loot = false;
+    const auto site = region::site_for( example );
+    CHECK_FALSE( site.loot );
+    CHECK( offscreen::history::visit_days( site, 99, 1825 ).empty() );
+    example.type.guard = "conflict";
+    CHECK( region::site_for( example ).kind == offscreen::history::profile::none );
+    const JsonValue invalid = json_loader::from_string(
+                                  R"({"id":"bad_test","base_profile":"forest","terrain":["forest"],"properties":{"human_activity":101}})" );
+    CHECK_THROWS( region::load( invalid.get_object(), "test_mod" ) );
+}
+
+TEST_CASE( "offscreen_mod_profile_precedence", "[.][history-mod]" )
+{
+    // Run with the test-only history_regression mod and desertpack.
+    namespace region = offscreen::region;
+    const oter_str_id shop( "history_test_shop_north" );
+    const oter_str_id ruin( "history_test_ruin_north" );
+    const oter_str_id conflict( "history_test_conflict_north" );
+    REQUIRE( shop.is_valid() );
+    REQUIRE( ruin.is_valid() );
+    REQUIRE( conflict.is_valid() );
+    const auto inherited = region::classify( *shop );
+    CHECK( inherited.method == "inherited" );
+    CHECK( inherited.source == "history_regression" );
+    CHECK( inherited.attributes.base == "grocery" );
+    const auto custom = region::classify( *ruin );
+    CHECK( custom.method == "explicit" );
+    CHECK( custom.attributes.base == "warehouse" );
+    CHECK( custom.attributes.defense == 79 );
+    CHECK( custom.attributes.activity == 9 );
+    CHECK_FALSE( custom.attributes.loot );
+    CHECK( custom.attributes.doors );
+    CHECK( region::classify( *conflict ).guard == "conflict" );
+    const auto forest = region::classify( *oter_str_id( "forest" ) );
+    CHECK( forest.source == "desertpack" );
+    CHECK_FALSE( forest.guard.empty() );
 }

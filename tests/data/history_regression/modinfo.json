@@ -1,0 +1,83 @@
+[
+  {
+    "type": "MOD_INFO",
+    "id": "history_regression",
+    "name": "Offscreen history regression",
+    "authors": [
+      "CDDA"
+    ],
+    "description": "Test-only overmap terrain profiles and inheritance.",
+    "category": "content",
+    "dependencies": [
+      "dda"
+    ]
+  },
+  {
+    "type": "overmap_terrain",
+    "id": "history_test_shop",
+    "copy-from": "s_grocery",
+    "name": "test shop",
+    "mapgen": [
+      {
+        "builtin": "forest"
+      }
+    ]
+  },
+  {
+    "type": "overmap_terrain",
+    "id": "history_test_ruin",
+    "copy-from": "s_grocery",
+    "name": "test ruin",
+    "mapgen": [
+      {
+        "builtin": "forest"
+      }
+    ]
+  },
+  {
+    "type": "overmap_terrain",
+    "id": "history_test_conflict",
+    "copy-from": "s_grocery",
+    "name": "test conflict",
+    "mapgen": [
+      {
+        "builtin": "forest"
+      }
+    ]
+  },
+  {
+    "type": "offscreen_history_profile",
+    "id": "test_ruin_rule",
+    "base_profile": "warehouse",
+    "terrain": [
+      "history_test_ruin"
+    ],
+    "properties": {
+      "human_activity": 9,
+      "resource_richness": 11,
+      "defense": 79
+    },
+    "events": {
+      "looting": false,
+      "doors": true,
+      "windows": false,
+      "movement": false
+    }
+  },
+  {
+    "type": "offscreen_history_profile",
+    "id": "test_protect_a",
+    "base_profile": "forest",
+    "terrain": [
+      "history_test_conflict"
+    ]
+  },
+  {
+    "type": "offscreen_history_profile",
+    "id": "test_protect_b",
+    "base_profile": "home",
+    "terrain": [
+      "history_test_conflict"
+    ]
+  }
+]
