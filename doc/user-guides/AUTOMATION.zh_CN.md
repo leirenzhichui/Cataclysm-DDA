@@ -66,9 +66,9 @@ python tools/cdda_automation.py note "接下来原地等待，核对时间变化
 python tools/cdda_automation.py wait
 ~~~
 
-## 六页签测试日志
+## 七页签测试日志
 
-日志窗口支持 Ctrl+1 至 Ctrl+6，也可用 `python tools/cdda_automation.py --port 18889 log tab 6` 切换。用 `read-log` 读取当前页，包含计划、状态、目标摘要和正文。
+日志窗口支持 Ctrl+1 至 Ctrl+7，也可用 `python tools/cdda_automation.py --port 18889 log tab 6` 切换。用 `read-log` 读取当前页，包含计划、状态、目标摘要和正文。
 
 | 页签 | 内容 |
 | --- | --- |
@@ -78,6 +78,9 @@ python tools/cdda_automation.py wait
 | 4 性能监测 | 每次后台调度的区域数、积压、实际参与的 NPC 和怪物数、调度与峰值耗时、游戏实际呈现帧率、Windows 进程工作集。 |
 | 5 异常记录 | 游戏报错、已派发行动超时、泡泡内目标持续失联、跟踪区域时间不连续。记录近期操作与目标状态，图形版尝试保存最近游戏画面。 |
 | 6 测试报告 | 目标、条件、实测值、通过、失败、未判定和归档路径。 |
+| 7 地区信息 | 地形与模组来源、识别方式、建筑原点、街区、区域、城镇、属性、保护原因和首访结果。菜单期间等待角色回到游戏。 |
+
+使用 `log tab 7` 切换，`read-log` 读取中文页面。测试客户端可用 `region` 查看当前位置，或用 `region-catalog --offset 0` 分页获取地形分类，每页至多 100 个类型。清单只描述已加载类型，实际地点还要检查特殊建筑、额外事件和现场状态。参见[模组规则与尺度](../design-balance-lore/WORLD_SIMULATION_P3_REGIONAL_HISTORY.zh_CN.md)。
 
 ### 开始和结束测试
 

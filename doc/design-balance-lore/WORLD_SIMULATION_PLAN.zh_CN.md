@@ -1,6 +1,6 @@
 # 现实泡泡外的世界模拟 · 实施方案
 
-**状态**　CDDA 0.I-1 修改版已接入 P0 时间记录、P1 跨区近战、P2 同层遭遇结算和 P3 首次到访历史。P4～P5 仍为设计。需求见[16 条设计原则](WORLD_SIMULATION_PRINCIPLES.zh_CN.md)，当前行为与限制见[泡泡外模拟使用说明](../user-guides/OFFSCREEN_SIMULATION.zh_CN.md)。
+**状态**　CDDA 0.I-1 修改版已接入 P0 时间记录、P1 跨区近战、P2 同层遭遇结算和 P3 首次到访历史。P3.0 地区属性与模组、P3.1 地区索引和历史关联已接入，详见[地区历史扩展方案](WORLD_SIMULATION_P3_REGIONAL_HISTORY.zh_CN.md)。P3.2 及后续阶段仍为设计。需求见[16 条设计原则](WORLD_SIMULATION_PRINCIPLES.zh_CN.md)，当前行为与限制见[泡泡外模拟使用说明](../user-guides/OFFSCREEN_SIMULATION.zh_CN.md)。
 
 实际实现将计时与存档集中在 [offscreen_events.cpp](../../src/offscreen_events.cpp)，跨区选敌与结算放在 [offscreen_simulation.cpp](../../src/offscreen_simulation.cpp)，没有单独拆出遭遇模块。P2 沿用同一推进函数，兼容第 1 版计时记录，写出第 2 版动作记录。射击、撤退和追击共用原对象，死亡时间跟随对象存档。原版加载实体地图时处理遗体与装备。下文保留实施前的基线、建议参数和分阶段验收目标。
 
