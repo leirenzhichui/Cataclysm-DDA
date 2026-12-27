@@ -28,6 +28,7 @@
 #include "mapbuffer.h"
 #include "mapdata.h"
 #include "animal_needs.h"
+#include "animal_habitat.h"
 #include "monster.h"
 #include "npc.h"
 #include "overmap.h"
@@ -69,6 +70,7 @@ struct target {
     int kcal = 0;
     bool needs_food = false;
     animal_needs::status nutrition;
+    int wild_meals = 0;
     bool current = false;
     bool asleep = false;
     bool fleeing = false;
@@ -153,6 +155,7 @@ void inspect_creature( target &t, const Creature &who )
         t.maximum = who.get_hp_max();
         t.fleeing = mon->is_fleeing( get_avatar() );
         t.nutrition = animal_needs::inspect( *mon );
+        t.wild_meals = animal_needs::natural_meals( *mon );
     } else {
         t.hp = who.get_part_hp_cur( body_part_torso );
         t.maximum = who.get_part_hp_max( body_part_torso );
@@ -260,6 +263,13 @@ void fields( JsonOut &out, const std::string &slot, const target &t, bool playin
                     diet == animal_needs::diet::carnivore ? "肉食" : "杂食" );
         out.member( "fullness", t.nutrition.fullness );
         out.member( "reserve", t.nutrition.reserve );
+        const auto area = animal_habitat::inspect( project_to<coords::sm>( t.pos ) );
+        out.member( "wild_meals", t.wild_meals );
+        out.member( "forage_stock", area.portions );
+        out.member( "forage_limit", area.limit );
+        out.member( "range_meals", area.meals );
+        out.member( "regrowing", area.recovering );
+        out.member( "regrown", area.restored );
     }
     out.member( "distance", t.distance );
     out.member( "position", std::vector<int>{ t.pos.x(), t.pos.y(), t.pos.z() } );

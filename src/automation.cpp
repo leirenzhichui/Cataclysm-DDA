@@ -826,7 +826,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             ( mode != "gunfire" && mode != "fire" && mode != "duel" && mode != "monsters" &&
               mode != "home" && mode != "survival" && mode != "resupply" &&
               mode != "settlement" && mode != "pasture" && mode != "hunt" &&
-              mode != "feed" && mode != "fasting" ) || get_avatar().posz() != 0 ) {
+              mode != "feed" && mode != "fasting" && mode != "wild" && mode != "penned" ) || get_avatar().posz() != 0 ) {
             respond( id, paused ? "paused" : "wrong_context", &ctxt );
             return nullptr;
         }
@@ -834,7 +834,9 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         const bool duel = mode == "duel";
         const bool monsters = mode == "monsters";
         const bool hunt = mode == "hunt";
-        const bool pen = mode == "pasture" || mode == "feed" || mode == "fasting" || hunt;
+        const bool wild = mode == "wild";
+        const bool pen = mode == "pasture" || mode == "feed" || mode == "fasting" || hunt ||
+                         mode == "penned";
         const bool settlement = mode == "settlement";
         const bool resupply = mode == "resupply";
         const bool home = mode == "home" || mode == "survival" || resupply;
@@ -865,6 +867,13 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
                     const int dx = n <= 12 ? n : 12 - n;
                     const auto pos = center + point( dx, dy );
                     const auto key = project_to<coords::sm>( pos );
+                    if( wild ) {
+                        if( free_ground( pos ) && here.ter( here.get_bub( pos ) ) == ter_str_id( "t_grass" ) ) {
+                            site = pos;
+                            break;
+                        }
+                        continue;
+                    }
                     if( pen ) {
                         bool clear = key == project_to<coords::sm>( pos + point( distance, 0 ) );
                         for( int x = -1; clear && x <= distance + 1; ++x ) {
@@ -924,9 +933,16 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             }
             return person;
         };
-        if( pen ) {
+        if( wild ) {
+            monster *animal = g->place_critter_at( mtype_id( "mon_wild_rabbit" ), here.get_bub( site ) );
+            if( !animal ) {
+                respond( id, "unavailable", &ctxt );
+                return nullptr;
+            }
+            animal_needs::arrive( *animal );
+        } else if( pen ) {
             monster *animal = g->place_critter_at( mtype_id( hunt ? "mon_wolf" :
-                              mode == "feed" ? "mon_chicken" : "mon_rabbit" ), here.get_bub( site ) );
+                              mode == "feed" ? "mon_chicken" : mode == "penned" ? "mon_wild_rabbit" : "mon_rabbit" ), here.get_bub( site ) );
             monster *prey = animal && hunt ? g->place_critter_at( mtype_id( "mon_wild_rabbit" ),
                             here.get_bub( far_pos ) ) : nullptr;
             if( !animal || ( hunt && !prey ) ) {
@@ -1072,7 +1088,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         JsonOut out( data );
         out.start_object();
         out.member( "status", "ok" );
-        out.member( monsters || pen ? "monster" : "npc", site );
+        out.member( monsters || pen || wild ? "monster" : "npc", site );
         out.member( "near", near_pos );
         out.member( "far", far_pos );
         if( settlement ) {

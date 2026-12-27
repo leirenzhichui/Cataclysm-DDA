@@ -75,6 +75,11 @@ def target_lines(target, connected):
     if not t.get("dead"):
         if t.get("diet"):
             detail += f"\n{t['diet']} · 饱腹 {t['fullness']}% · 储能 {t['reserve']}%"
+            if "wild_meals" in t:
+                detail += f" · 野采 {t['wild_meals']} 次"
+                if t.get("forage_limit") or t.get("regrowing") or t.get("regrown"):
+                    detail += (f"\n本区草料 {t['forage_stock']}/{t['forage_limit']} 份"
+                               f" · 恢复中 {t['regrowing']} 格 · 已恢复 {t['regrown']} 次")
         if t["type"] == "npc" and "sleepiness" in t:
             food = (f"饥饿 {t['hunger']} · 口渴 {t['thirst']}" if t["needs_food"] else "无需进食")
             detail += f"\n{food} · 困倦 {t['sleepiness']}"
@@ -260,6 +265,8 @@ def describe(label):
                 "feed": "布置鸡与有限饲料",
                 "hunt": "布置狼和野兔",
                 "fasting": "布置无食物的兔舍",
+                "wild": "在开放草地放置野兔",
+                "penned": "围栏内放置无食物的野兔",
                 "settlement": "布置两名幸存者、待净化的水、药片和封窗材料",
                 "resupply": "布置缺水居民、食品、瓶装水和远处饮水机",
                 "survival": "布置受伤居民、两份净水和小屋食品",

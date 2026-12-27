@@ -23,6 +23,11 @@ class SurvivalDisplayTests(unittest.TestCase):
         self.assertIn("无需进食", target_lines(target, True)[1])
         target.update(type="monster", diet="草食", fullness=25, reserve=83)
         self.assertIn("草食 · 饱腹 25% · 储能 83%", target_lines(target, True)[1])
+        target.update(wild_meals=13, forage_stock=121, forage_limit=336, regrowing=2, regrown=10)
+        info = target_lines(target, True)[1]
+        self.assertIn("野采 13 次", info)
+        self.assertIn("本区草料 121/336 份", info)
+        self.assertIn("恢复中 2 格 · 已恢复 10 次", info)
 
 
 @unittest.skipIf(tk is None, "Tk is not installed")
