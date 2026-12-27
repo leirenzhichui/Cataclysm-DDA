@@ -7,6 +7,7 @@
 
 #include "activity_actor_definitions.h"
 #include "animal_needs.h"
+#include "animal_habitat.h"
 #include "avatar.h"
 #include "basecamp.h"
 #include "faction.h"
@@ -443,6 +444,165 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
     const ter_str_id grass( "t_grass" );
     const ter_str_id grazed( "t_grass_grazed" );
     const point_sm_ms pen( 3, 4 );
+    SECTION( "seasonal recovery follows elapsed time, not visits or season boundaries" ) {
+        const time_duration season = calendar::season_length();
+        for( int i = 0; i < 4; ++i ) {
+            CAPTURE( i );
+            const time_point start_of_season = calendar::turn_zero + season * i;
+            const int speed[] = { 15, 10, 6, 1 };
+            const int seconds = 7 * 86400 * 10 / speed[i];
+            // The default winter lasts 91 days. Skip the constant-rate
+            // assertion for custom seasons shorter than the recovery time.
+            if( seconds >= to_turns<int>( season ) ) {
+                continue;
+            }
+            sm.set_ter( pen, grass.id() );
+            REQUIRE( animal_habitat::graze( sm, start, start_of_season, false ) );
+            const time_point due = start_of_season + time_duration::from_seconds( seconds );
+            animal_habitat::grow( pos, sm, due - 1_seconds, false );
+            CHECK( sm.get_ter( pen ) == grazed );
+            animal_habitat::grow( pos, sm, due, false );
+            CHECK( sm.get_ter( pen ) == grass );
+            CHECK_FALSE( animal_habitat::pending( start ) );
+        }
+    }
+    SECTION( "the season boundary credits only the time actually spent in each season" ) {
+        const auto summer = calendar::turn_zero + calendar::season_length();
+        sm.set_ter( pen, grass.id() );
+        REQUIRE( animal_habitat::graze( sm, start, summer - 2_days, false ) );
+        // Two spring days earn three summer days' growth. Four more days are required.
+        animal_habitat::grow( pos, sm, summer + 4_days - 1_seconds, false );
+        REQUIRE( sm.get_ter( pen ) == grazed );
+        animal_habitat::grow( pos, sm, summer + 4_days, false );
+        CHECK( sm.get_ter( pen ) == grass );
+    }
+    SECTION( "blood does not cancel regrowth but fire does" ) {
+        sm.set_ter( pen, grass.id() );
+        REQUIRE( animal_habitat::graze( sm, start, began, false ) );
+        sm.get_field( pen ).add_field( fd_blood, 1 );
+        animal_habitat::grow( pos, sm, began + 90_days, false );
+        CHECK( sm.get_ter( pen ) == grass );
+        REQUIRE( animal_habitat::graze( sm, start, began + 90_days, false ) );
+        sm.get_field( pen ).add_field( fd_fire, 1 );
+        animal_habitat::grow( pos, sm, began + 180_days, false );
+        CHECK( sm.get_ter( pen ) == grazed );
+        CHECK_FALSE( animal_habitat::pending( start ) );
+    }
+    SECTION( "original grass height returns after a save and never replaces a building" ) {
+        const ter_str_id tall( "t_grass_tall" );
+        sm.set_ter( pen, tall.id() );
+        for( int i = 0; i < 3; ++i ) {
+            REQUIRE( animal_habitat::graze( sm, start, began, false ) );
+        }
+        CHECK( sm.get_ter( pen ) == grazed );
+        animal_habitat::grow( pos, sm, began + 2_days, false );
+        std::stringstream saved;
+        JsonOut writer( saved );
+        offscreen::save( writer );
+        offscreen::load( json_loader::from_string( saved.str() ).get_object() );
+        REQUIRE( animal_habitat::pending( start ) );
+        animal_habitat::grow( pos, sm, began + 365_days, false );
+        CHECK( sm.get_ter( pen ) == tall );
+        CHECK( animal_habitat::inspect( pos ).restored == 1 );
+        REQUIRE( animal_habitat::graze( sm, start, began + 365_days, false ) );
+        sm.set_ter( pen, floor_wood.id() );
+        animal_habitat::grow( pos, sm, began + 7300_days, false );
+        CHECK( sm.get_ter( pen ) == floor_wood );
+        CHECK_FALSE( animal_habitat::pending( start ) );
+    }
+    SECTION( "wild rabbits share one finite range, a pen and a pet cannot use it" ) {
+        const auto tile = project_to<coords::omt>( pos );
+        const auto old = overmap_buffer.ter( tile );
+        on_out_of_scope restore_tile( [&]() {
+            overmap_buffer.ter_set( tile, old );
+        } );
+        overmap_buffer.ter_set( tile, oter_str_id( "field" ).id() );
+        sm.set_all_ter( grass.id() );
+        monster &wild = place( "mon_wild_rabbit", 0 );
+        monster &second = place( "mon_wild_rabbit", 2 );
+        REQUIRE( animal_habitat::open_range( wild, sm ) );
+        REQUIRE( animal_habitat::feed( wild, sm, began, false ) );
+        REQUIRE( animal_habitat::feed( second, sm, began, false ) );
+        auto area = animal_habitat::inspect( pos );
+        REQUIRE( area.limit == 336 );
+        CHECK( area.portions == area.limit - 2 );
+        std::stringstream saved;
+        JsonOut writer( saved );
+        offscreen::save( writer );
+        offscreen::load( json_loader::from_string( saved.str() ).get_object() );
+        CHECK( animal_habitat::inspect( pos ).portions == area.limit - 2 );
+        second.friendly = -1;
+        CHECK_FALSE( animal_habitat::feed( second, sm, began, false ) );
+        int remaining = area.limit - 2;
+        while( remaining && animal_habitat::feed( wild, sm, began, false ) ) {
+            --remaining;
+        }
+        CHECK_FALSE( animal_habitat::feed( wild, sm, began, false ) );
+        const auto low = animal_habitat::inspect( pos );
+        CHECK( low.portions == remaining );
+        CHECK( low.portions <= low.winter_store + 1 );
+        animal_habitat::grow( pos, sm, began + 1_days, false );
+        CHECK( animal_habitat::inspect( pos ).portions <= remaining + 6 );
+        sm.set_ter( pen, dirt.id() );
+        for( const point &d : { point::north, point::south, point::east, point::west } ) {
+            sm.set_ter( pen + d, solid.id() );
+        }
+        CHECK_FALSE( animal_habitat::open_range( wild, sm ) );
+        advance( 10_days );
+        CHECK( wild.is_dead() );
+        CHECK( offscreen::death_time( wild ) == began + 4_days );
+        CHECK( animal_needs::natural_meals( wild ) == 0 );
+    }
+    SECTION( "high stocking density cannot strip a natural field" ) {
+        const auto tile = project_to<coords::omt>( pos );
+        const auto old = overmap_buffer.ter( tile );
+        on_out_of_scope restore_tile( [&]() {
+            overmap_buffer.ter_set( tile, old );
+        } );
+        overmap_buffer.ter_set( tile, oter_str_id( "field" ).id() );
+        sm.set_all_ter( grass.id() );
+        for( int i = 0; i < 6; ++i ) {
+            place( "mon_wild_rabbit", i );
+        }
+        advance( 30_days );
+        const auto after_month = animal_habitat::inspect( pos );
+        REQUIRE( after_month.meals > 0 );
+        CHECK( after_month.portions < after_month.limit );
+        CHECK( after_month.recovering <= 8 );
+        advance( 335_days );
+        int short_grass = 0;
+        for( int y = 0; y < SEEY; ++y ) {
+            for( int x = 0; x < SEEX; ++x ) {
+                short_grass += sm.get_ter( point_sm_ms( x, y ) ) == grazed ? 1 : 0;
+            }
+        }
+        int alive = 0;
+        for( const auto &entry : om.monster_map ) {
+            alive += entry.second.is_dead() ? 0 : 1;
+        }
+        CAPTURE( alive, short_grass );
+        CHECK( short_grass <= 8 );
+        CHECK( alive < 6 );
+        CHECK( alive > 0 );
+    }
+    SECTION( "a wild grazer can overwinter in an open field for twenty years" ) {
+        const auto tile = project_to<coords::omt>( pos );
+        const auto old = overmap_buffer.ter( tile );
+        on_out_of_scope restore_tile( [&]() {
+            overmap_buffer.ter_set( tile, old );
+        } );
+        overmap_buffer.ter_set( tile, oter_str_id( "field" ).id() );
+        sm.set_all_ter( grass.id() );
+        monster &wild = place( "mon_wild_rabbit", 0 );
+        advance( 7300_days );
+        REQUIRE_FALSE( wild.is_dead() );
+        CHECK( animal_needs::natural_meals( wild ) == 14600 );
+        const auto area = animal_habitat::inspect( pos );
+        CHECK( area.meals == 14600 );
+        CHECK( area.recovering <= 4 );
+        CHECK( area.restored > 0 );
+        CHECK( area.portions > 0 );
+    }
     SECTION( "typed animals only and no simulation when disabled" ) {
         monster &rabbit = place( "mon_rabbit", 0 );
         CHECK( inspect( rabbit ).kind == diet::herbivore );
