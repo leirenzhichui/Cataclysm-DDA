@@ -53,6 +53,19 @@ class ReportTests(unittest.TestCase):
             rows = list(csv.DictReader(f))
         self.assertEqual(rows[1]["交接编号"], "(4,3,0)/1")
 
+    def test_settlement_costs(self):
+        self.send("start", "据点", checks=["founded=1", "water_made=4", "boarded=1", "raid=1",
+                                         "population=1", "abandoned=1", "camp_kcal=690"])
+        for effect in ("founded", "boarded", "raid", "population", "abandoned"):
+            self.send("linked", "据点", effect=effect, occurred=self.turn)
+        for _ in range(2):
+            self.send("linked", "净水", effect="purified", used=2, occurred=self.turn)
+        self.send("linked", "领粮", effect="camp_meal", kcal=690, occurred=self.turn)
+        self.send("end")
+        self.assertIn("通过 7 项", self.pages()["测试报告"])
+        self.assertIn("净水产出 4 份", self.pages()["后台模拟"])
+        self.assertIn("营地领粮 690 千卡", self.pages()["后台模拟"])
+
     def test_finite_water_and_resupply(self):
         self.send("start", "找水", checks=["supply_search=1", "water_used=3", "drink_source=2"])
         self.send("linked", "寻找补给", effect="supply_search", actor="n7", occurred=self.turn)

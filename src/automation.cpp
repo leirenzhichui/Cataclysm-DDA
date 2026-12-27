@@ -823,17 +823,19 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         const std::string mode = obj.get_string( "mode", "" );
         if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ||
             ( mode != "gunfire" && mode != "fire" && mode != "duel" && mode != "monsters" &&
-              mode != "home" && mode != "survival" && mode != "resupply" ) || get_avatar().posz() != 0 ) {
+              mode != "home" && mode != "survival" && mode != "resupply" &&
+              mode != "settlement" ) || get_avatar().posz() != 0 ) {
             respond( id, paused ? "paused" : "wrong_context", &ctxt );
             return nullptr;
         }
         const bool armed = mode == "gunfire";
         const bool duel = mode == "duel";
         const bool monsters = mode == "monsters";
+        const bool settlement = mode == "settlement";
         const bool resupply = mode == "resupply";
         const bool home = mode == "home" || mode == "survival" || resupply;
         const bool room = mode == "fire" || home;
-        const int distance = armed ? 9 : room ? 2 : 3;
+        const int distance = settlement ? 1 : armed ? 9 : room ? 2 : 3;
         map &here = get_map();
         const auto center = get_avatar().pos_abs();
         const auto free_ground = [&]( const tripoint_abs_ms &pos ) {
@@ -857,7 +859,11 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
                 for( int n = 0; n <= 24; ++n ) {
                     const int dx = n <= 12 ? n : 12 - n;
                     const auto pos = center + point( dx, dy );
-                    if( project_to<coords::sm>( pos ) == project_to<coords::sm>( pos + point( distance, 0 ) ) ) {
+                    const auto key = project_to<coords::sm>( pos );
+                    if( settlement ? key != project_to<coords::sm>( pos + point::east ) ||
+                        key != project_to<coords::sm>( pos + point::north ) ||
+                        !free_ground( pos + point::north ) :
+                        key == project_to<coords::sm>( pos + point( distance, 0 ) ) ) {
                         continue;
                     }
                     bool ok = !resupply || ( free_ground( pos + point( 23, 0 ) ) &&
@@ -900,7 +906,32 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             }
             return person;
         };
-        if( monsters ) {
+        if( settlement ) {
+            auto worker = survivor( site, "周宁", "no_faction", false );
+            auto partner = survivor( far_pos, "苏禾", "no_faction", false );
+            item water( itype_id( "water" ), calendar::turn, 2 );
+            if( !partner->wear_item( item( itype_id( "backpack" ) ), false ) ||
+                !partner->try_add( water.in_its_container(), nullptr, nullptr, false ) ||
+                !partner->try_add( item( itype_id( "pur_tablets" ), calendar::turn, 1 ), nullptr, nullptr, false ) ) {
+                respond( id, "unavailable", &ctxt );
+                return nullptr;
+            }
+            for( npc *resident : { worker.get(), partner.get() } ) {
+                resident->set_thirst( 0 );
+                resident->set_hunger( 0 );
+                resident->set_sleepiness( 0 );
+                here.ter_set( here.get_bub( resident->pos_abs() ), ter_str_id( "t_floor" ).id() );
+            }
+            here.ter_set( here.get_bub( site + point::north ), ter_str_id( "t_window_empty" ).id() );
+            for( int i = 0; i < 6; ++i ) {
+                item part( itype_id( i < 4 ? "2x4" : i == 4 ? "hammer" : "nail" ),
+                           calendar::turn, i == 5 ? 11 : 1 );
+                offscreen::history::mark_food( part, site, i );
+                here.add_item( here.get_bub( site ), part );
+            }
+            overmap_buffer.insert_npc( worker );
+            overmap_buffer.insert_npc( partner );
+        } else if( monsters ) {
             monster *first = g->place_critter_at( mtype_id( "mon_zombie" ), here.get_bub( site ) );
             monster *second = first ? g->place_critter_at( mtype_id( "mon_triffid" ),
                               here.get_bub( far_pos ) ) : nullptr;
@@ -996,6 +1027,9 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         out.member( monsters ? "monster" : "npc", site );
         out.member( "near", near_pos );
         out.member( "far", far_pos );
+        if( settlement ) {
+            out.member( "window", site + point::north );
+        }
         if( resupply ) {
             out.member( "source", site + point( 24, 0 ) );
         }
