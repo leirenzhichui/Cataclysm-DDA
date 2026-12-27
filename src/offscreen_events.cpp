@@ -128,6 +128,18 @@ clock &progress( const tripoint_abs_sm &pos, time_point from )
     return c;
 }
 
+bool responding_to( const tripoint_abs_sm &pos, const tripoint_abs_ms &source )
+{
+    const auto found = world.clocks.find( pos );
+    if( found == world.clocks.end() ) {
+        return false;
+    }
+    const auto &actions = found->second.actions;
+    return std::any_of( actions.begin(), actions.end(), [&]( const auto &entry ) {
+        return entry.second.kind == tactic::investigate && entry.second.target_pos == source;
+    } );
+}
+
 void release( const tripoint_abs_sm &pos )
 {
     if( world.clocks.count( pos ) ) {
@@ -244,7 +256,7 @@ void load( const JsonObject &obj )
                 continue; // An older record without positions cannot establish continued contact.
             }
             const int kind = a.get_int( 4 );
-            if( kind < 0 || kind > static_cast<int>( tactic::pursue ) ) {
+            if( kind < 0 || kind > static_cast<int>( tactic::shelter ) ) {
                 continue;
             }
             auto &state = c.actions[a.get_string( 0 )];

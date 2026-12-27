@@ -2809,6 +2809,18 @@ void options_manager::add_options_world_default()
              to_translation( "Continue simplified movement, combat and fire spread outside the reality bubble.  Creatures may die and buildings may burn while you are away." ),
              true
            );
+        add( "OFFSCREEN_GUNFIRE", page_id, to_translation( "Investigate distant gunfire" ),
+             to_translation( "Nearby hostile monsters can walk toward shots fired outside the reality bubble." ),
+             true
+           );
+        add( "OFFSCREEN_HORDE_SOUND", page_id, to_translation( "Alert wandering hordes to distant shots" ),
+             to_translation( "Recent loud gunfire can redirect existing wandering hordes." ),
+             true
+           );
+        add( "OFFSCREEN_ESCAPE", page_id, to_translation( "Seek shelter outside the reality bubble" ),
+             to_translation( "Mobile NPCs can flee nearby fires and seek accessible rooms after escaping danger." ),
+             true
+           );
         add( "OFFSCREEN_EVACUATION", page_id, to_translation( "Simulate town evacuations" ),
              to_translation( "Apply one historical evacuation per town on first contact.  Requires distant area simulation." ),
              true

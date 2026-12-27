@@ -17,7 +17,7 @@ class item;
 namespace offscreen
 {
 // Only progress is stored here. Health, inventory and positions stay on the real creatures.
-enum class tactic : int { approach, melee, shoot, retreat, pursue };
+enum class tactic : int { approach, melee, shoot, retreat, pursue, investigate, evacuate, shelter };
 
 struct action {
     std::string target;
@@ -39,6 +39,7 @@ struct clock {
 };
 
 clock &progress( const tripoint_abs_sm &pos, time_point from );
+bool responding_to( const tripoint_abs_sm &pos, const tripoint_abs_ms &source );
 void release( const tripoint_abs_sm &pos );
 void discard( const tripoint_abs_sm &pos );
 void sync_option();

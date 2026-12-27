@@ -24,7 +24,7 @@ void combat( const Creature &attacker, const Creature &victim, int damage,
              const std::string &event = {}, int occurred = -1, int round = 0, bool catch_up = false,
              int spent = 0, int ammo = -1 );
 void travel( const Creature &who, const tripoint_abs_ms &from, const tripoint_abs_ms &to,
-             int occurred, bool fleeing );
+             int occurred, bool fleeing, const std::string &stage = {} );
 void death( const Creature &who );
 void escaped( const Creature &who, int occurred );
 void remains( const Creature &who, const item &body );

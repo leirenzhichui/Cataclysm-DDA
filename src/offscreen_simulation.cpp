@@ -26,6 +26,7 @@
 #include "game.h"
 #include "item.h"
 #include "item_location.h"
+#include "json.h"
 #include "line.h"
 #include "map.h"
 #include "map_scale_constants.h"
@@ -47,6 +48,7 @@
 #include "player_activity.h"
 #include "point.h"
 #include "submap.h"
+#include "trap.h"
 #include "type_id.h"
 
 bool offscreen_timed_work( const npc &worker )
@@ -63,6 +65,10 @@ namespace
 {
 using offscreen::tactic;
 constexpr int sight = 6;
+constexpr int hearing = 14;
+constexpr int refuge_range = 10;
+const ter_str_id closed_door( "t_door_c" );
+const ter_str_id opened_door( "t_door_o" );
 constexpr int near_range = 500;
 constexpr int regional_range = 2000;
 constexpr int work_budget = 64;
@@ -312,6 +318,8 @@ struct encounter {
     std::map<tripoint_abs_sm, area_state> areas;
     std::vector<participant> units;
     std::set<tripoint_abs_ms> occupied;
+    bool noise = get_option<bool>( "OFFSCREEN_GUNFIRE" );
+    bool escape = get_option<bool>( "OFFSCREEN_ESCAPE" );
 };
 
 int separation( const tripoint_abs_ms &a, const tripoint_abs_ms &b )
@@ -381,15 +389,50 @@ void gather( encounter &batch, overmap &om, const tripoint_om_sm &key, submap &s
     }
 }
 
+item *loaded_gun( npc &who, int range );
+
 void include_neighbors( overmapbuffer &buffer, encounter &batch, time_point until )
 {
+    // A fire may be scheduled before the civilian across the boundary.
+    // Gather them before burning so both orders see the same initial danger.
+    if( batch.escape && !batch.areas.empty() ) {
+        const auto &initial = *batch.areas.begin();
+        const auto origin = project_to<coords::ms>( initial.first );
+        for( const auto &fire : fires_in( *initial.second.sm ) ) {
+            for( const auto &dir : directions ) {
+                const auto tile = origin + fire.raw() + dir;
+                const auto dest = project_to<coords::sm>( tile );
+                if( batch.areas.count( dest ) ) {
+                    continue;
+                }
+                point_abs_om region;
+                tripoint_om_sm key;
+                std::tie( region, key ) = project_remain<coords::om>( dest );
+                overmap *om = buffer.get_existing( region );
+                if( !om || !om->offscreen_updates.count( key ) || om->offscreen_updates.at( key ) >= until ) {
+                    continue;
+                }
+                const auto &npcs = om->get_npcs();
+                if( std::any_of( npcs.begin(), npcs.end(), [&]( const auto &n ) {
+                    return n && !n->is_active() && !n->is_dead() && n->pos_abs() == tile;
+                } ) ) {
+                    if( submap *other = MAPBUFFER.lookup_submap( dest ) ) {
+                        gather( batch, *om, key, *other, om->offscreen_updates.at( key ), until );
+                    }
+                }
+            }
+        }
+    }
     // Only extend contact range for encounters involving a human.
     // An index is used because gather can grow the vector.
     for( size_t i = 0; i < batch.units.size(); ++i ) {
         const tripoint_abs_ms p = batch.units[i].unit.creature().pos_abs();
         const bool human = batch.units[i].unit.person != nullptr;
-        const auto first = project_to<coords::sm>( p - point( sight, sight ) );
-        const auto last = project_to<coords::sm>( p + point( sight, sight ) );
+        const bool shooter = batch.noise && human && loaded_gun( *batch.units[i].unit.person, 1 );
+        const bool listener = batch.noise && !human && batch.units[i].unit.mon->can_hear();
+        const int radius = ( human && batch.noise ) || listener ? hearing : sight;
+        const auto first = project_to<coords::sm>( p - point( radius, radius ) );
+        const auto last = project_to<coords::sm>( p + point( radius, radius ) );
         for( int x = first.x(); x <= last.x(); ++x ) {
             for( int y = first.y(); y <= last.y(); ++y ) {
                 const tripoint_abs_sm dest( x, y, p.z() );
@@ -407,16 +450,27 @@ void include_neighbors( overmapbuffer &buffer, encounter &batch, time_point unti
                 if( pending == om->offscreen_updates.end() || pending->second >= until ) {
                     continue;
                 }
+                // The last shot may have emptied the gun. A trip already
+                // underway still links the two areas on the next update.
+                const int reach = shooter || ( human && batch.noise && offscreen::responding_to( dest, p ) ) ?
+                                  hearing : sight;
                 const auto range = om->monster_map.equal_range( key );
                 const auto &npcs = om->get_npcs();
                 if( !std::any_of( range.first, range.second, [&]( const auto &m ) {
-                    return !m.second.is_dead() && ( human ? separation( p, m.second.pos_abs() ) <= sight :
+                    return !m.second.is_dead() && ( human ? separation( p, m.second.pos_abs() ) <= reach :
                                                    adjacent( p, m.second.pos_abs() ) );
                 } ) && !std::any_of( npcs.begin(), npcs.end(), [&]( const auto &n ) {
                     return n && n->pos_abs_sm() == dest && !n->is_active() && !n->is_dead() &&
-                           separation( p, n->pos_abs() ) <= sight;
+                           ( separation( p, n->pos_abs() ) <= sight ||
+                             ( listener && separation( p, n->pos_abs() ) <= hearing &&
+                               ( loaded_gun( *n, 1 ) || offscreen::responding_to( project_to<coords::sm>( p ),
+                                       n->pos_abs() ) ) ) );
                 } ) ) {
-                    continue;
+                    // Include an adjacent tracked fire even if this tile has no occupants.
+                    const submap *nearby = human && batch.escape ? MAPBUFFER.lookup_submap( dest ) : nullptr;
+                    if( !nearby || !nearby->field_count || fires_in( *nearby ).empty() ) {
+                        continue;
+                    }
                 }
                 if( submap *other = MAPBUFFER.lookup_submap( dest ) ) {
                     gather( batch, *om, key, *other, pending->second, until );
@@ -470,6 +524,7 @@ struct intent {
     participant *target = nullptr;
     offscreen::action *action = nullptr;
     bool work = false;
+    bool hold = false;
 };
 
 bool available( const participant &p, int at, transfers *edges )
@@ -535,7 +590,8 @@ bool occupied_at( const overmap &om, const tripoint_om_sm &key, const tripoint_a
 
 // A crossing is allowed into an existing, unoccupied neighboring submap.
 // Do not claim a live area or silently advance an unrelated pending event.
-bool passable( const encounter &batch, const tripoint_abs_ms &to, bool background )
+bool passable( const encounter &batch, const tripoint_abs_ms &to, bool background,
+               bool doors = false )
 {
     if( batch.occupied.count( to ) ) {
         return false;
@@ -562,7 +618,11 @@ bool passable( const encounter &batch, const tripoint_abs_ms &to, bool backgroun
     } else {
         sm = area->second.sm;
     }
-    return sm->vehicles.empty() && can_enter( *sm, offset( to ) );
+    const auto pt = offset( to );
+    const bool simple_door = doors && sm->get_ter( pt ) == closed_door.id() &&
+                             sm->get_furn( pt ) == furn_str_id::NULL_ID().id() &&
+                             sm->get_field( pt ).field_count() == 0;
+    return sm->vehicles.empty() && ( can_enter( *sm, pt ) || simple_door );
 }
 
 // Compare the same set of hostile actors for every possible exit. A strictly
@@ -613,11 +673,107 @@ tripoint_abs_ms next_step( const participant &p, const participant &target, cons
     return result;
 }
 
-void step( participant &p, const participant &target, encounter &batch, bool fleeing,
-           transfers *edges, time_point when )
+void linked_event( const std::string &kind, const std::string &text, const tripoint_abs_ms &pos,
+                   const tripoint_abs_ms &goal, int when, const std::string &id )
+{
+    if( automation::telemetry::recording() ) {
+        automation::telemetry::emit( "linked", text + " " + pos.to_string() + " → " + goal.to_string(),
+        [&]( JsonOut &out ) {
+            out.member( "effect", kind );
+            out.member( "occurred", when );
+            out.member( "actor", id );
+            out.member( "from", pos );
+            out.member( "to", goal );
+        } );
+    }
+}
+
+bool danger_at( const encounter &batch, const tripoint_abs_ms &p, int at )
+{
+    const auto found = batch.areas.find( project_to<coords::sm>( p ) );
+    if( found == batch.areas.end() || found->second.start > at ) {
+        return false;
+    }
+    const submap &sm = *found->second.sm;
+    return sm.field_count && sm.get_field( offset( p ) ).find_field( fd_fire ) &&
+           !protected_tile( sm, offset( p ) );
+}
+
+bool exposed( const encounter &batch, const tripoint_abs_ms &p, int at )
+{
+    return danger_at( batch, p, at ) || std::any_of( directions.begin(), directions.end(),
+    [&]( const point &dir ) {
+        return danger_at( batch, p + dir, at );
+    } );
+}
+
+bool refuge( const tripoint_abs_ms &p )
+{
+    const submap *sm = MAPBUFFER.lookup_submap( project_to<coords::sm>( p ) );
+    if( !sm || !can_enter( *sm, offset( p ) ) ) {
+        return false;
+    }
+    const auto t = sm->get_ter( offset( p ) );
+    return t != opened_door.id() && t->has_flag( ter_furn_flag::TFLAG_INDOORS );
+}
+
+// Search only known squares. Return one step and recheck at its deadline;
+// intervening fire, creatures and doors can invalidate a previously good path.
+tripoint_abs_ms route_step( const participant &p, const encounter &batch, int at, bool background,
+                            const tripoint_abs_ms &goal, int limit )
+{
+    const bool fleeing = p.unit.person != nullptr;
+    const auto start = p.unit.creature().pos_abs();
+    struct node {
+        tripoint_abs_ms pos;
+        tripoint_abs_ms first;
+        int depth;
+    };
+    std::vector<node> queue{ { start, start, 0 } };
+    std::set<tripoint_abs_ms> seen{ start };
+    auto fallback = start;
+    for( size_t i = 0; i < queue.size(); ++i ) {
+        const node cur = queue[i];
+        if( !fleeing && ( cur.pos == goal || contact( cur.pos, goal ) ) ) {
+            return cur.first;
+        }
+        if( fleeing && cur.depth && !exposed( batch, cur.pos, at ) ) {
+            if( refuge( cur.pos ) ) {
+                return cur.first;
+            }
+            if( fallback == start && exposed( batch, start, at ) ) {
+                fallback = cur.first;
+            }
+        }
+        if( cur.depth >= limit ) {
+            continue;
+        }
+        for( const auto &dir : directions ) {
+            const auto next = cur.pos + dir;
+            if( !seen.insert( next ).second ||
+                ( !fleeing && distance_xy( next, goal ) + cur.depth > limit ) ) {
+                continue;
+            }
+            const auto area = batch.areas.find( project_to<coords::sm>( next ) );
+            if( ( area != batch.areas.end() && area->second.start > at ) ||
+                !passable( batch, next, background, fleeing ) ) {
+                continue;
+            }
+            const submap *sm = MAPBUFFER.lookup_submap( project_to<coords::sm>( next ) );
+            if( !sm || sm->get_trap( offset( next ) ) != tr_null ||
+                sm->get_field( offset( next ) ).field_count() ) {
+                continue;
+            }
+            queue.push_back( { next, cur.depth ? cur.first : next, cur.depth + 1 } );
+        }
+    }
+    return fallback;
+}
+
+void relocate_actor( participant &p, const tripoint_abs_ms &to, encounter &batch,
+                     bool fleeing, time_point when, const std::string &stage = {} )
 {
     const auto from = p.unit.creature().pos_abs();
-    const auto to = next_step( p, target, batch, fleeing, to_turns<int>( when - batch.until ), edges );
     if( to == from ) {
         return;
     }
@@ -640,8 +796,57 @@ void step( participant &p, const participant &target, encounter &batch, bool fle
         p.area = &found->second;
         ++( p.unit.mon ? p.area->monsters : p.area->people );
     }
+    if( fleeing && p.area->sm->get_ter( offset( to ) ) == closed_door.id() ) {
+        p.area->sm->set_ter( offset( to ), opened_door.id() );
+        linked_event( "doors", "逃生时打开普通木门", from, to, to_turn<int>( when ), p.id );
+    }
     p.unit.move( to );
-    automation::tracking::travel( p.unit.creature(), from, to, to_turn<int>( when ), fleeing );
+    if( !stage.empty() ) {
+        linked_event( stage, fleeing ? "避险移动" : "向枪声移动", from, to, to_turn<int>( when ), p.id );
+    }
+    automation::tracking::travel( p.unit.creature(), from, to, to_turn<int>( when ), fleeing,
+                                  stage == "investigating" ? "循声" : stage == "evacuating" ? "避险" : "" );
+}
+
+bool independent( tactic kind )
+{
+    return kind == tactic::investigate || kind == tactic::evacuate || kind == tactic::shelter;
+}
+
+intent seek_safety( participant &p, encounter &batch, int at, int now, transfers *edges,
+                    bool in_fire )
+{
+    const auto pos = p.unit.creature().pos_abs();
+    auto &actions = p.area->clock->actions;
+    auto &state = actions[p.id];
+    if( !in_fire && refuge( pos ) ) {
+        if( state.kind != tactic::shelter ) {
+            linked_event( "sheltered", "幸存者进入室内避险", pos, pos, now + at, p.id );
+            state = { p.id, 0, 0, tactic::shelter, now + at, pos, pos, 30, {} };
+        }
+        return { nullptr, nullptr, false, true };
+    }
+    const bool blocked = state.kind == tactic::evacuate && state.attacker_pos == state.target_pos;
+    const int taken = state.kind == tactic::evacuate ? state.round : 0;
+    const auto next = route_step( p, batch, at, edges != nullptr, pos, refuge_range - taken );
+    if( next == pos ) {
+        if( in_fire && !blocked ) {
+            linked_event( "blocked", "火场暂无安全通路", pos, pos, now + at, p.id );
+        }
+        if( in_fire ) {
+            state = { p.id, 0, 0, tactic::evacuate, now + at, pos, pos, 30, {} };
+        } else {
+            actions.erase( p.id );
+        }
+        return { nullptr, nullptr, false, in_fire };
+    }
+    if( state.kind != tactic::evacuate || state.attacker_pos != pos || blocked ) {
+        const int duration = std::clamp( 300 / std::max( 1, p.unit.person->get_speed() ), 2, 15 );
+        state = { p.id, 0, taken, tactic::evacuate, now + at, pos, next, duration, {} };
+        linked_event( "escape", in_fire ? "发现明火，开始避险" : "脱离交战，寻找邻屋", pos, next,
+                      now + at, p.id );
+    }
+    return { nullptr, &state };
 }
 
 intent prepare( participant &p, encounter &batch, int at, int now, transfers *edges,
@@ -682,13 +887,32 @@ intent prepare( participant &p, encounter &batch, int at, int now, transfers *ed
         }
     }
     auto &actions = p.area->clock->actions;
+    auto old = actions.find( p.id );
+    const bool mobile = batch.escape && a.person && a.mobile();
+    if( mobile && exposed( batch, pos, at ) ) {
+        return seek_safety( p, batch, at, now, edges, true );
+    }
     if( !target ) {
-        const auto old = actions.find( p.id );
+        if( old != actions.end() && old->second.kind == tactic::investigate && batch.noise &&
+            a.mon && a.mobile() && a.mon->can_hear() && old->second.round < hearing &&
+            old->second.attacker_pos == pos && old->second.target_pos.z() == pos.z() &&
+            separation( pos, old->second.target_pos ) <= hearing ) {
+            return { nullptr, &old->second };
+        }
         if( old != actions.end() && old->second.kind == tactic::retreat ) {
             automation::tracking::escaped( a.creature(), now + at );
         }
+        if( mobile && old != actions.end() &&
+            ( old->second.kind == tactic::retreat || old->second.kind == tactic::evacuate ||
+              old->second.kind == tactic::shelter ) ) {
+            return seek_safety( p, batch, at, now, edges, false );
+        }
         actions.erase( p.id );
         return { nullptr, nullptr, a.person && offscreen_timed_work( *a.person ) };
+    }
+    if( old != actions.end() && old->second.kind == tactic::investigate ) {
+        linked_event( "contacts", "循声途中发现敌人，转入交战", pos, target->unit.creature().pos_abs(),
+                      now + at, p.id );
     }
     const auto dest = target->unit.creature().pos_abs();
     auto &state = actions[p.id];
@@ -740,8 +964,64 @@ intent prepare( participant &p, encounter &batch, int at, int now, transfers *ed
     return { target, &state, false };
 }
 
+// Only point existing nearby hordes at recent shots. Their normal movement
+// and arrival code retains ownership of every member.
+void alert_hordes( const tripoint_abs_ms &source, int volume, int when, const std::string &id )
+{
+    if( source.z() != 0 || volume < 60 || to_turn<int>( calendar::turn ) - when > 300 ||
+        !get_option<bool>( "WANDER_SPAWNS" ) || !get_option<bool>( "OFFSCREEN_HORDE_SOUND" ) ) {
+        return;
+    }
+    const auto center = project_to<coords::sm>( source );
+    const int radius = std::min( 6, volume / SEEX );
+    for( int x = -radius; x <= radius; ++x ) {
+        for( int y = -radius; y <= radius; ++y ) {
+            const auto dest = center + point( x, y );
+            const int distance = std::abs( x ) + std::abs( y );
+            if( distance > radius || distance == 0 ) {
+                continue;
+            }
+            const int interest = std::min( 100, 30 + ( radius - distance ) * 12 );
+            for( mongroup *group : overmap_buffer.groups_at( dest ) ) {
+                if( group->horde && !group->dying && group->interest < interest &&
+                    group->behaviour != mongroup::horde_behaviour::nemesis ) {
+                    group->set_target( center.xy() );
+                    group->set_interest( interest );
+                    linked_event( "hordes", "尸潮转向枪声", project_to<coords::ms>( dest ), source, when, id );
+                }
+            }
+        }
+    }
+}
+
+void shot_noise( encounter &batch, const participant &shooter, int volume, int at, int when,
+                 transfers *edges )
+{
+    const auto source = shooter.unit.creature().pos_abs();
+    alert_hordes( source, volume, when, shooter.id );
+    if( !batch.noise || volume <= 0 ) {
+        return;
+    }
+    const int reach = std::min( hearing, volume );
+    for( participant &p : batch.units ) {
+        const actor &a = p.unit;
+        if( !a.mon || !available( p, at, edges ) || !a.mobile() || !a.mon->can_hear() ||
+            !a.hostile( shooter.unit ) || p.area->clock->actions.count( p.id ) ) {
+            continue;
+        }
+        const auto pos = a.creature().pos_abs();
+        if( distance_xy( pos, source ) > reach ||
+            route_step( p, batch, at, edges != nullptr, source, reach ) == pos ) {
+            continue;
+        }
+        const int seconds = std::clamp( 360 / std::max( 1, a.mon->get_speed() ), 2, 20 );
+        p.area->clock->actions[p.id] = { p.id, 0, 0, tactic::investigate, when, pos, source, seconds, {} };
+        linked_event( "listeners", "敌对怪物听到枪声，前往声源", pos, source, when, p.id );
+    }
+}
+
 int strike( participant &p, participant &target, const offscreen::action &state,
-            int when, bool catch_up )
+            int when, bool catch_up, int &noise )
 {
     const actor &a = p.unit;
     Creature &victim = target.unit.creature();
@@ -763,10 +1043,12 @@ int strike( participant &p, participant &target, const offscreen::action &state,
         const int chance = std::clamp( 87 + 4 * skill - range * 5 -
                                        ( who.get_sleepiness() > 300 ? 15 : 0 ), 15, 98 );
         amount = std::max( 1, static_cast<int>( gun->gun_damage().total_damage() ) );
+        const int volume = gun->gun_noise().volume;
         spent = gun->ammo_consume( rounds, who.pos_bub(), &who );
         if( spent != rounds ) {
             return 0;
         }
+        noise = volume;
         left = gun->ammo_remaining();
         if( roll_percent( p.id, state, 43 ) >= chance ) {
             amount = 0;
@@ -802,6 +1084,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
     }
     std::vector<intent> plans( batch.units.size() );
     std::vector<int> damage( batch.units.size() );
+    std::vector<int> noises( batch.units.size() );
     int idle_steps = 0;
     int quiet_steps = 0;
     while( at < 0 ) {
@@ -834,6 +1117,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         // Reserve all hits before changing anyone's health. A mutual lethal
         // hit is independent of map order and unordered monster buckets.
+        std::fill( noises.begin(), noises.end(), 0 );
         std::fill( damage.begin(), damage.end(), 0 );
         for( size_t i = 0; i < plans.size(); ++i ) {
             participant &p = batch.units[i];
@@ -862,7 +1146,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             if( state.seconds == state.duration &&
                 ( state.kind == tactic::melee || state.kind == tactic::shoot ) ) {
                 damage[plan.target - batch.units.data()] += strike( p, *plan.target, state,
-                        now + at + dt, !edges );
+                        now + at + dt, !edges, noises[i] );
             }
         }
         ++quiet_steps;
@@ -880,7 +1164,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         for( size_t i = 0; i < plans.size(); ++i ) {
             participant &p = batch.units[i];
             const intent &plan = plans[i];
-            if( !available( p, at, edges ) || plan.work ||
+            if( !available( p, at, edges ) || plan.work || plan.hold ||
                 ( p.unit.person && p.unit.person->in_sleep_state() ) ) {
                 continue;
             }
@@ -891,13 +1175,39 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                 plan.action->seconds = 0;
                 ++plan.action->round;
                 if( plan.action->kind == tactic::melee || plan.action->kind == tactic::shoot ||
-                    !plan.target->unit.alive() ) {
+                    ( plan.target && !plan.target->unit.alive() ) ) {
                     continue;
                 }
-                if( p.unit.person || plan.target->unit.person ) {
+                if( !plan.target || p.unit.person || plan.target->unit.person ) {
                     area_state *old = p.area;
-                    step( p, *plan.target, batch, plan.action->kind == tactic::retreat,
-                          edges, time_point( now + at + dt ) );
+                    const int end = at + dt;
+                    if( !plan.target ) {
+                        auto &action = *plan.action;
+                        const bool flee = action.kind == tactic::evacuate;
+                        const auto to = route_step( p, batch, end, edges != nullptr, action.target_pos,
+                                                   ( flee ? refuge_range : hearing ) - action.round + 1 );
+                        if( to == p.unit.creature().pos_abs() ) {
+                            if( !flee ) {
+                                linked_event( "stopped", "到达声源附近或通路中断", to, action.target_pos,
+                                              now + end, p.id );
+                            }
+                            old->clock->actions.erase( p.id );
+                            plans[i].action = nullptr;
+                            continue;
+                        }
+                        relocate_actor( p, to, batch, flee, time_point( now + end ),
+                                        flee ? "evacuating" : "investigating" );
+                        action.attacker_pos = to;
+                        if( flee && refuge( to ) && !exposed( batch, to, end ) ) {
+                            action.kind = tactic::shelter;
+                            action.target_pos = to;
+                            linked_event( "sheltered", "幸存者进入室内避险", to, to, now + end, p.id );
+                        }
+                    } else {
+                        const bool flee = plan.action->kind == tactic::retreat;
+                        const auto to = next_step( p, *plan.target, batch, flee, end, edges );
+                        relocate_actor( p, to, batch, flee, time_point( now + end ) );
+                    }
                     if( old != p.area ) {
                         p.area->clock->actions[p.id] = *plan.action;
                         old->clock->actions.erase( p.id );
@@ -916,6 +1226,13 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         for( const intent &plan : plans ) {
             if( plan.action && plan.action->kind == tactic::shoot ) {
                 plan.action->target_pos = plan.target->unit.creature().pos_abs();
+            }
+        }
+        // Issue a sound only after this interval's movement. No listener
+        // earns travel time before the shot, even when the shot misses.
+        for( size_t i = 0; i < noises.size(); ++i ) {
+            if( noises[i] > 0 ) {
+                shot_noise( batch, batch.units[i], noises[i], at + dt, now + at + dt, edges );
             }
         }
         bool walked = false;
@@ -989,6 +1306,7 @@ void simulate( overmapbuffer &buffer, overmap &om, const tripoint_om_sm &key, su
             const auto source = present.find( it->first );
             const auto target = present.find( it->second.target );
             if( source == present.end() || source->second->area != &area || target == present.end() ||
+                ( independent( it->second.kind ) && source != target ) ||
                 ( ( it->second.kind == tactic::melee || it->second.kind == tactic::shoot ) &&
                   ( it->second.attacker_pos != source->second->unit.creature().pos_abs() ||
                     it->second.target_pos != target->second->unit.creature().pos_abs() ) ) ) {

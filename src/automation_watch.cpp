@@ -539,12 +539,12 @@ void remains( const Creature &who, const item &body )
 }
 
 void travel( const Creature &who, const tripoint_abs_ms &from, const tripoint_abs_ms &to,
-             int occurred, bool fleeing )
+             int occurred, bool fleeing, const std::string &stage )
 {
     for( auto &[slot, t] : targets ) {
         if( matches_creature( who, t ) ) {
             t.dirty = true;
-            const std::string kind = fleeing ? "撤退" : "追击";
+            const std::string kind = !stage.empty() ? stage : fleeing ? "撤退" : "追击";
             telemetry::emit( "travel", "[" + slot + "] " + t.label + "  " + kind + " " +
                              from.to_string() + " → " + to.to_string(), [&]( JsonOut &out ) {
                 out.member( "slot", slot );
