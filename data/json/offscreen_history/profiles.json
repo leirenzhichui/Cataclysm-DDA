@@ -1,6 +1,22 @@
 [
   {
     "type": "offscreen_history_profile",
+    "id": "roadside_gas",
+    "base_profile": "grocery",
+    "terrain": [ "s_gas_1", "s_gas_rural", "s_gas_0_0", "s_gas_1_0", "s_gas_0_1", "s_gas_1_1" ],
+    "properties": { "resource_richness": 55, "human_activity": 0, "flammability": 80 },
+    "events": { "movement": false, "windows": false }
+  },
+  {
+    "type": "offscreen_history_profile",
+    "id": "roadside_farm",
+    "base_profile": "home",
+    "terrain": [ "farm_2", "farm_horse_house_1" ],
+    "properties": { "resource_richness": 45, "human_activity": 0, "flammability": 45 },
+    "events": { "movement": false, "windows": false }
+  },
+  {
+    "type": "offscreen_history_profile",
     "id": "home",
     "base_profile": "home",
     "terrain": [

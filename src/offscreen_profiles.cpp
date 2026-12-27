@@ -215,6 +215,11 @@ match classify( const oter_t &ot )
         ( m.method != "inherited" || ( inferred != r.base && inferred != "unknown" ) ) ) {
         m.guard = "override";
     }
+    if( m.method == "inherited" && r.source == "dda" &&
+        ( r.id == "roadside_gas" || r.id == "roadside_farm" ) && m.guard.empty() ) {
+        // Derived terrain includes quest farms, garages and roofs.
+        m.guard = "special";
+    }
     if( m.guard.empty() && ( r.read_only || r.base == "unknown" ||
                              ( !r.loot && !r.doors && !r.windows && !r.movement ) ) ) {
         m.guard = m.method == "unknown" ? "unknown" : "readonly";

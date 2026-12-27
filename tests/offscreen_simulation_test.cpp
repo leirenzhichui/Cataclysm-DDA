@@ -29,6 +29,7 @@
 #include "offscreen_events.h"
 #include "offscreen_history.h"
 #include "offscreen_region.h"
+#include "offscreen_region_events.h"
 #include "omdata.h"
 #include "options_helpers.h"
 #include "overmap.h"
@@ -939,6 +940,233 @@ TEST_CASE( "offscreen_contact_across_overmaps", "[offscreen][overmap]" )
     CHECK( second.monster_map.begin()->second.get_hp() == victim.get_hp() - 4 );
     offscreen::discard( from );
     offscreen::discard( to );
+}
+
+
+TEST_CASE( "offscreen_town_evacuation_budget", "[offscreen][history][evacuation]" )
+{
+    using namespace offscreen::evacuation;
+    const tile origin( 179, -1, 0 );
+    std::array<lane, 4> roads{};
+    const auto add = [&]( int direction, int steps, const std::string &name ) {
+        std::vector<tile> path;
+        for( int i = 1; i <= steps; ++i ) {
+            path.push_back( origin + point( direction == 1 ? i : -i, 0 ) );
+        }
+        const tile pos = path.back() + point::south;
+        roads[direction].targets.push_back( { pos, pos, name, path } );
+    };
+    add( 1, 1, "s_grocery" );
+    add( 1, 3, "house_01" );
+    add( 3, 1, "trailer_commercial_10" );
+    add( 3, 2, "s_gas_1" );
+    add( 3, 6, "farm_2" );
+    SECTION( "both roads open, two opportunities each" ) {
+        const wave w = allocate( origin, 3, roads );
+        REQUIRE( w.stops.size() == 4 );
+        CHECK( w.stops[0].minutes == 15 );
+        CHECK( w.stops[2].minutes == 40 );
+        CHECK( w.stops.back().terrain == "s_gas_1" );
+    }
+    SECTION( "broken bridge known in advance" ) {
+        roads[1] = lane{ {}, 0, true };
+        const wave w = allocate( origin, 3, roads );
+        REQUIRE( w.stops.size() == 3 );
+        CHECK( w.stops.back().terrain == "farm_2" );
+        CHECK( w.stops.back().minutes == 75 );
+        CHECK( w.blocked == 2 );
+        roads[3] = lane{ {}, 0, true };
+        CHECK( allocate( origin, 3, roads ).stops.empty() );
+    }
+    SECTION( "a return trip costs time and can miss the deadline" ) {
+        roads[1] = lane{ {}, 1, true };
+        const wave w = allocate( origin, 3, roads );
+        REQUIRE( w.stops.size() == 2 );
+        CHECK( w.stops.front().delay == 0 );
+        roads[3].targets.back().path.pop_back();
+        roads[3].targets.back().path.pop_back();
+        const wave nearer = allocate( origin, 3, roads );
+        REQUIRE( nearer.stops.size() == 3 );
+        CHECK( nearer.stops.back().delay == 20 );
+        CHECK( nearer.stops.back().minutes == 75 );
+        CHECK( w.late == 2 );
+        CHECK( w.stops.back().terrain == "s_gas_1" );
+    }
+    SECTION( "two approaches never reserve the same building twice" ) {
+        roads[1].targets = roads[3].targets;
+        CHECK( allocate( origin, 3, roads ).stops.size() == 3 );
+    }
+    for( int entrance = 0; entrance < 9; ++entrance ) {
+        const auto id = []( int i ) {
+            return "megastore_" + std::to_string( i % 3 ) + "_" + std::to_string( i / 3 ) + "_0";
+        };
+        int total = 0;
+        for( int part = 8; part >= 0; --part ) {
+            total += share( id( part ), id( entrance ) );
+        }
+        CHECK( total == 8 );
+        CHECK( share( id( entrance ), id( entrance ) ) == 1 );
+    }
+    CHECK( share( "house_44_0_0", "" ) == 4 );
+    CHECK( share( "s_gas_1_1", "" ) == 2 );
+}
+
+TEST_CASE( "offscreen_town_routes_across_overmaps", "[offscreen][history][evacuation]" )
+{
+    using namespace offscreen::evacuation;
+    namespace history = offscreen::history;
+    const auto snapshot = []() {
+        std::stringstream s;
+        JsonOut out( s );
+        history::save( out );
+        return s.str();
+    };
+    const auto restore = []( const std::string &data ) {
+        const JsonValue v = json_loader::from_string( data );
+        history::load( v.get_object() );
+    };
+    const std::string old = snapshot();
+    const auto key = project_to<coords::om>( get_map().get_abs_sub().xy() );
+    overmap &west = overmap_buffer.get( key );
+    overmap &east = overmap_buffer.get( key + point::east );
+    restore_on_out_of_scope backup_west( std::move( west.cities ) );
+    restore_on_out_of_scope backup_east( std::move( east.cities ) );
+    west.cities.clear();
+    east.cities.clear();
+    std::map<tile, oter_id> original;
+    on_out_of_scope reset( [&]() {
+        for( const auto &p : original ) {
+            overmap_buffer.ter_set( p.first, p.second );
+        }
+        restore( old );
+    } );
+    history::clear();
+    const auto set = [&]( const tile &p, const std::string &id ) {
+        original.emplace( p, overmap_buffer.ter( p ) );
+        overmap_buffer.ter_set( p, oter_str_id( id ).id() );
+    };
+    int y = 15;
+    for( ; y < OMAPY - 10; ++y ) {
+        bool valid = true;
+        for( int i = -6; i <= 6; ++i ) {
+            for( int j = -1; j <= 1; ++j ) {
+                const tile p( project_to<coords::omt>( key + point::east ) + point( i - 1, y + j ), 0 );
+                const auto loc = offscreen::region::inspect( p );
+                valid &= loc.special.empty() && loc.extra.empty();
+            }
+        }
+        if( valid ) {
+            break;
+        }
+    }
+    REQUIRE( y < OMAPY - 10 );
+    const tile center( project_to<coords::omt>( key + point::east ) + point( -1, y ), 0 );
+    west.cities.emplace_back( point_om_omt( OMAPX - 1, y ), 2 );
+    for( int i = -6; i <= 6; ++i ) {
+        set( center + point( i, 0 ), "road_ew" );
+        set( center + point( i, -1 ), "field" );
+        set( center + point( i, 1 ), "field" );
+    }
+    const tile house = center + point( 2, 1 );
+    const tile shop = center + point( -3, 1 );
+    set( house, "house_44_0_0_north" );
+    set( house + point::east, "house_44_0_1_north" );
+    set( shop, "s_gas_1_north" );
+    const tile farm = center + point( -6, 1 );
+    set( farm, "farm_2_north" );
+    const tile grocery = center + point( 4, 1 );
+    set( grocery, "s_grocery_north" );
+    const tile convenience = center + point( -1, 1 );
+    set( convenience, "trailer_commercial_10_north" );
+    const int later = 7300 * 1440;
+    const size_t loaded = overmap_buffer.loaded_overmaps().size();
+    for( unsigned seed = 1; seed <= 32; ++seed ) {
+        history::clear();
+        REQUIRE( arrivals( house, seed, 1440 ).empty() );
+        const auto first = arrivals( house, seed, 7 * 1440 );
+        REQUIRE( first.size() == 1 );
+        CHECK( first[0].status == "scheduled" );
+        CHECK( first[0].minute % 1440 == 25 );
+        const std::string saved = snapshot();
+        for( int day : { 7, 30, 100, 180, 365, 730, 1095, 1825, 2190, 3650, 7300 } ) {
+            restore( saved );
+            auto second = arrivals( house + point::east, seed, day * 1440 );
+            REQUIRE( second.size() == 1 );
+            CHECK( second[0].minute == first[0].minute );
+            CHECK( second[0].limit + first[0].limit == 8 );
+            CHECK( arrivals( farm, seed, later ).empty() );
+            CHECK( arrivals( shop, seed, later ).size() == 1 );
+            CHECK( snapshot() == saved );
+        }
+        history::clear();
+        REQUIRE( arrivals( shop, seed, later ).size() == 1 );
+        CHECK( snapshot() == saved );
+        REQUIRE( arrivals( house, seed, first[0].minute - 1 ).front().status == "early" );
+    }
+    // A gas station has no independent visits. Only the evacuation can
+    // take these items. New and quest items must survive the same search.
+    history::clear();
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option simulation( "OFFSCREEN_SIMULATION", "true" );
+    override_option evacuations( "OFFSCREEN_EVACUATION", "true" );
+    calendar::turn = calendar::start_of_cataclysm + 7300_days;
+    const auto origin = project_to<coords::sm>( shop );
+    auto backup = std::make_unique<submap[]>( 4 );
+    history::footprint parts{};
+    for( int q = 0; q < 4; ++q ) {
+        parts[q] = &remote_ground( origin + point( q % 2, q / 2 ) );
+        backup[q] = std::move( *parts[q] );
+        *parts[q] = submap();
+        parts[q]->set_all_ter( dirt.id() );
+    }
+    on_out_of_scope restore_tiles( [&]() {
+        for( int q = 0; q < 4; ++q ) {
+            *parts[q] = std::move( backup[q] );
+        }
+    } );
+    const itype_id apple( "apple" );
+    auto &shelf = parts[0]->get_items( point_sm_ms( 4, 1 ) );
+    for( int i = 0; i < 96; ++i ) {
+        shelf.insert( item( apple, calendar::turn ) );
+        shelf.insert( item( apple, calendar::start_of_cataclysm ) );
+    }
+    item mission( apple, calendar::start_of_cataclysm );
+    mission.mission_id = 5;
+    shelf.insert( mission );
+    history::remember( shop );
+    {
+        override_option disabled( "OFFSCREEN_EVACUATION", "false" );
+        const std::string before = snapshot();
+        history::arrive( shop );
+        CHECK( shelf.size() == 193 );
+        restore( before );
+    }
+    history::arrive( shop );
+    CHECK( shelf.size() == 185 );
+    CHECK( std::count_if( shelf.begin(), shelf.end(), []( const item &it ) {
+        return it.birthday() == calendar::turn;
+    } ) == 96 );
+    CHECK( std::count_if( shelf.begin(), shelf.end(), []( const item &it ) {
+        return it.mission_id == 5;
+    } ) == 1 );
+    const std::string once = snapshot();
+    restore( once );
+    history::arrive( shop );
+    CHECK( snapshot() == once );
+    CHECK( shelf.size() == 185 );
+
+    set( center + point::east, "field" );
+    const auto disrupted = arrivals( house, 32, later );
+    REQUIRE( disrupted.size() == 1 );
+    CHECK( disrupted.front().status == "interrupted" );
+    CHECK( arrivals( farm, 32, later ).empty() );
+    history::clear();
+    CHECK( arrivals( farm, 32, later ).size() == 1 );
+    CHECK( arrivals( house, 32, later ).empty() );
+    set( center + point::west, "road_ns" );
+    history::clear();
+    CHECK( arrivals( farm, 32, later ).empty() );
+    CHECK( overmap_buffer.loaded_overmaps().size() == loaded );
 }
 
 TEST_CASE( "offscreen_history_at_different_ages", "[offscreen][history]" )

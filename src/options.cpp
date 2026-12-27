@@ -2809,6 +2809,10 @@ void options_manager::add_options_world_default()
              to_translation( "Continue simplified movement, combat and fire spread outside the reality bubble.  Creatures may die and buildings may burn while you are away." ),
              true
            );
+        add( "OFFSCREEN_EVACUATION", page_id, to_translation( "Simulate town evacuations" ),
+             to_translation( "Apply one historical evacuation per town on first contact.  Requires distant area simulation." ),
+             true
+           );
         add( "WANDER_SPAWNS", page_id, to_translation( "Wandering hordes" ),
              to_translation( "If true, emulates zombie hordes.  Zombies can group together into hordes, which can wander around cities and will sometimes move towards noise.  Note: the current implementation does not properly respect obstacles, so hordes can appear to walk through walls under some circumstances.  Must reset world directory after changing for it to take effect." ),
              false

@@ -21,6 +21,7 @@
 #include "npc.h"
 #include "offscreen_events.h"
 #include "offscreen_region.h"
+#include "offscreen_region_events.h"
 #include "omdata.h"
 #include "options.h"
 #include "overmap.h"
@@ -37,7 +38,7 @@ constexpr int width = 2 * SEEX;
 constexpr int height = 2 * SEEY;
 constexpr int size = width * height;
 constexpr int version = 1; // Stable RNG stream. Independent of the storage format.
-constexpr int storage_version = 2;
+constexpr int storage_version = 3;
 const std::array<point, 4> directions = { point::north, point::east, point::south, point::west };
 const ter_str_id door( "t_door_c" );
 const ter_str_id open_door( "t_door_o" );
@@ -55,6 +56,8 @@ struct record {
     std::string source;
     std::string city;
     std::string policy;
+    bool regional = false;
+    std::vector<evacuation::visit> waves;
 };
 
 std::map<tripoint_abs_omt, record> archive;
@@ -226,7 +229,7 @@ struct access {
 
 // Flood from outside, never through a wall, boarded window or locked door.
 // Shelves can be reached from a passable neighbor, not from inside a wall.
-access routes( const footprint &parts )
+access routes( const footprint &parts, int side = -1 )
 {
     access paths;
     paths.distance.fill( -1 );
@@ -239,7 +242,10 @@ access routes( const footprint &parts )
     };
     for( int i = 0; i < size; ++i ) {
         const point p = xy( i );
-        if( p.x == 0 || p.y == 0 || p.x == width - 1 || p.y == height - 1 ) {
+        if( ( p.y == 0 && ( side == -1 || side == 0 ) ) ||
+            ( p.x == width - 1 && ( side == -1 || side == 1 ) ) ||
+            ( p.y == height - 1 && ( side == -1 || side == 2 ) ) ||
+            ( p.x == 0 && ( side == -1 || side == 3 ) ) ) {
             visit( i, 0 );
         }
     }
@@ -367,6 +373,9 @@ site identify( const tripoint_abs_omt &pos, const std::string &terrain, int rota
                terrain[10] >= '0' && terrain[10] <= '2' && terrain[12] >= '0' && terrain[12] <= '2' ) {
         place.kind = profile::grocery;
         offset = point( terrain[10] - '0', terrain[12] - '0' );
+    } else if( terrain == "s_gas_0_0" || terrain == "s_gas_1_0" ||
+               terrain == "s_gas_0_1" || terrain == "s_gas_1_1" ) {
+        offset = point( terrain[6] - '0', terrain.back() - '0' );
     } else if( terrain == "house_44_0_0" || terrain == "house_44_0_1" ) {
         place.kind = profile::home;
         offset.x = terrain.back() - '0';
@@ -406,8 +415,21 @@ std::vector<int> visit_days( const site &place, unsigned seed, int days )
     return visits;
 }
 
-result resolve( const site &place, const tripoint_abs_omt &pos, const footprint &parts,
-                unsigned seed, int days )
+static bool existed( const item &it, int minute )
+{
+    const auto present = [minute]( const item &obj ) {
+        const time_point born = obj.birthday();
+        return born <= calendar::turn &&
+               enabled_elapsed( calendar::start_of_cataclysm, born ) <= minute * 1_minutes;
+    };
+    const auto contents = it.all_items_ptr();
+    return present( it ) && std::all_of( contents.begin(), contents.end(), [&]( const item *child ) {
+        return present( *child );
+    } );
+}
+
+static result execute( const site &place, const tripoint_abs_omt &pos, const footprint &parts,
+                       unsigned seed, int days, std::vector<evacuation::visit> &waves, bool regional )
 {
     result out;
     out.days = std::max( 0, days );
@@ -415,16 +437,46 @@ result resolve( const site &place, const tripoint_abs_omt &pos, const footprint 
         return out;
     }
     const unsigned key = location_key( pos, mix( site_key( place, seed ) ) );
-    const access paths = routes( parts );
-    std::vector<candidate> goods = inventory( parts, paths, key );
+    std::vector<candidate> goods = inventory( parts, routes( parts ), key );
     out.eligible = goods.size();
     const int appeal = place.kind == profile::grocery ? 34 : place.kind == profile::home ? 23 : 14;
+    // Independent visits at midnight and arrivals on the road share the same
+    // physical inventory. Never rescan deleted items or replace missing stock.
+    std::vector<std::pair<int, evacuation::visit *>> queue;
     for( int day : visit_days( place, seed, out.days ) ) {
-        const unsigned event = mix( key + day );
+        queue.emplace_back( day * 1440, nullptr );
+    }
+    for( auto &wave : waves ) {
+        if( wave.status == "scheduled" ) {
+            queue.emplace_back( wave.minute, &wave );
+        }
+    }
+    std::stable_sort( queue.begin(), queue.end(), []( const auto &a, const auto &b ) {
+        return a.first < b.first;
+    } );
+    for( const auto &[minute, wave] : queue ) {
+        const int day = minute / 1440;
+        const unsigned event = wave ? location_key( wave->origin, mix( key + minute ) ) : mix( key + day );
+        const int limit = wave ? wave->limit : regional ? evacuation::share( place.terrain, "" ) : 8;
+        if( !limit ) {
+            continue;
+        }
+        const access paths = routes( parts, wave ? wave->side : -1 );
         const int before = out.removed;
         // Only use the original reachable stock. Never invent a route through
         // a damaged window or replace a missing stack with unrelated loot.
         for( candidate &entry : goods ) {
+            if( wave && entry.object ) {
+                int depth = paths.distance[entry.tile];
+                if( depth < 0 && part( parts, entry.tile ).get_furn( local( entry.tile ) )->movecost < 0 ) {
+                    neighbors( entry.tile, [&]( int j ) {
+                        depth = std::max( depth, paths.distance[j] );
+                    } );
+                }
+                if( depth < 0 || !existed( *entry.object, minute ) ) {
+                    continue;
+                }
+            }
             const int chance = std::max( 4, appeal - entry.depth );
             if( !place.loot || !entry.object || static_cast<int>( mix( entry.key ^ event ) % 100 ) >= chance ) {
                 continue;
@@ -439,7 +491,7 @@ result resolve( const site &place, const tripoint_abs_omt &pos, const footprint 
             sm.update_lum_rem( p, *entry.object );
             stack.erase( stack.get_iterator_from_pointer( entry.object ) );
             entry.object = nullptr;
-            if( ++out.removed - before >= 8 ) {
+            if( ++out.removed - before >= limit ) {
                 break;
             }
         }
@@ -459,9 +511,20 @@ result resolve( const site &place, const tripoint_abs_omt &pos, const footprint 
         if( place.movement && !out.moved && mix( event + 3 ) % 100 < 22 && relocate( parts, paths, event ) ) {
             moved = ++out.moved;
         }
+        if( wave ) {
+            wave->removed = out.removed - before;
+            wave->status = "applied";
+        }
         out.visits.push_back( { day, out.removed - before, broken, opened, moved } );
     }
     return out;
+}
+
+result resolve( const site &place, const tripoint_abs_omt &pos, const footprint &parts,
+                unsigned seed, int days )
+{
+    std::vector<evacuation::visit> waves;
+    return execute( place, pos, parts, seed, days, waves, true );
 }
 
 void write_info( JsonOut &out, const tripoint_abs_omt &pos, const std::string &city )
@@ -483,7 +546,8 @@ void write_info( JsonOut &out, const tripoint_abs_omt &pos, const std::string &c
         out.member( "removed", row.outcome.removed );
         out.member( "eligible", row.outcome.eligible );
         out.member( "through", row.through );
-        out.member( "legacy", row.profile_id.empty() );
+        out.member( "legacy", !row.regional );
+        evacuation::write_info( out, row.waves );
     }
 }
 
@@ -495,6 +559,7 @@ void remember( const tripoint_abs_omt &pos )
     record row;
     const region::location loc = region::inspect( pos );
     row.place = region::site_for( loc );
+    row.regional = true;
     row.profile_id = loc.type.attributes.id;
     row.source = loc.type.source;
     row.city = loc.city_key;
@@ -574,8 +639,12 @@ void arrive( const tripoint_abs_omt &pos )
             row.status = "changed";
         } else {
             row.status = "applied";
-            row.outcome = resolve( row.profile_id.empty() ? row.place : now, pos, parts,
-                                   g->get_seed(), days );
+            if( row.regional && get_option<bool>( "OFFSCREEN_EVACUATION" ) ) {
+                const auto elapsed = enabled_elapsed( calendar::start_of_cataclysm, calendar::turn );
+                row.waves = evacuation::arrivals( pos, g->get_seed(), to_minutes<int>( elapsed ) );
+            }
+            row.outcome = execute( row.profile_id.empty() ? row.place : now, pos, parts,
+                                   g->get_seed(), days, row.waves, row.regional );
         }
     }
     row.through = to_turn<int>( calendar::turn );
@@ -596,6 +665,7 @@ void arrive( const tripoint_abs_omt &pos )
             out.member( "visits", r.visits.size() );
             out.member( "events", r.visits );
             out.member( "cargo", r.cargo );
+            evacuation::write_info( out, row.waves );
         } );
     }
 }
@@ -603,6 +673,7 @@ void arrive( const tripoint_abs_omt &pos )
 void clear()
 {
     archive.clear();
+    evacuation::clear();
     starts.clear();
     block_counts.clear();
     region_counts.clear();
@@ -615,6 +686,7 @@ void save( JsonOut &out )
     out.start_object();
     out.member( "version", storage_version );
     out.member( "starts", starts );
+    evacuation::save( out );
     out.member( "sites" );
     out.start_array();
     for( const auto &entry : archive ) {
@@ -626,6 +698,20 @@ void save( JsonOut &out )
             out.member( "source", row.source );
             out.member( "city", row.city );
             out.member( "policy", row.policy );
+        }
+        if( row.regional ) {
+            out.member( "evacuations" );
+            out.start_array();
+            for( const auto &v : row.waves ) {
+                out.start_array();
+                out.write( v.origin );
+                out.write( v.minute );
+                out.write( v.limit );
+                out.write( v.removed );
+                out.write( v.status );
+                out.end_array();
+            }
+            out.end_array();
         }
         out.member( "kind", static_cast<int>( row.place.kind ) );
         out.member( "rotation", row.place.rotation );
@@ -646,6 +732,9 @@ void load( const JsonObject &obj )
         obj.allow_omitted_members();
         return;
     }
+    if( format >= 3 ) {
+        evacuation::load( obj );
+    }
     if( format >= 2 ) {
         obj.read( "starts", starts );
     }
@@ -658,6 +747,18 @@ void load( const JsonObject &obj )
             data.read( "source", row.source );
             data.read( "city", row.city );
             data.read( "policy", row.policy );
+        }
+        if( format >= 3 && data.has_array( "evacuations" ) ) {
+            row.regional = true;
+            for( JsonArray a : data.get_array( "evacuations" ) ) {
+                evacuation::visit v;
+                a.read( 0, v.origin );
+                a.read( 1, v.minute );
+                a.read( 2, v.limit );
+                a.read( 3, v.removed );
+                a.read( 4, v.status );
+                row.waves.push_back( std::move( v ) );
+            }
         }
         data.read( "anchor", row.place.anchor );
         data.read( "terrain", row.place.terrain );

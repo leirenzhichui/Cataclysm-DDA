@@ -65,6 +65,10 @@ location inspect( const tripoint_abs_omt &pos )
     } else if( pos.z() != 0 ) {
         m.guard = "level";
     } else if( !loc.special.empty() && loc.special != m.terrain &&
+               !( loc.special == "Gas Station" && m.attributes.id == "roadside_gas" ) &&
+               !( loc.special == "Rural Gas Station" && m.terrain == "s_gas_rural" ) &&
+               !( loc.special == "Farm Mutable" && m.terrain == "farm_2" ) &&
+               !( loc.special == "Horse Farm Mutable" && m.terrain == "farm_horse_house_1" ) &&
                !( loc.special == "megastore" && m.terrain.compare( 0, 10, "megastore_" ) == 0 ) &&
                !( loc.special == "house_44" && m.terrain.compare( 0, 9, "house_44_" ) == 0 ) &&
                ( m.attributes.source == "dda" || m.method != "explicit" ) ) {
@@ -156,6 +160,7 @@ void write( JsonOut &out, const tripoint_abs_omt &pos )
     out.member( "fire", r.fire );
     out.member( "migration", r.migration );
     out.member( "conflict", r.conflict );
+    out.member( "town_enabled", get_option<bool>( "OFFSCREEN_EVACUATION" ) );
     out.member( "enabled", get_option<bool>( "OFFSCREEN_SIMULATION" ) );
     out.member( "age", to_days<int>( enabled_elapsed( calendar::start_of_cataclysm, calendar::turn ) ) );
     out.member( "generation", generation_turn( pos, 0 ) );
