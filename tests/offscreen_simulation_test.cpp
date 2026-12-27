@@ -608,6 +608,160 @@ TEST_CASE( "offscreen_survival", "[offscreen][overmap][survival]" )
         const time_point began = calendar::turn;
         const int kcal = who->get_stored_kcal();
         REQUIRE( who->needs_food() );
+        SECTION( "sustained searches use real inventory" ) {
+            override_option travel( "OFFSCREEN_MIGRATION", "true" );
+            override_option gather( "OFFSCREEN_SCAVENGE", "true" );
+            override_option resupply( "OFFSCREEN_RESUPPLY", "true" );
+            REQUIRE( who->wear_item( item( itype_id( "backpack" ) ), false ) );
+            const point_sm_ms room( SEEX - 1, 5 );
+            sm.set_ter( room, floor_wood.id() );
+            auto &pile = sm.get_items( room );
+            const itype_id clean( "water_clean" );
+            const ter_str_id dispenser( "t_water_dispenser" );
+            const auto resume = [&]( time_duration elapsed ) {
+                const auto here = who->pos_abs_sm();
+                calendar::turn += elapsed;
+                overmap_buffer.resume_submap( here, here == pos ? sm : east );
+                overmap_buffer.track_offscreen( who->pos_abs_sm() );
+            };
+            SECTION( "two food transfers with separate identities, no player goods" ) {
+                for( int i = 0; i < 4; ++i ) {
+                    item apple( itype_id( "apple" ) );
+                    if( i != 3 ) {
+                        offscreen::history::mark_food( apple, start, i );
+                    }
+                    apple.is_favorite = i == 2;
+                    pile.insert( apple );
+                }
+                resume( 1_hours );
+                REQUIRE( pile.size() == 3 );
+                resume( 15_hours );
+                REQUIRE( pile.size() == 3 );
+                resume( 20_minutes );
+                CHECK( pile.size() == 2 );
+                resume( 24_hours );
+                CHECK( pile.size() == 2 );
+                CHECK( who->get_value( "__offscreen_collected" ).str() == start.to_string() + "/1" );
+            }
+            SECTION( "only an intact marked bottle is carried" ) {
+                item water( clean, calendar::turn, 2 );
+                item bottle = water.in_its_container();
+                offscreen::history::mark_food( bottle, start, 0 );
+                REQUIRE( offscreen::history::original_supply( bottle, start, true ) );
+                CHECK_FALSE( offscreen::history::original_supply( bottle, start + point::north, true ) );
+                pile.insert( bottle );
+                bottle.on_pickup( get_avatar() );
+                pile.insert( bottle );
+                item dirty( itype_id( "water" ), calendar::turn, 2 );
+                offscreen::history::mark_food( dirty, start, 2 );
+                pile.insert( dirty );
+                resume( 8_hours + 10_minutes );
+                CHECK( pile.size() == 2 );
+                CHECK( who->has_item_with( [&]( const item &it ) {
+                    return it.typeId() == clean && it.charges == 2;
+                } ) );
+                resume( 8_hours );
+                CHECK( who->get_thirst() == 60 );
+                CHECK( pile.size() == 2 );
+            }
+            SECTION( "adjacent dispenser cannot refill itself" ) {
+                const point_sm_ms pt( SEEX - 2, 5 );
+                sm.set_ter( pt, dispenser.id() );
+                item water( clean, calendar::turn, 3 );
+                offscreen::history::mark_food( water, start + point::west, 1 );
+                auto &stock = sm.get_items( pt );
+                stock.insert( water );
+                resume( 8_hours + 599_seconds );
+                REQUIRE( stock.begin()->charges == 3 );
+                resume( 1_seconds );
+                REQUIRE( stock.begin()->charges == 2 );
+                CHECK( who->get_thirst() == 30 );
+                resume( 8_hours );
+                CHECK( stock.empty() );
+                CHECK( who->get_thirst() == 10 );
+                resume( 8_hours );
+                CHECK( who->get_thirst() == 90 );
+            }
+            SECTION( "disabled resupply preserves inventory" ) {
+                override_option off( "OFFSCREEN_RESUPPLY", "false" );
+                item bottle = item( clean, calendar::turn, 2 ).in_its_container();
+                offscreen::history::mark_food( bottle, start, 0 );
+                pile.insert( bottle );
+                resume( 2_days );
+                CHECK( pile.size() == 1 );
+                CHECK( who->get_thirst() == 480 );
+            }
+            SECTION( "expand after two failures and resume an interrupted crossing" ) {
+                const point_sm_ms pt( 10, 5 );
+                const auto goal = start + point( 11, 0 );
+                east.set_ter( pt, dispenser.id() );
+                item water( clean, calendar::turn, 8 );
+                offscreen::history::mark_food( water, goal, 0 );
+                auto &stock = east.get_items( pt );
+                stock.insert( water );
+                resume( 1_days + 10_minutes );
+                CHECK( who->pos_abs() == start );
+                const auto state = [&]() {
+                    const auto &actions = offscreen::progress( who->pos_abs_sm(), calendar::turn ).actions;
+                    return actions.at( "n" + std::to_string( who->getID().get_value() ) );
+                };
+                REQUIRE( state().kind == offscreen::tactic::trek );
+                REQUIRE( state().route == std::string( 10, '1' ) );
+                resume( time_duration::from_turns( state().duration ) );
+                REQUIRE( who->pos_abs() == start + point::east );
+                const int step = state().duration;
+                resume( 1_seconds );
+                std::ostringstream saved;
+                JsonOut out( saved );
+                offscreen::save( out );
+                offscreen::load( json_loader::from_string( saved.str() ).get_object() );
+                REQUIRE( state().route.size() == 9 );
+                CHECK( state().seconds == 1 );
+                CHECK( state().water );
+                SECTION( "obstruction after saving" ) {
+                    east.set_ter( point_sm_ms( 1, 5 ), solid.id() );
+                    resume( time_duration::from_turns( step ) );
+                    CHECK( who->pos_abs() == start + point::east );
+                    CHECK( stock.begin()->charges == 8 );
+                }
+                SECTION( "unavailable source after saving" ) {
+                    stock.begin()->is_favorite = true;
+                    resume( time_duration::from_turns( step ) );
+                    CHECK( who->pos_abs() == start + point::east );
+                    CHECK( stock.begin()->charges == 8 );
+                }
+                SECTION( "move again when the first source runs dry" ) {
+                    stock.begin()->charges = 1;
+                    resume( time_duration::from_turns( step * 9 - 1 ) + 10_minutes );
+                    REQUIRE( stock.empty() );
+                    REQUIRE( who->pos_abs() == goal + point::west );
+                    const point_sm_ms second( 3, 5 );
+                    east.set_ter( second, dispenser.id() );
+                    item more( clean, calendar::turn, 6 );
+                    offscreen::history::mark_food( more, start + point( 4, 0 ), 0 );
+                    auto &reserve = east.get_items( second );
+                    reserve.insert( more );
+                    resume( 9_hours );
+                    REQUIRE( who->pos_abs() == start + point( 5, 0 ) );
+                    CHECK( reserve.begin()->charges == 4 );
+                    CHECK( who->get_thirst() == 170 );
+                    CHECK( overmap_buffer.find_npc( who->getID() ).get() == who.get() );
+                }
+                SECTION( "arrive and collect only once" ) {
+                    resume( time_duration::from_turns( step * 9 - 1 ) );
+                    CHECK( who->pos_abs() == goal + point::west );
+                    CHECK( stock.begin()->charges == 8 );
+                    resume( 10_minutes );
+                    CHECK( stock.begin()->charges == 6 );
+                    CHECK( who->get_thirst() == 140 );
+                    CHECK( overmap_buffer.find_npc( who->getID() ).get() == who.get() );
+                    resume( 7300_days );
+                    CHECK( stock.empty() );
+                    CHECK( who->marked_for_death );
+                    CHECK( offscreen::death_time( *who ) == began + 160_hours );
+                }
+            }
+        }
         SECTION( "partial intervals survive overmap serialization" ) {
             advance( 8_hours - 1_seconds );
             CHECK( who->get_thirst() == 0 );
