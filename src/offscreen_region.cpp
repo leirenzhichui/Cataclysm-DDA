@@ -1,3 +1,4 @@
+#include "offscreen_anomaly.h"
 #include "offscreen_region.h"
 
 #include <algorithm>
@@ -165,6 +166,7 @@ void write( JsonOut &out, const tripoint_abs_omt &pos )
     out.member( "enabled", get_option<bool>( "OFFSCREEN_SIMULATION" ) );
     out.member( "age", to_days<int>( enabled_elapsed( calendar::start_of_cataclysm, calendar::turn ) ) );
     out.member( "generation", generation_turn( pos, 0 ) );
+    anomaly::write( out, pos );
     wild::write( out, loc );
     history::write_info( out, pos, loc.city_key );
     out.end_object();

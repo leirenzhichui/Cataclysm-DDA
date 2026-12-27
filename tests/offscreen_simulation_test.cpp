@@ -28,7 +28,9 @@
 #include "npc.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
+#include "offscreen_anomaly.h"
 #include "offscreen_wilderness.h"
+#include "trap.h"
 #include "offscreen_region.h"
 #include "offscreen_region_events.h"
 #include "omdata.h"
@@ -1203,6 +1205,136 @@ TEST_CASE( "offscreen_town_routes_across_overmaps", "[offscreen][history][evacua
             wild::resume( corner + point( q % 2, q / 2 ), *surface[q] );
         }
     };
+    namespace hazard = offscreen::anomaly;
+    override_option risk( "OFFSCREEN_ANOMALIES", "true" );
+    override_option fungal( "OFFSCREEN_FUNGAL", "true" );
+    const trap_str_id gate( "tr_portal" );
+    const ter_str_id bed( "t_fungus" );
+    history::footprint core{};
+    for( int q = 0; q < 4; ++q ) {
+        core[q] = &remote_ground( corner + point( q % 2, q / 2 ) );
+        core[q]->set_all_ter( grass.id() );
+        core[q]->set_all_traps( tr_null );
+    }
+    const point_sm_ms seed( 6, 6 );
+    const tile target = verge + point::east;
+    const auto edge_sm = project_to<coords::sm>( target );
+    const auto test_edge = [&]() {
+        hazard::resume( edge_sm, ground[0] );
+    };
+    history::clear();
+    calendar::turn = calendar::start_of_cataclysm + 1_days;
+    hazard::observe( loc, core );
+    CHECK_FALSE( hazard::protected_core( verge ) );
+    core[0]->set_trap( seed, gate.id() );
+    hazard::observe( loc, core );
+    CHECK_FALSE( hazard::avoids( bridge, 1439 ) );
+    CHECK( hazard::avoids( bridge, 1440 ) );
+    CHECK_FALSE( hazard::avoids( bridge + point::east, 1440 ) );
+    CHECK( passing( verge, 17, 7 * 1440 ).minute < 0 );
+    const auto gate_state = snapshot();
+    for( unsigned route_seed = 1; route_seed <= 32; ++route_seed ) {
+        for( int day : { 1, 7, 30, 100, 180, 365, 730, 1095, 1825, 2190, 3650, 7300 } ) {
+            CAPTURE( route_seed, day );
+            history::clear();
+            const auto normal = arrivals( house, route_seed, day * 1440 );
+            CHECK( normal.size() == ( day == 1 ? 0 : 1 ) );
+            restore( gate_state );
+            CHECK( arrivals( house, route_seed, day * 1440 ).empty() );
+            CHECK( core[0]->get_trap( seed ) == gate.id() );
+        }
+    }
+    restore( gate_state );
+    CHECK( core[0]->get_trap( seed ) == gate.id() );
+    calendar::turn += 1_days;
+    core[0]->set_trap( seed, tr_null );
+    hazard::refresh( verge );
+    CHECK_FALSE( hazard::avoids( bridge, 2880 ) );
+    CHECK( hazard::avoids( bridge, 1440 ) );
+    history::clear();
+    core[0]->set_ter( seed, bed.id() );
+    core[0]->set_trap( seed, gate.id() );
+    hazard::observe( loc, core );
+    CHECK( snapshot().find( "conflict" ) != std::string::npos );
+    calendar::turn += 100_days;
+    test_edge();
+    CHECK( count( bed ) == 0 );
+    core[0]->set_trap( seed, tr_null );
+    history::clear();
+    calendar::turn = calendar::start_of_cataclysm + 365_days;
+    hazard::observe( loc, core );
+    CHECK_FALSE( hazard::avoids( bridge, 7 * 1440 ) );
+    const auto before_fungus = snapshot();
+    calendar::turn += 29_days;
+    test_edge();
+    CHECK( count( bed ) == 0 );
+    calendar::turn += 1_days;
+    {
+        override_option observe_only( "OFFSCREEN_FUNGAL", "false" );
+        test_edge();
+        CHECK( count( bed ) == 0 );
+        CHECK( snapshot().find( "仅观察外围" ) != std::string::npos );
+    }
+    restore( before_fungus );
+    history::protect_start( target );
+    test_edge();
+    CHECK( count( bed ) == 0 );
+    restore( before_fungus );
+    auto fake = offscreen::region::inspect( target );
+    fake.special = "Laboratory";
+    CHECK_FALSE( hazard::target( fake ) );
+    fake.special.clear();
+    fake.pos += tripoint( 0, 0, -1 );
+    CHECK_FALSE( hazard::target( fake ) );
+    fake.pos = target;
+    fake.type.source = "unknown_mod";
+    CHECK_FALSE( hazard::target( fake ) );
+    for( int q : { 1, 3 } ) {
+        for( int k = 0; k < SEEY; ++k ) {
+            core[q]->set_ter( point_sm_ms( 4, k ), river.id() );
+        }
+    }
+    test_edge();
+    CHECK( count( bed ) == 0 );
+    CHECK( snapshot().find( "地表阻断" ) != std::string::npos );
+    core[1]->set_all_ter( grass.id() );
+    core[3]->set_all_ter( grass.id() );
+    restore( before_fungus );
+    ground[0].set_trap( point_sm_ms( 0, 0 ), gate.id() );
+    test_edge();
+    CHECK( ground[0].get_trap( point_sm_ms( 0, 0 ) ) == gate.id() );
+    CHECK( count( bed ) == 0 );
+    ground[0].set_trap( point_sm_ms( 0, 0 ), tr_null );
+    restore( before_fungus );
+    ground[0].set_ter( point_sm_ms( 0, 0 ), paving.id() );
+    test_edge();
+    CHECK( count( bed ) == 0 );
+    CHECK( count( paving ) == 1 );
+    ground[0].set_all_ter( grass.id() );
+    restore( before_fungus );
+    core[0]->set_ter( seed, grass.id() );
+    test_edge();
+    CHECK( count( bed ) == 0 );
+    CHECK_FALSE( hazard::avoids( bridge, 395 * 1440 ) );
+    core[0]->set_ter( seed, bed.id() );
+    restore( before_fungus );
+    test_edge();
+    REQUIRE( count( bed ) == 3 );
+    const auto once_fungal = snapshot();
+    restore( once_fungal );
+    calendar::turn += 7300_days;
+    test_edge();
+    hazard::observe( offscreen::region::inspect( target ), surface );
+    CHECK_FALSE( hazard::protected_core( target ) );
+    CHECK( count( bed ) == 3 );
+    CHECK( snapshot() == once_fungal );
+    core[0]->set_ter( seed, grass.id() );
+    hazard::refresh( verge );
+    CHECK_FALSE( hazard::avoids( bridge, 7695 * 1440 ) );
+    CHECK( count( bed ) == 3 );
+    history::clear();
+    ground[0].set_all_ter( grass.id() );
+
     calendar::turn = calendar::start_of_cataclysm + 7_days;
     REQUIRE( wild::candidate( loc ) );
     CHECK( !wild::candidate( offscreen::region::inspect( house ) ) );

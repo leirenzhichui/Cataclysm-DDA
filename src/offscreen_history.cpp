@@ -21,6 +21,7 @@
 #include "npc.h"
 #include "offscreen_events.h"
 #include "offscreen_wilderness.h"
+#include "offscreen_anomaly.h"
 #include "offscreen_region.h"
 #include "offscreen_region_events.h"
 #include "omdata.h"
@@ -39,7 +40,7 @@ constexpr int width = 2 * SEEX;
 constexpr int height = 2 * SEEY;
 constexpr int size = width * height;
 constexpr int version = 1; // Stable RNG stream. Independent of the storage format.
-constexpr int storage_version = 4;
+constexpr int storage_version = 5;
 const std::array<point, 4> directions = { point::north, point::east, point::south, point::west };
 const ter_str_id door( "t_door_c" );
 const ter_str_id open_door( "t_door_o" );
@@ -559,6 +560,12 @@ void remember( const tripoint_abs_omt &pos )
     }
     record row;
     const region::location loc = region::inspect( pos );
+    if( !loc.type.attributes.anomaly.empty() || !loc.extra.empty() || anomaly::target( loc ) ) {
+        anomaly::observe( loc, lookup( pos ) );
+        if( anomaly::protected_core( pos ) ) {
+            return;
+        }
+    }
     row.place = region::site_for( loc );
     row.regional = true;
     row.profile_id = loc.type.attributes.id;
@@ -577,6 +584,11 @@ void remember( const tripoint_abs_omt &pos )
         index_site( pos, row );
         archive.emplace( pos, std::move( row ) );
     }
+}
+
+bool is_start( const tripoint_abs_omt &pos )
+{
+    return starts.count( pos ) != 0;
 }
 
 void protect_start( const tripoint_abs_omt &pos )
@@ -612,6 +624,10 @@ static void describe( JsonOut &out, const tripoint_abs_omt &pos, const record &r
 
 void arrive( const tripoint_abs_omt &pos )
 {
+    if( anomaly::protected_core( pos ) ) {
+        wild::cancel( pos );
+        return;
+    }
     if( wild::pending( pos ) ) {
         const overmap *map = overmap_buffer.get_existing( project_to<coords::om>( pos.xy() ) );
         if( !map || starts.count( pos ) ||
@@ -693,6 +709,7 @@ void clear()
     archive.clear();
     evacuation::clear();
     wild::clear();
+    anomaly::clear();
     starts.clear();
     block_counts.clear();
     region_counts.clear();
@@ -707,6 +724,7 @@ void save( JsonOut &out )
     out.member( "starts", starts );
     evacuation::save( out );
     wild::save( out );
+    anomaly::save( out );
     out.member( "sites" );
     out.start_array();
     for( const auto &entry : archive ) {
@@ -751,6 +769,9 @@ void load( const JsonObject &obj )
     if( format < 1 || format > storage_version ) {
         obj.allow_omitted_members();
         return;
+    }
+    if( format >= 5 ) {
+        anomaly::load( obj );
     }
     if( format >= 4 ) {
         wild::load( obj );

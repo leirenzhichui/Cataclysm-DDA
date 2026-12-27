@@ -9,6 +9,7 @@
 
 #include "city.h"
 #include "json.h"
+#include "offscreen_anomaly.h"
 #include "offscreen_region.h"
 #include "omdata.h"
 #include "overmap.h"
@@ -77,7 +78,10 @@ road connections( const tile &pos )
     const oter_id ot = om->ter( p );
     const std::string id = ot->get_type_id().str();
     const std::string extra = om->extra( p ).str();
-    if( !extra.empty() ) {
+    // Confirmed gates use the observation interval, not a timeless roadblock.
+    const bool timed = ( extra == "mx_portal" || extra == "mx_portal_in" ||
+                         extra == "mx_fungal_zone" ) && anomaly::protected_core( pos );
+    if( !extra.empty() && !timed ) {
         return { 0, extra == "mx_roadblock" || extra == "mx_roadblock_mil" };
     }
     if( id == "bridge" || id == "bridgehead_ground" ) {
@@ -136,7 +140,7 @@ bool complete( const region::location &loc )
     return true;
 }
 
-lane trace( const tile &origin, int dir )
+lane trace( const tile &origin, int dir, int minute )
 {
     lane result;
     std::vector<tile> path;
@@ -154,6 +158,9 @@ lane trace( const tile &origin, int dir )
             const int d = ( dir + turn ) % 4;
             const tile next = here + dirs[d];
             if( seen.count( next ) || !( connections( here ).mask & ( 1 << d ) ) ) {
+                continue;
+            }
+            if( anomaly::avoids( next, minute + step * travel ) ) {
                 continue;
             }
             if( !connected( here, next ) ) {
@@ -174,7 +181,8 @@ lane trace( const tile &origin, int dir )
         }
         for( int i = 0; i < 4; ++i ) {
             const auto loc = region::inspect( here + dirs[i] );
-            if( !loc.type.guard.empty() || loc.rotation != ( i + 2 ) % 4 ||
+            if( anomaly::avoids( loc.pos, minute + step * travel + search ) ||
+                !loc.type.guard.empty() || loc.rotation != ( i + 2 ) % 4 ||
                 !loc.type.attributes.loot || !complete( loc ) ) {
                 continue;
             }
@@ -187,14 +195,17 @@ lane trace( const tile &origin, int dir )
 bool still_connected( const wave &w, const stop &s )
 {
     tile prev = w.origin;
+    int minute = w.day * 1440 + s.delay;
     for( const tile &p : s.path ) {
-        if( !connected( prev, p ) ) {
+        minute += travel;
+        if( anomaly::avoids( p, minute ) || !connected( prev, p ) ) {
             return false;
         }
         prev = p;
     }
     const auto loc = region::inspect( s.entrance );
-    return loc.type.guard.empty() && loc.type.terrain == s.terrain && loc.anchor == s.anchor &&
+    return !anomaly::avoids( s.entrance, w.day * 1440 + s.minutes ) &&
+           loc.type.guard.empty() && loc.type.terrain == s.terrain && loc.anchor == s.anchor &&
            s.entrance + dirs[loc.rotation] == prev && complete( loc );
 }
 
@@ -321,7 +332,7 @@ static const wave &plan_for( const tile &center, unsigned seed )
         const int mask = connections( center ).mask;
         for( int i = 0; i < 4; ++i ) {
             if( mask & ( 1 << i ) ) {
-                roads[i] = trace( center, i );
+                roads[i] = trace( center, i, departure( center, seed ) * 1440 );
             }
         }
         plans.emplace( center, allocate( center, departure( center, seed ), roads ) );
@@ -347,7 +358,7 @@ passage passing( const tile &pos, unsigned seed, int elapsed )
             int minute = w.day * 1440 + s.delay;
             for( const tile &p : s.path ) {
                 minute += travel;
-                if( !connected( prev, p ) || minute > elapsed ) {
+                if( !connected( prev, p ) || minute > elapsed || anomaly::avoids( p, minute ) ) {
                     break;
                 }
                 if( distance( p, pos ) == 1 && elapsed - minute < 7 * 1440 &&

@@ -38,6 +38,7 @@
 #include "npc.h"
 #include "omdata.h"
 #include "options.h"
+#include "offscreen_anomaly.h"
 #include "offscreen_wilderness.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
@@ -1111,6 +1112,9 @@ void overmapbuffer::track_offscreen( const tripoint_abs_sm &pos )
 
 void overmapbuffer::track_offscreen_fire( const tripoint_abs_sm &pos, const submap &sm )
 {
+    if( pos.z() == 0 ) {
+        offscreen::anomaly::refresh( project_to<coords::omt>( pos ) );
+    }
     if( sm.field_count && !fires_in( sm ).empty() ) {
         track_offscreen( pos );
     }
@@ -1129,6 +1133,7 @@ void overmapbuffer::resume_submap( const tripoint_abs_sm &pos, submap &sm )
     const auto it = pending.find( key );
     if( it == pending.end() ) {
         offscreen::wild::resume( pos, sm );
+        offscreen::anomaly::resume( pos, sm );
         return;
     }
     const time_duration elapsed = calendar::turn - it->second;
@@ -1139,6 +1144,7 @@ void overmapbuffer::resume_submap( const tripoint_abs_sm &pos, submap &sm )
     }
     pending.erase( key );
     offscreen::wild::resume( pos, sm );
+    offscreen::anomaly::resume( pos, sm );
     offscreen::release( pos );
     automation::telemetry::resumed( pos, to_turns<int>( elapsed ), ran );
 }

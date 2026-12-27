@@ -49,6 +49,7 @@ std::vector<int> visit_days( const site &place, unsigned seed, int days );
 result resolve( const site &place, const tripoint_abs_omt &pos, const footprint &parts,
                 unsigned seed, int days );
 void remember( const tripoint_abs_omt &pos );
+bool is_start( const tripoint_abs_omt &pos );
 void protect_start( const tripoint_abs_omt &pos );
 void arrive( const tripoint_abs_omt &pos );
 void save( JsonOut &out );

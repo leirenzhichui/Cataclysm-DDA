@@ -17,6 +17,7 @@
 #include "map_scale_constants.h"
 #include "mapdata.h"
 #include "offscreen_events.h"
+#include "offscreen_anomaly.h"
 #include "offscreen_region.h"
 #include "offscreen_region_events.h"
 #include "omdata.h"
@@ -383,7 +384,7 @@ void arrive( const region::location &loc, const history::footprint &parts,
         emit( loc.pos, "original", s.burned, s.minute );
     } else if( get_option<bool>( "OFFSCREEN_EVACUATION" ) ) {
         const auto route = traffic( loc.pos, seed, minutes( calendar::turn ) );
-        if( route.minute >= 0 ) {
+        if( route.minute >= 0 && !anomaly::avoids( loc.pos, route.minute ) ) {
             s.source = "traffic";
             s.minute = route.minute;
             s.origin = route.origin;
@@ -423,7 +424,7 @@ bool fuel( const tripoint_abs_ms &pos, const submap &sm, point_sm_ms p )
     }
     const auto loc = region::inspect( project_to<coords::omt>( pos ) );
     const std::string kind = habitat( loc );
-    return !kind.empty() && kind != "wetland" && kind != "shore" && loc.extra.empty();
+    return !anomaly::protected_core( loc.pos ) && !kind.empty() && kind != "wetland" && kind != "shore" && loc.extra.empty();
 }
 
 int remaining( const tripoint_abs_ms &pos )

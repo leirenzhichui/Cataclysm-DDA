@@ -2813,6 +2813,14 @@ void options_manager::add_options_world_default()
              to_translation( "Apply one historical evacuation per town on first contact.  Requires distant area simulation." ),
              true
            );
+        add( "OFFSCREEN_ANOMALIES", page_id, to_translation( "Avoid confirmed anomalies" ),
+             to_translation( "Record confirmed surface hazards and divert distant evacuation routes." ),
+             true
+           );
+        add( "OFFSCREEN_FUNGAL", page_id, to_translation( "Allow fungal edge changes" ),
+             to_translation( "Experimental.  After 30 days, affect up to three grass squares in each bordering tile.  Requires anomaly simulation." ),
+             false
+           );
         add( "OFFSCREEN_WILDERNESS", page_id, to_translation( "Simulate wilderness traces" ),
              to_translation( "Allow trail wear, grass fire spread and low vegetation recovery on return.  Requires distant area simulation." ),
              true
