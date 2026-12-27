@@ -55,6 +55,9 @@ class DebugLog(unittest.TestCase):
                                 remaining=1, cancelled=1, animals=1, marks=[[1, 3, 4365, 0]]))
         for label in ("林地", "踩踏 3 格", "待恢复 1 格", "取消 1 格", "(1,3)"):
             self.assertIn(label, region_text(sample))
+        self.assertIn("居民", describe("encounter:home:(4, 3, 0)"))
+        self.assertIn("劫掠者", describe("encounter:duel:(4, 3, 0)"))
+        self.assertIn("丧尸", describe("encounter:monsters:(4, 3, 0)"))
         self.assertIn("守卫", describe("encounter:gunfire:(4, 3, 0)"))
         self.assertIn("避险小屋", describe("encounter:fire:(4, 3, 0)"))
         self.assertIn("扑灭火源", describe("wildfire:extinguish:(4, 3, 0)"))
@@ -306,7 +309,7 @@ class LocalController(unittest.TestCase):
 
     def test_fixture_requires_active_case(self):
         state = self.send("events")
-        for mode in ("fire", "gunfire"):
+        for mode in ("fire", "gunfire", "duel", "monsters", "home"):
             reply = self.send("encounter", mode=mode, session=state["session"])
             self.assertEqual(reply["status"], "wrong_context")
         for mode in ("portal", "fungal", "clear"):

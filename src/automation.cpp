@@ -42,6 +42,7 @@
 #include "offscreen_wilderness.h"
 #include "offscreen_anomaly.h"
 #include "offscreen_events.h"
+#include "offscreen_history.h"
 #include "offscreen_region.h"
 #include "mapdata.h"
 #include "trap.h"
@@ -763,11 +764,16 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
     if( action == "encounter" ) {
         const std::string mode = obj.get_string( "mode", "" );
         if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ||
-            ( mode != "gunfire" && mode != "fire" ) || get_avatar().posz() != 0 ) {
+            ( mode != "gunfire" && mode != "fire" && mode != "duel" && mode != "monsters" &&
+              mode != "home" ) || get_avatar().posz() != 0 ) {
             respond( id, paused ? "paused" : "wrong_context", &ctxt );
             return nullptr;
         }
         const bool armed = mode == "gunfire";
+        const bool duel = mode == "duel";
+        const bool monsters = mode == "monsters";
+        const bool room = mode == "fire" || mode == "home";
+        const int distance = armed ? 9 : room ? 2 : 3;
         map &here = get_map();
         const auto center = get_avatar().pos_abs();
         const auto free_ground = [&]( const tripoint_abs_ms &pos ) {
@@ -788,15 +794,16 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         tripoint_abs_ms site = center;
         for( int r = 5; r <= 22 && site == center; ++r ) {
             for( int dy : { r, -r } ) {
-                for( int dx = -12; dx <= 8; ++dx ) {
+                for( int n = 0; n <= 24; ++n ) {
+                    const int dx = n <= 12 ? n : 12 - n;
                     const auto pos = center + point( dx, dy );
-                    if( project_to<coords::sm>( pos ) == project_to<coords::sm>( pos + point( armed ? 9 : 2, 0 ) ) ) {
+                    if( project_to<coords::sm>( pos ) == project_to<coords::sm>( pos + point( distance, 0 ) ) ) {
                         continue;
                     }
                     bool ok = true;
                     for( int x = -1; ok && x <= ( armed ? 9 : 3 ); ++x ) {
                         ok = free_ground( pos + point( x, 0 ) );
-                        if( !armed && x > 0 ) {
+                        if( room && x > 0 ) {
                             ok = ok && free_ground( pos + point( x, -1 ) ) && free_ground( pos + point( x, 1 ) );
                         }
                     }
@@ -814,19 +821,40 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             respond( id, "unavailable", &ctxt );
             return nullptr;
         }
-        auto person = make_shared_fast<npc>();
-        person->normalize();
-        person->setID( g->assign_npc_id(), false );
-        person->name = armed ? "林哨" : "陈安";
-        person->set_fac( faction_id( "no_faction" ) );
-        person->mission = armed ? NPC_MISSION_GUARD : NPC_MISSION_NULL;
-        person->spawn_at_precise( site );
         const auto near_pos = site + point::west;
-        const auto far_pos = site + point( armed ? 9 : 2, 0 );
-        if( armed ) {
-            item gun( itype_id( "glock_19" ) );
-            gun.ammo_set( itype_id( "9mm" ), 2 );
-            person->set_wielded_item( gun );
+        const auto far_pos = site + point( distance, 0 );
+        const auto survivor = [&]( const tripoint_abs_ms &where, const std::string &name,
+                                   const std::string &faction, bool guard ) {
+            auto person = make_shared_fast<npc>();
+            person->normalize();
+            person->setID( g->assign_npc_id(), false );
+            person->name = name;
+            person->set_fac( faction_id( faction ) );
+            person->mission = guard ? NPC_MISSION_GUARD : NPC_MISSION_NULL;
+            person->spawn_at_precise( where );
+            if( guard ) {
+                item gun( itype_id( "glock_19" ) );
+                gun.ammo_set( itype_id( "9mm" ), 2 );
+                person->set_wielded_item( gun );
+            }
+            return person;
+        };
+        if( monsters ) {
+            monster *first = g->place_critter_at( mtype_id( "mon_zombie" ), here.get_bub( site ) );
+            monster *second = first ? g->place_critter_at( mtype_id( "mon_triffid" ),
+                              here.get_bub( far_pos ) ) : nullptr;
+            if( !second ) {
+                if( first ) {
+                    g->remove_zombie( *first );
+                }
+                respond( id, "unavailable", &ctxt );
+                return nullptr;
+            }
+            first->anger = second->anger = 100;
+        } else if( duel ) {
+            overmap_buffer.insert_npc( survivor( site, "商队守卫", "free_merchants", true ) );
+            overmap_buffer.insert_npc( survivor( far_pos, "劫掠者", "hells_raiders", true ) );
+        } else if( armed ) {
             const mtype_id type( "mon_zombie" );
             monster *enemy = g->place_critter_at( type, here.get_bub( near_pos ) );
             monster *listener = enemy ? g->place_critter_at( type, here.get_bub( far_pos ) ) : nullptr;
@@ -839,8 +867,15 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             }
             enemy->anger = listener->anger = 100;
             enemy->set_hp( 1 );
+            overmap_buffer.insert_npc( survivor( site, "林哨", "no_faction", true ) );
         } else {
-            if( !here.add_field( here.get_bub( near_pos ), fd_fire, 1 ) ) {
+            auto person = survivor( site, mode == "home" ? "周宁" : "陈安", "no_faction", false );
+            if( mode == "home" ) {
+                if( !person->wear_item( item( itype_id( "backpack" ) ), false ) ) {
+                    respond( id, "unavailable", &ctxt );
+                    return nullptr;
+                }
+            } else if( !here.add_field( here.get_bub( near_pos ), fd_fire, 1 ) ) {
                 respond( id, "unavailable", &ctxt );
                 return nullptr;
             }
@@ -851,8 +886,16 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
                     here.ter_set( here.get_bub( site + point( x, y ) ), ter_str_id( tile ).id() );
                 }
             }
+            if( mode == "home" ) {
+                item apple( itype_id( "apple" ) );
+                offscreen::history::mark_food( apple, far_pos, 0 );
+                here.add_item( here.get_bub( far_pos ), apple );
+                item kept( itype_id( "apple" ) );
+                kept.is_favorite = true;
+                here.add_item( here.get_bub( far_pos ), kept );
+            }
+            overmap_buffer.insert_npc( person );
         }
-        overmap_buffer.insert_npc( person );
         g->load_npcs();
         g->invalidate_main_ui_adaptor();
         record( "command", "encounter:" + mode + ":" + site.to_string(), "ok", ++serial );
@@ -860,7 +903,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         JsonOut out( data );
         out.start_object();
         out.member( "status", "ok" );
-        out.member( "npc", site );
+        out.member( monsters ? "monster" : "npc", site );
         out.member( "near", near_pos );
         out.member( "far", far_pos );
         out.end_object();

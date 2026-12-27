@@ -38,7 +38,10 @@ HISTORY_FIELDS = {
     "eligible": "可取堆数", "removed": "带走堆数", "broken": "破窗", "opened": "开门",
     "moved": "移位生成点", "events": "逐次来访（天、带走、破窗、开门、移位）", "cargo": "迁出物资",
 }
-LINKED = {"listeners": "循声出发", "investigating": "循声步数", "contacts": "循声接敌",
+LINKED = {"npc_conflicts": "幸存者接敌", "monster_conflicts": "怪物接敌", "departures": "开始迁居",
+          "migrating": "迁居步数", "arrivals": "迁入次数", "migration_blocked": "迁居受阻",
+          "collected": "实际带走食品", "empty_search": "搜寻未得", "home_doors": "迁居开门",
+          "listeners": "循声出发", "investigating": "循声步数", "contacts": "循声接敌",
           "stopped": "循声结束", "hordes": "尸潮转向", "escape": "开始避险", "blocked": "避险受阻",
           "evacuating": "避险步数", "sheltered": "室内避险", "doors": "避险开门"}
 HISTORY_METRICS = {
@@ -54,7 +57,7 @@ HISTORY_METRICS = {
 }
 FILES = {
     "关联事件.csv": {"effect": "事件类型", "actor": "参与者或声源编号", "occurred": "发生游戏秒",
-                 "from": "位置", "to": "目标位置"},
+                 "from": "位置", "to": "目标位置", "item": "物品类型", "transfer": "交接编号"},
     "地点历史.csv": HISTORY_FIELDS,
     "异常影响.csv": {"pos": "大地图格", "origin": "影响来源", "effect": "处理结果",
                    "count": "真菌边缘格数", "minute": "灾变起有效分钟"},
@@ -425,6 +428,13 @@ class _Case:
                         "  ·  受阻 {blocked} 次\n").format(**self.values)
         if self.values["perimeter_sites"]:
             history += "设施外围  核查 {perimeter_sites} 块  ·  磨损 {perimeter_wear} 格\n".format(**self.values)
+        if self.values["npc_conflicts"] or self.values["monster_conflicts"]:
+            history += "接敌记录  幸存者 {npc_conflicts} 条  ·  怪物 {monster_conflicts} 条\n".format(**self.values)
+        if any(self.values[k] for k in ("departures", "migrating", "arrivals", "migration_blocked",
+                                        "collected", "empty_search")):
+            history += ("迁居 {departures} 次  ·  移动 {migrating} 步  ·  迁入 {arrivals} 次"
+                        "  ·  受阻 {migration_blocked} 次\n"
+                        "实际带走食品 {collected} 件  ·  搜寻未得 {empty_search} 次\n").format(**self.values)
         if self.count["hazard"]:
             history += "异常影响 {hazard_events} 条  ·  真菌边缘 {fungal_tiles} 格\n".format(**self.values)
         if self.count["wilderness"]:

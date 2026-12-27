@@ -26,6 +26,19 @@ class ReportTests(unittest.TestCase):
     def pages(self):
         return self.rec.update(self.reply)
 
+    def test_migration_receipt(self):
+        self.send("start", "迁居", checks=["arrivals=1", "collected=1", "migration_blocked=0"])
+        self.send("linked", "迁入", effect="arrivals", actor="n6", occurred=self.turn)
+        self.send("linked", "苹果", effect="collected", actor="n6", occurred=self.turn,
+                  item="apple", transfer="(4,3,0)/1")
+        self.send("end")
+        pages = self.pages()
+        self.assertIn("通过 3 项", pages["测试报告"])
+        self.assertIn("实际带走食品 1 件", pages["后台模拟"])
+        with (self.rec.case.folder / "关联事件.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(rows[1]["交接编号"], "(4,3,0)/1")
+
     def test_linked_events_keep_actual_time(self):
         self.send("start", "关联事件", checks=["listeners=1", "contacts=1", "doors=1", "sheltered=1", "hordes=0"])
         for effect in ("listeners", "contacts", "doors", "sheltered"):
