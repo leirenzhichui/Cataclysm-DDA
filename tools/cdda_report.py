@@ -37,6 +37,12 @@ ACTIVITIES = {"walk": "步行", "drive": "驾驶", "wait": "等待", "teleport":
 SIM_TIMES = {"region_ms": "区域生态", "animal_ms": "动物实体", "npc_ms": "NPC",
              "monster_ms": "怪物", "fire_ms": "火灾", "history_ms": "地区历史",
              "restore_ms": "实体恢复", "other_sim_ms": "其他模拟"}
+DETAIL_TIMES = {"io_ms": "子地图读取与解析", "gen_ms": "地图生成", "cache_ms": "地图缓存",
+                "vision_ms": "大地图视野", "spawn_ms": "实体加载", "vehicle_ms": "车辆移动",
+                "ai_ms": "泡内 AI", "render_ms": "绘制刷新", "rest_ms": "未分类"}
+# These phases partition the action. The SIM_TIMES breakdown is nested in sim_ms.
+ACTION_TIMES = {"sim_ms": "世界模拟", "map_ms": "地图加载与偏移", **DETAIL_TIMES}
+ACTION_COUNTS = {"io_reads": "子地图读取次数", "io_hits": "缓存命中次数", "generations": "地图生成次数"}
 TIMING_FIELDS = {
     "action": "场景编号", "total_ms": "总耗时毫秒", "sim_ms": "模拟阻塞毫秒", "map_ms": "地图毫秒",
     **{key: label + "毫秒" for key, label in SIM_TIMES.items()},
@@ -44,6 +50,8 @@ TIMING_FIELDS = {
     "remote": "抽象地块数", "pending": "远程暂缓地块数", "departures": "短期记忆地块数",
     "scanned": "扫描地块数", "processed": "处理地块数", "steps": "地块月步数",
     "activity": "场景", "slow": "慢样本", "dominant": "最耗时模拟分项",
+    "build": "编译版本", "bottleneck": "整次动作最大分项", "bottleneck_ms": "最大分项毫秒",
+    **{key: label + "毫秒" for key, label in DETAIL_TIMES.items()}, **ACTION_COUNTS,
 }
 PHASE = {"background": "后台", "catch_up": "补算", "register": "登记", "resume": "载入"}
 HISTORY_FIELDS = {
@@ -191,13 +199,22 @@ class _Timings:
         # Unknown actions still count, but cannot create unbounded categories.
         activity = ACTIVITIES.get(row["action"], "其他")
         total, sim = row["total_ms"], row["sim_ms"]
-        for key in ("total_ms", "sim_ms", "map_ms", *SIM_TIMES):
+        for key in ("total_ms", *ACTION_TIMES, *SIM_TIMES):
             if key in row and (not isfinite(row[key]) or row[key] < 0):
                 raise ValueError("无效的耗时")
+        for key in ("shifts", "loads", *ACTION_COUNTS):
+            if key in row and (type(row[key]) is not int or row[key] < 0):
+                raise ValueError("无效的工作量")
         slow = sim >= 16 or total >= 100
         largest = max(SIM_TIMES, key=lambda key: row.get(key, 0))
         dominant = SIM_TIMES[largest] if row.get(largest, 0) else "—"
         sample = dict(row, game=game, activity=activity, slow=slow, dominant=dominant)
+        # A legacy row may only record map and simulation. Do not infer that
+        # either is the main bottleneck when the rest of the action is unknown.
+        if "rest_ms" in row:
+            primary = max(ACTION_TIMES, key=lambda key: row.get(key, 0))
+            cost = row[primary]
+            sample.update(bottleneck=ACTION_TIMES[primary] if cost else "—", bottleneck_ms=cost)
         self.recent.append(sample)
         self.count += 1
         if slow:
@@ -206,6 +223,8 @@ class _Timings:
         labels = [activity]
         if row.get("shifts"):
             labels.append("跨地图边界")
+        if row["action"] in ("walk", "drive") and "shifts" in row:
+            labels.append(activity + ("跨界" if row["shifts"] else "未跨界"))
         if row.get("loads"):
             labels.append("载入地图")
         for label in labels:
@@ -227,28 +246,49 @@ class _Timings:
     @staticmethod
     def _event(row):
         loading = f"  ·  地图 {row['map_ms']:.3f}" if row.get("map_ms") else ""
+        primary = (f"  ·  最大分项 {row['bottleneck']} {row['bottleneck_ms']:.3f}"
+                   if row.get("bottleneck_ms") else "")
         return (f"[{row['game']}]  {row['activity']}  ·  总计 {row['total_ms']:.3f}"
-                f"  ·  模拟 {row['sim_ms']:.3f}  ·  {row['dominant']}{loading}")
+                f"  ·  模拟 {row['sim_ms']:.3f}  ·  {row['dominant']}{loading}{primary}")
+
+    @staticmethod
+    def _primary(row):
+        if not row.get("bottleneck_ms") or not row["total_ms"]:
+            return "最大分项  —"
+        share = row["bottleneck_ms"] / row["total_ms"]
+        return f"最大分项  {row['bottleneck']}  {row['bottleneck_ms']:.3f} 毫秒  ·  {share:.1%}"
 
     def summary(self, detailed=False):
         if not self.recent:
             return "等待游戏发送操作耗时样本。"
         row = self.recent[-1]
         status = "慢样本" if row["slow"] else "正常"
-        lines = [f"性能监控  ·  {row['activity']}  ·  {status}  ·  {row['game']}",
-                 f"总计 {row['total_ms']:.3f}  ·  模拟阻塞 {row['sim_ms']:.3f}",
-                 f"最近 {len(self.recent)} 次  ·  平均 / P95 / 峰值（毫秒）",
-                 "模拟  " + self._stats(self.recent, "sim_ms"),
-                 "总计  " + self._stats(self.recent, "total_ms")]
+        scene = row["activity"] + ("跨界" if row.get("shifts") else "")
+        lines = [f"性能监控  ·  {scene}  ·  {status}  ·  {row['game']}"]
+        if row.get("build"):
+            lines.append(f"编译版本  {row['build']}")
+        lines.append(f"总计 {row['total_ms']:.3f}  ·  模拟阻塞 {row['sim_ms']:.3f}")
+        if "rest_ms" in row:
+            lines.append(self._primary(row))
+        lines += [f"最近 {len(self.recent)} 次  ·  平均 / P95 / 峰值（毫秒）",
+                  "模拟  " + self._stats(self.recent, "sim_ms"),
+                  "总计  " + self._stats(self.recent, "total_ms")]
         if detailed:
             lines.append("本次耗时分布  ·  毫秒")
-            fields = {"map_ms": "地图（不含模拟）", **SIM_TIMES}
-            for key, label in fields.items():
+            for key, label in sorted(ACTION_TIMES.items(), key=lambda item: -row.get(item[0], 0)):
+                if key in row:
+                    lines.append(f"{label}  {row[key]:.3f}")
+            if any(key in row for key in SIM_TIMES):
+                lines.append("其中世界模拟  ·  毫秒")
+            for key, label in SIM_TIMES.items():
                 if key in row:
                     lines.append(f"{label}  {row[key]:.3f}")
             lines += ["本次工作量",
-                      f"地图偏移 {row.get('shifts', '—')} 次  ·  加载 {row.get('loads', '—')} 次",
-                      f"扫描 {row.get('scanned', '—')} 块  ·  处理 {row.get('processed', '—')} 块",
+                      f"地图偏移 {row.get('shifts', '—')} 次  ·  加载 {row.get('loads', '—')} 次"]
+            if any(key in row for key in ACTION_COUNTS):
+                lines += [f"子地图读取 {row.get('io_reads', '—')} 次  ·  缓存命中 {row.get('io_hits', '—')} 次",
+                          f"地图生成 {row.get('generations', '—')} 次"]
+            lines += [f"扫描 {row.get('scanned', '—')} 块  ·  处理 {row.get('processed', '—')} 块",
                       f"地块月步 {row.get('steps', '—')}  ·  区域记录 {row.get('records', '—')}",
                       f"抽象地块 {row.get('remote', '—')}  ·  远程暂缓 {row.get('pending', '—')}",
                       f"短期记忆待移交 {row.get('departures', '—')} 块"]
@@ -740,7 +780,14 @@ class Recorder:
         source = self.ambient if self.ambient and self.ambient.timings.count else self.case
         if not source:
             return ()
-        return tuple((r["total_ms"], r["sim_ms"]) for r in source.timings.recent)
+        points = []
+        for row in source.timings.recent:
+            point = (row["total_ms"], row["sim_ms"])
+            if "rest_ms" in row:
+                other = 0 if row["bottleneck"] == ACTION_TIMES["sim_ms"] else row["bottleneck_ms"]
+                point += (other, row.get("shifts", 0))
+            points.append(point)
+        return tuple(points)
 
     def _line(self, row, pos):
         # Keep the completed case visible until a new test or a separate incident.

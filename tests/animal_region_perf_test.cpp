@@ -18,6 +18,7 @@
 #include "options_helpers.h"
 #include "overmapbuffer.h"
 #include "point.h"
+#include "simulation_performance.h"
 
 namespace
 {
@@ -137,6 +138,7 @@ void measure( int count, int width, int years, int block )
     calendar::turn = calendar::turn_zero + calendar::season_length() * ( 4 * years );
     const auto before = performance();
     const cell position = block_origin( block );
+    simulation_performance::sample sample( "regional_revisit" );
     const auto start = timer::now();
     background();
     const auto idle = timer::now();
@@ -145,6 +147,7 @@ void measure( int count, int width, int years, int block )
     const auto settled = performance();
     prepare( position, 1 );
     const auto hot = timer::now();
+    const simulation_performance::result timing = sample.finish();
     const auto repeated = performance();
     const int area = width * width;
     CHECK( before.records == count );
@@ -155,6 +158,13 @@ void measure( int count, int width, int years, int block )
     CHECK( settled.steps - before.steps == 12LL * years * area );
     CHECK( repeated.steps == settled.steps );
     CHECK( repeated.scanned - settled.scanned <= 2 );
+    // Pure settlement must not read, materialize or even probe real submaps.
+    CHECK( timing.io_reads == 0 );
+    CHECK( timing.io_hits == 0 );
+    CHECK( timing.generations == 0 );
+    CHECK( timing.loads == 0 );
+    CHECK( timing.shifts == 0 );
+    CHECK( timing.total_ms >= ms( hot, start ) );
     std::printf( "REGION_PERF,%d,%d,%d,%d,%d,%d,%d,%.4f,%.4f,%.4f\n",
                  count, area, years, to_days<int>( calendar::season_length() ),
                  static_cast<int>( settled.scanned - before.scanned ),

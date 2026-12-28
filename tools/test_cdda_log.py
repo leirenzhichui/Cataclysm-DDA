@@ -112,6 +112,24 @@ class LogLayoutTests(unittest.TestCase):
             self.assertFalse(window.follow)
             window.control("latest", 0, 0)
             self.assertEqual(window.log.yview()[0], 0)
+            timings.add(dict(action="drive", build="MSVC /O2", total_ms=155,
+                             sim_ms=4, render_ms=150, rest_ms=1, shifts=2), "08:30:01")
+            window.pages["性能监控"] = timings.summary(detailed=True)
+            window.timings = ((155, 4, 150, 2),)
+            window.render_page()
+            for width in (380, 590, 820):
+                root.geometry(f"{width}x680")
+                root.update()
+                canvas = window.chart
+                self.assertLess(canvas.winfo_width(), window.log.winfo_width())
+                self.assertEqual(1, sum(canvas.type(i) == "oval" for i in canvas.find_all()))
+                headers = [canvas.bbox(i) for i in canvas.find_all()
+                           if canvas.type(i) == "text" and canvas.itemcget(i, "text") != "16"]
+                self.assertEqual(len(headers), 4)
+                self.assertGreaterEqual(headers[0][0], 0)
+                self.assertLess(headers[-1][2], canvas.winfo_width())
+                for left, right in zip(headers, headers[1:]):
+                    self.assertLess(left[2], right[0])
             window.select_page(0)
             self.assertIsNone(window.chart)
 

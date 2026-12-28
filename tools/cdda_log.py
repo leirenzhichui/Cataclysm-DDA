@@ -334,24 +334,41 @@ def draw_timings(canvas, samples):
     width, height = canvas.winfo_width(), canvas.winfo_height()
     if width < 100 or height < 60:
         return
-    peak = max(max(pair) for pair in samples)
+    detailed = any(len(point) == 4 for point in samples)
+    peak = max(point[0] for point in samples)
     ceiling = max(peak, 0.001)
-    canvas.create_text(10, 15, anchor="w", fill=MUTED, font=(FONT, 9),
-                       text=f"总计 {samples[-1][0]:.2f}")
-    canvas.create_text(width // 2, 15, anchor="center", fill=MINT, font=(FONT, 9),
-                       text=f"模拟 {samples[-1][1]:.2f}")
-    canvas.create_text(width - 10, 15, anchor="e", fill=TEXT, font=(FONT, 9),
-                       text=f"峰值 {peak:.2f}")
-    base = height - 9
+    blue = "#86bdff"
+    if detailed:
+        # Keep the legend compact even on the narrowest supported window.
+        for x, color, label in ((.11, MUTED, "总计"), (.31, MINT, "模拟"),
+                                (.59, GOLD, "其他主耗时"), (.88, blue, "● 跨界")):
+            canvas.create_text(round(width * x), 15, fill=color, font=(FONT, 9), text=label)
+    else:
+        canvas.create_text(10, 15, anchor="w", fill=MUTED, font=(FONT, 9),
+                           text=f"总计 {samples[-1][0]:.2f}")
+        canvas.create_text(width // 2, 15, anchor="center", fill=MINT, font=(FONT, 9),
+                           text=f"模拟 {samples[-1][1]:.2f}")
+        canvas.create_text(width - 10, 15, anchor="e", fill=TEXT, font=(FONT, 9),
+                           text=f"峰值 {peak:.2f}")
+    base = height - (14 if detailed else 9)
     scale = (base - 32) / ceiling
     dx = (width - 20) / max(len(samples), 10)
     canvas.create_line(10, base, width - 10, base, fill=LINE)
-    for index, (total, sim) in enumerate(samples):
+    for index, point in enumerate(samples):
+        total, sim = point[:2]
         x = width - 10 - (len(samples) - index - .5) * dx
+        stroke = max(1, int(dx * .76))
         for value, color in ((total, MUTED), (sim, MINT)):
             if value > 0:
                 canvas.create_line(x, base, x, base - value * scale, fill=color,
-                                   width=max(1, int(dx * .76)))
+                                   width=stroke)
+        if len(point) == 4:
+            other, shifts = point[2:]
+            if other:
+                top = base - total * scale
+                canvas.create_line(x, top, x, top + other * scale, fill=GOLD, width=stroke)
+            if shifts:
+                canvas.create_oval(x - 1.5, base + 4, x + 1.5, base + 7, fill=blue, outline="")
     if peak > 16:
         y = base - 16 * scale
         canvas.create_line(10, y, width - 10, y, fill=GOLD, dash=(3, 4))
@@ -771,14 +788,14 @@ class LogWindow:
                 elif self.page_name == "性能监控":
                     if i == 0 and "慢样本" in line:
                         tag = "error"
-                    elif i == 0 or line.startswith(("本次耗时分布", "本次工作量", "场景统计", "全程峰值",
+                    elif i == 0 or line.startswith(("本次耗时分布", "其中世界模拟", "本次工作量", "场景统计", "全程峰值",
                                                     "最近慢样本", "上次测试")):
                         tag = "heading"
-                    elif line.startswith(("慢样本", "模拟最高", "总计最高", "[")):
+                    elif line.startswith(("慢样本", "模拟最高", "总计最高", "[", "最大分项")):
                         tag = "note"
                     elif line.startswith("模拟  "):
                         tag = "plan"
-                    elif line.startswith(("总计  ", "模拟 ≥")):
+                    elif line.startswith(("总计  ", "模拟 ≥", "编译版本")):
                         tag = "number"
                 elif i == 0 or line.startswith(("种群明细", "生境与资源", "区域生态", "实体收支")):
                     tag = "heading"
@@ -795,7 +812,8 @@ class LogWindow:
                     self.chart.bind("<Configure>", lambda e: cdda_ecology.draw(e.widget, self.survey))
                     log.window_create("end", window=self.chart)
                     log.insert("end", "\n")
-                if i == 4 and self.page_name == "性能监控" and self.timings:
+                if (self.page_name == "性能监控" and self.timings and self.chart is None
+                        and line.startswith("总计  ")):
                     self.chart = tk.Canvas(log, bg=CARD, highlightthickness=0, height=112,
                                            width=max(230, log.winfo_width() - 12))
                     self.chart.bind("<Configure>", lambda e: draw_timings(e.widget, self.timings))

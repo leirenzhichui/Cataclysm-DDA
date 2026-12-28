@@ -85,6 +85,54 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("模拟 40.000 毫秒", pages["性能监控"])
         self.assertNotIn("地图（不含模拟）", pages["性能监控"])
 
+    def test_full_action_breakdown_separates_simulation_and_map_costs(self):
+        self.send("start", "驾驶性能", checks=[])
+        self.send("timing", action="drive", total_ms=9, sim_ms=8, animal_ms=6, npc_ms=2,
+                  map_ms=1, shifts=0, rest_ms=0, build="MSVC /O2")
+        self.send("timing", action="drive", total_ms=100, sim_ms=4, monster_ms=3, npc_ms=1,
+                  map_ms=6, shifts=2, loads=1, io_ms=40, gen_ms=8, cache_ms=6, vision_ms=4,
+                  spawn_ms=3, vehicle_ms=7, ai_ms=9, render_ms=11, rest_ms=2,
+                  io_reads=7, io_hits=180, generations=1, build="MSVC /O2")
+        pages = self.pages()
+        body = pages["性能监控"]
+        for label in ("驾驶跨界  ·  慢样本", "编译版本  MSVC /O2",
+                      "最大分项  子地图读取与解析  40.000 毫秒  ·  40.0%",
+                      "驾驶未跨界  ·  1 次", "驾驶跨界  ·  1 次", "跨地图边界  ·  1 次",
+                      "子地图读取 7 次  ·  缓存命中 180 次", "地图生成 1 次",
+                      "地图加载与偏移  6.000", "未分类  2.000", "其中世界模拟", "怪物  3.000"):
+            self.assertIn(label, body)
+        self.assertIn("编译版本  MSVC /O2", pages["测试报告"])
+        self.assertEqual(self.rec.timing_chart(), ((9, 8, 0, 0), (100, 4, 40, 2)))
+        with (self.rec.case.folder / "性能监控.csv").open(encoding="utf-8-sig") as f:
+            first, second = csv.DictReader(f)
+        self.assertEqual(first["整次动作最大分项"], "世界模拟")
+        self.assertEqual(first["最耗时模拟分项"], "动物实体")
+        self.assertEqual(second["编译版本"], "MSVC /O2")
+        self.assertEqual(second["整次动作最大分项"], "子地图读取与解析")
+        self.assertEqual(second["最大分项毫秒"], "40")
+        self.assertEqual(second["地图生成次数"], "1")
+        self.assertEqual(second["缓存命中次数"], "180")
+        fields = ("模拟阻塞", "地图", "子地图读取与解析", "地图生成", "地图缓存",
+                  "大地图视野", "实体加载", "车辆移动", "泡内 AI", "绘制刷新", "未分类")
+        self.assertEqual(sum(int(second[name + "毫秒"]) for name in fields), 100)
+        self.rec = Recorder()
+        self.assertEqual(self.pages(), pages)
+
+    def test_legacy_rows_and_invalid_new_fields_do_not_distort_action_costs(self):
+        for invalid in ({"io_reads": -1}, {"ai_ms": float("nan")}, {"gen_ms": -1}):
+            self.send("timing", action="walk", total_ms=100, sim_ms=0, **invalid)
+        self.send("timing", action="walk", total_ms=40, sim_ms=1, map_ms=2)
+        self.assertNotIn("最大分项", self.pages()["性能监控"])
+        self.assertEqual(self.rec.skipped, 3)
+        self.send("timing", action="walk", total_ms=0, sim_ms=0, rest_ms=0, build="MSVC /Od")
+        self.assertIn("最大分项  —", self.pages()["性能监控"])
+        self.assertEqual(self.rec.timing_chart(), ((40, 1), (0, 0, 0, 0)))
+        with (self.rec.case.folder / "性能监控.csv").open(encoding="utf-8-sig") as f:
+            legacy, current = csv.DictReader(f)
+        self.assertEqual(legacy["整次动作最大分项"], "")
+        self.assertEqual(legacy["未分类毫秒"], "")
+        self.assertEqual(current["编译版本"], "MSVC /Od")
+
     def test_census_exports_only_observed_populations(self):
         self.send("start", "离场", checks=[])
         data = dict(center=[4, 7, 0], stock=34, species=[dict(name="野兔", alive=0, dead=3)])
