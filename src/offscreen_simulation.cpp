@@ -15,6 +15,7 @@
 #include "automation_ecology.h"
 #include "animal_habitat.h"
 #include "animal_population.h"
+#include "animal_region.h"
 #include "automation_telemetry.h"
 #include "automation_watch.h"
 #include "bodypart.h"
@@ -2183,6 +2184,7 @@ void overmapbuffer::track_offscreen( const tripoint_abs_sm &pos )
 void overmapbuffer::track_offscreen_fire( const tripoint_abs_sm &pos, const submap &sm )
 {
     if( pos.z() == 0 ) {
+        animal_region::leave( pos );
         offscreen::anomaly::refresh( project_to<coords::omt>( pos ) );
     }
     if( sm.field_count && !fires_in( sm ).empty() ) {
@@ -2246,6 +2248,7 @@ void overmapbuffer::process_offscreen( const tripoint_abs_ms &player )
     int active = 0;
     int processed = 0;
     offscreen::sync_option();
+    animal_region::background();
     const bool enabled = get_option<bool>( "OFFSCREEN_SIMULATION" );
     map &here = reality_bubble();
     std::vector<due_area> due;

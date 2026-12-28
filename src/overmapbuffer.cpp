@@ -1,3 +1,4 @@
+#include "animal_region.h"
 #include "offscreen_events.h"
 #include "offscreen_casualties.h"
 #include "overmapbuffer.h"
@@ -1828,6 +1829,7 @@ void overmapbuffer::despawn_monster( const monster &critter )
     } else {
         om.monster_map.insert( std::make_pair( sm, critter ) );
         track_offscreen( critter.pos_abs_sm() );
+        animal_region::depart( critter );
     }
 }
 

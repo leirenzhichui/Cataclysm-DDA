@@ -1,4 +1,5 @@
 #include "animal_population.h"
+#include "animal_region.h"
 
 #include <algorithm>
 #include <array>
@@ -454,6 +455,7 @@ void add( patch &p, monster &mon, std::set<tile> &occupied )
 
 void clear()
 {
+    animal_region::clear();
     sites.clear();
     arrivals.clear();
     salt = 0;
@@ -529,6 +531,14 @@ void tick_at( map &here, time_point when )
     settle( land, occupied, false, when );
 }
 
+void projected( const cell &key, bool present )
+{
+    site &s = sites[key];
+    s.through = s.checked = to_turn<int>( calendar::turn );
+    s.empty = present ? -1 : s.checked;
+    s.former = true;
+}
+
 void resumed( const cell &key )
 {
     if( key.z() == 0 ) {
@@ -549,7 +559,7 @@ static void regional_at( const std::set<cell> &keys, time_point when )
         tripoint_om_sm local;
         std::tie( region, local ) = project_remain<coords::om>( key );
         overmap *om = overmap_buffer.get_existing( region );
-        if( !om || key.z() != 0 ) {
+        if( !om || key.z() != 0 || animal_region::active( key ) ) {
             continue;
         }
         const auto clock = om->offscreen_updates.find( local );
@@ -619,6 +629,9 @@ void catch_up( const cell &origin, int width, point_rel_sm shift )
                 continue;
             }
             const cell key( origin.xy() + point( x, y ), 0 );
+            if( animal_region::active( key ) ) {
+                continue;
+            }
             const auto it = sites.find( key );
             if( it == sites.end() ) {
                 candidates.push_back( key );
@@ -692,6 +705,7 @@ void revisit()
     // All returning submaps have finished their own overdue combat and meals.
     // Resolve the region once, before any monster bucket is handed to the AI.
     regional( arrivals );
+    animal_region::return_to_map( arrivals );
     arrivals.clear();
 }
 
@@ -723,6 +737,7 @@ void background( const tile &player )
 
 void save( JsonOut &out )
 {
+    animal_region::save( out );
     out.member( "wildlife_seed", salt );
     out.member( "wildlife_sites" );
     out.start_array();
@@ -743,6 +758,7 @@ void save( JsonOut &out )
 
 void load( const JsonObject &obj )
 {
+    animal_region::load( obj );
     obj.read( "wildlife_seed", salt );
     for( JsonArray row : obj.get_array( "wildlife_sites" ) ) {
         cell key;

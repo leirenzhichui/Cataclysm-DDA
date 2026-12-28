@@ -1,0 +1,607 @@
+#include "animal_region.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <iterator>
+#include <map>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "animal_habitat.h"
+#include "animal_needs.h"
+#include "animal_population.h"
+#include "automation_ecology.h"
+#include "automation_telemetry.h"
+#include "automation_watch.h"
+#include "avatar.h"
+#include "calendar.h"
+#include "character_id.h"
+#include "creature_tracker.h"
+#include "effect.h"
+#include "game.h"
+#include "item.h"
+#include "json.h"
+#include "line.h"
+#include "map.h"
+#include "map_scale_constants.h"
+#include "mapbuffer.h"
+#include "mongroup.h"
+#include "monster.h"
+#include "mtype.h"
+#include "npc.h"
+#include "offscreen_events.h"
+#include "options.h"
+#include "overmap.h"
+#include "overmapbuffer.h"
+#include "point.h"
+#include "submap.h"
+#include "type_id.h"
+
+namespace animal_region
+{
+namespace
+{
+using cell = tripoint_abs_sm;
+using tile = tripoint_abs_ms;
+enum guild : size_t { deer, wolves, rabbits, squirrels, kinds };
+using levels = std::array<double, kinds>;
+const std::array<mtype_id, kinds> adults = { mtype_id( "mon_deer" ), mtype_id( "mon_wolf" ),
+        mtype_id( "mon_wild_rabbit" ), mtype_id( "mon_squirrel" )
+};
+constexpr std::array<int, kinds> capacity = { 4, 3, 5, 4 };
+constexpr time_duration memory = 7_days;
+
+// Only abundance, habitat and rounding error survive the long absence.
+// No off-map names, locations, death rolls, litters or per-animal timers.
+struct habitat {
+    levels abundance{};
+    levels residual{};
+    double vegetation = 1;
+    double prey = 1;
+    double pressure = 0;
+    double threat = 0;
+    double quality = 1;
+    int through = 0;
+    int months = 0;
+    bool remote = false;
+};
+std::map<cell, habitat> records;
+std::map<cell, time_point> departures;
+int last_day = -1;
+unsigned seed = 0;
+
+bool enabled()
+{
+    return get_option<bool>( "OFFSCREEN_SIMULATION" ) &&
+           get_option<bool>( "OFFSCREEN_ANIMAL_NEEDS" );
+}
+
+double clip( double value )
+{
+    return std::clamp( value, 0.0, 1.0 );
+}
+
+unsigned draw( const cell &key, int period, unsigned purpose )
+{
+    uint32_t x = seed ^ ( key.x() * 73856093U ) ^ ( key.y() * 19349663U ) ^
+                 ( period * 83492791U ) ^ ( purpose * 2654435761U );
+    x ^= x >> 16;
+    x *= 0x7feb352dU;
+    x ^= x >> 15;
+    x *= 0x846ca68bU;
+    return x ^ ( x >> 16 );
+}
+
+size_t species( const monster &mon )
+{
+    const auto &id = mon.type->id.str();
+    if( id == "mon_deer_fawn" ) {
+        return deer;
+    }
+    if( id == "mon_wolf_pup" ) {
+        return wolves;
+    }
+    if( id == "mon_wild_rabbit_baby" ) {
+        return rabbits;
+    }
+    return std::find( adults.begin(), adults.end(), mon.type->id ) - adults.begin();
+}
+
+bool ordinary( monster &mon )
+{
+    static const efftype_id leashed( "leashed" );
+    static const efftype_id pet( "pet" );
+    return species( mon ) < kinds && animal_needs::free_wildlife( mon ) &&
+           mon.nickname.empty() && mon.unique_name.empty() && mon.mission_fused.empty() &&
+           mon.inv.empty() && mon.dissectable_inv.empty() && !mon.is_nemesis() &&
+           !mon.mounted_player && !mon.mounted_player_id.is_valid() && !mon.dragged_foe_id.is_valid() &&
+           mon.grabbed_limbs.empty() && !mon.movement_impaired() &&
+           !mon.tied_item && !mon.tack_item && !mon.armor_item && !mon.storage_item && !mon.battery_item &&
+           mon.get_summon_time() == calendar::turn_zero && !mon.get_summoner() &&
+           !mon.has_effect( leashed ) && !mon.has_effect( pet ) &&
+           !mon.maybe_get_value( automation::tracking::monster_key );
+}
+
+int month( int turn )
+{
+    return 3LL * turn / to_turns<int>( calendar::season_length() );
+}
+
+int boundary( int m )
+{
+    return ( static_cast<int64_t>( m ) * to_turns<int>( calendar::season_length() ) + 2 ) / 3;
+}
+
+// Adjacent occupied habitats exchange a small fraction of their abundance.
+// Read the previous month for every cell before publishing the next one.
+habitat evolve( const cell &key, const habitat &old, int m )
+{
+    habitat next = old;
+    const int at = boundary( m );
+    next.through = at;
+    if( offscreen::enabled_elapsed( time_point( old.through ), time_point( at ) ) <= 0_turns ) {
+        return next;
+    }
+    ++next.months;
+    const auto season = season_of_year( time_point( at - 1 ) );
+    const bool winter = season == WINTER;
+    const double growth = winter ? 0.05 : season == SPRING ? 0.46 : season == SUMMER ? 0.32 : 0.18;
+    const auto &a = old.abundance;
+    const double grazers = a[deer] + 0.35 * a[rabbits] + 0.15 * a[squirrels];
+    next.vegetation = clip( old.vegetation + growth * ( old.quality - old.vegetation ) -
+                            0.065 * grazers - 0.04 * old.threat );
+    next.prey = clip( old.prey + ( winter ? 0.13 : 0.32 ) * ( old.vegetation - old.prey ) -
+                      0.075 * a[wolves] );
+    const double food = clip( 0.80 * next.prey + 0.35 * a[rabbits] + 0.18 * a[deer] +
+                              0.16 * a[squirrels] );
+    next.pressure = clip( 0.55 * grazers + 0.55 * a[wolves] -
+                          0.4 * ( next.vegetation + food ) );
+    next.threat = old.threat * 0.92;
+    for( size_t k = 0; k < kinds; ++k ) {
+        double net = 0;
+        double hunters = a[wolves];
+        for( const point &d : { point::north, point::south, point::east, point::west } ) {
+            const auto other = records.find( key + d );
+            if( other == records.end() || !other->second.remote || month( other->second.through ) != m - 1 ) {
+                continue;
+            }
+            const auto &b = other->second.abundance;
+            net += b[k] - a[k];
+            hunters += b[wolves] * 0.20;
+        }
+        const bool small = k == rabbits || k == squirrels;
+        const double supply = k == wolves ? food : next.vegetation;
+        const double target = clip( supply - ( k == wolves ? 0.10 : 0.0 ) - old.threat * 0.25 );
+        const double reproduction = winter ? 0.0 : ( small ? 0.38 : 0.18 );
+        const double mortality = ( small ? 0.04 : 0.015 ) + ( winter ? 0.035 : 0.0 ) +
+                                 ( k == wolves ? 0.0 : hunters * ( small ? 0.105 : 0.04 ) ) +
+                                 0.22 * std::max( 0.0, 0.38 - supply ) + old.threat * 0.08;
+        double n = a[k] + a[k] * ( reproduction * ( target - a[k] ) - mortality ) +
+                   ( small ? 0.025 : 0.012 ) * net;
+        if( small && n < 0.05 && !winter && supply > 0.55 && draw( key, m, k ) % 160 == 0 ) {
+            n += 0.09;
+        }
+        next.abundance[k] = clip( n );
+    }
+    return next;
+}
+
+void advance()
+{
+    const int now = to_turn<int>( calendar::turn );
+    const int last = month( now );
+    std::map<int, std::vector<cell>> due;
+    for( const auto &[key, h] : records ) {
+        if( h.remote && month( h.through ) < last ) {
+            due[month( h.through ) + 1].push_back( key );
+        }
+    }
+    std::vector<cell> working;
+    for( auto it = due.begin(); it != due.end(); ++it ) {
+        working.insert( working.end(), it->second.begin(), it->second.end() );
+        const auto after = std::next( it );
+        const int end = after == due.end() ? last + 1 : after->first;
+        std::vector<habitat> updates( working.size() );
+        for( int m = it->first; m < end; ++m ) {
+            for( size_t i = 0; i < working.size(); ++i ) {
+                updates[i] = evolve( working[i], records.at( working[i] ), m );
+            }
+            for( size_t i = 0; i < working.size(); ++i ) {
+                records.at( working[i] ) = updates[i];
+            }
+        }
+    }
+}
+
+bool safe( const overmap &om, const cell &key, const submap &sm )
+{
+    if( !sm.spawns.empty() || sm.field_count || sm.camp || !sm.vehicles.empty() ) {
+        return false;
+    }
+    return std::none_of( om.get_npcs().begin(), om.get_npcs().end(), [&]( const auto &who ) {
+        return who && rl_dist( who->pos_abs_sm(), key ) <= 1;
+    } );
+}
+
+bool absorb( const cell &key, time_point since )
+{
+    point_abs_om region;
+    tripoint_om_sm local;
+    std::tie( region, local ) = project_remain<coords::om>( key );
+    overmap *om = overmap_buffer.get_existing( region );
+    submap *sm = om ? MAPBUFFER.lookup_submap( key ) : nullptr;
+    if( !sm || !safe( *om, key, *sm ) ) {
+        return false;
+    }
+    const auto clock = om->offscreen_updates.find( local );
+    const auto bucket = om->monster_map.equal_range( local );
+    levels counts{};
+    int total = 0;
+    for( auto it = bucket.first; it != bucket.second; ++it ) {
+        monster &mon = it->second;
+        if( mon.is_dead() || !ordinary( mon ) || !animal_habitat::suitable_site( mon.pos_abs(), *sm ) ) {
+            return false;
+        }
+        ++counts[species( mon )];
+        ++total;
+    }
+    if( ( total && clock == om->offscreen_updates.end() ) || ( !total && !records.count( key ) ) ) {
+        return false;
+    }
+    if( clock != om->offscreen_updates.end() ) {
+        if( !offscreen::progress( key, clock->second ).actions.empty() ) {
+            return false;
+        }
+        since = std::max( since, clock->second );
+    }
+    if( !seed ) {
+        seed = g->get_seed() | 1U;
+    }
+    habitat &h = records[key];
+    for( size_t k = 0; k < kinds; ++k ) {
+        h.abundance[k] = clip( counts[k] / capacity[k] + h.residual[k] );
+    }
+    h.through = to_turn<int>( since );
+    h.remote = true;
+    animal_habitat::regional_resources( key, *sm, since, h.vegetation, h.prey, h.quality );
+    int danger = 0;
+    static const species_id zombies( "ZOMBIE" );
+    for( const point &d : { point::north, point::east, point::south, point::west } ) {
+        const auto nearby = om->monster_map.equal_range( local + d );
+        for( auto it = nearby.first; it != nearby.second; ++it ) {
+            danger += it->second.in_species( zombies );
+        }
+    }
+    h.threat = clip( 0.15 * danger );
+    for( auto it = bucket.first; it != bucket.second; ) {
+        automation::ecology::event( it->second, "abstracted" );
+        it = om->monster_map.erase( it );
+    }
+    if( clock != om->offscreen_updates.end() ) {
+        automation::telemetry::simulated( key, false, to_turns<int>( calendar::turn - since ),
+                                          0, 0, total, false, to_turn<int>( calendar::turn ),
+                                          to_turns<int>( offscreen::enabled_elapsed( since, calendar::turn ) ) );
+        offscreen::discard( key );
+        om->offscreen_updates.erase( clock );
+    }
+    return true;
+}
+
+// Short returns retain identity. Approximate a few minutes of quiet activity
+// with a bounded walk through connected natural tiles, never a fresh spawn.
+void wander( const cell &key, overmap &om, const tripoint_om_sm &local, const submap &sm,
+             time_duration away )
+{
+    if( away < 1_minutes || away >= memory || !safe( om, key, sm ) ) {
+        return;
+    }
+    const auto bucket = om.monster_map.equal_range( local );
+    std::set<tile> occupied;
+    for( auto it = bucket.first; it != bucket.second; ++it ) {
+        if( !ordinary( it->second ) || it->second.is_dead() ) {
+            return;
+        }
+        occupied.insert( it->second.pos_abs() );
+    }
+    const std::array<point, 4> dirs = { point::north, point::east, point::south, point::west };
+    const int minutes = to_minutes<int>( away );
+    for( auto it = bucket.first; it != bucket.second; ++it ) {
+        monster &mon = it->second;
+        const tile start = mon.pos_abs();
+        const unsigned roll = draw( key, to_minutes<int>( calendar::turn - calendar::turn_zero ),
+                                    start.x() * 31U + start.y() );
+        if( static_cast<int>( roll % 100 ) >= std::min( 90, minutes * 18 ) || !animal_habitat::open_range( mon, sm ) ) {
+            continue;
+        }
+        tile pos = start;
+        const int steps = 1 + ( roll >> 8 ) % std::min( 8, minutes );
+        std::set<tile> path{ pos };
+        for( int i = 0; i < steps; ++i ) {
+            const tile prev = pos;
+            for( unsigned j = 0; j < 4; ++j ) {
+                const tile next = pos + dirs[( ( roll >> ( 2 * i + 10 ) ) + j ) % 4];
+                if( project_to<coords::sm>( next ) == key && !path.count( next ) &&
+                    !occupied.count( next ) && rl_dist( next, get_avatar().pos_abs() ) > 1 &&
+                    animal_habitat::natural_step( next, sm ) ) {
+                    pos = next;
+                    path.insert( pos );
+                    break;
+                }
+            }
+            if( prev == pos ) {
+                break;
+            }
+        }
+        if( pos != start ) {
+            occupied.erase( start );
+            occupied.insert( pos );
+            mon.spawn( pos );
+        }
+    }
+}
+
+void realize( const cell &key, habitat &h, overmap &om, const tripoint_om_sm &local, submap &sm )
+{
+    const auto bucket = om.monster_map.equal_range( local );
+    std::set<tile> occupied;
+    for( auto it = bucket.first; it != bucket.second; ++it ) {
+        occupied.insert( it->second.pos_abs() );
+    }
+    for( const auto &who : om.get_npcs() ) {
+        if( who ) {
+            occupied.insert( who->pos_abs() );
+        }
+    }
+    const int period = month( h.through );
+    bool present = false;
+    for( size_t k = 0; k < kinds; ++k ) {
+        const mtype_id &id = adults[k];
+        if( !id.is_valid() || MonsterGroupManager::monster_is_blacklisted( id ) ) {
+            continue;
+        }
+        const int target = static_cast<int>( h.abundance[k] * capacity[k] +
+                                             draw( key, period, 10 + k ) % 10000 / 10000.0 );
+        int placed = 0;
+        const unsigned offset = draw( key, period, 20 + k );
+        for( int n = 0; n < SEEX * SEEY && placed < target; ++n ) {
+            const int i = ( offset % ( SEEX * SEEY ) + 37 * n ) % ( SEEX * SEEY );
+            const tile pos = project_to<coords::ms>( key ) + point( i % SEEX, i / SEEX );
+            if( occupied.count( pos ) || rl_dist( pos, get_avatar().pos_abs() ) < 5 ||
+                get_creature_tracker().creature_at<Creature>( pos ) ||
+                !animal_habitat::natural_step( pos, sm ) || !animal_habitat::suitable_site( pos, sm ) ) {
+                continue;
+            }
+            monster &mon = om.monster_map.emplace( local, monster( id ) )->second;
+            mon.spawn( pos );
+            offscreen::identity( mon );
+            mon.set_value( "__eco_origin", "regional" );
+            automation::ecology::event( mon, "realized" );
+            occupied.insert( pos );
+            present = true;
+            ++placed;
+        }
+        h.residual[k] = h.abundance[k] - static_cast<double>( placed ) / capacity[k];
+    }
+    animal_habitat::settle_region( key, sm, h.vegetation, h.prey );
+    animal_population::projected( key, present );
+    h.remote = false;
+}
+} // namespace
+
+bool active( const cell &key )
+{
+    const auto it = records.find( key );
+    return it != records.end() && it->second.remote;
+}
+
+void depart( const monster &mon )
+{
+    if( mon.posz() == 0 && species( mon ) < kinds && enabled() && animal_needs::free_wildlife( mon ) ) {
+        departures.emplace( mon.pos_abs_sm(), calendar::turn );
+    }
+}
+
+void leave( const cell &key )
+{
+    if( records.count( key ) && !active( key ) && enabled() ) {
+        departures.emplace( key, calendar::turn );
+    }
+}
+
+void background()
+{
+    const int today = to_days<int>( calendar::turn - calendar::turn_zero );
+    if( today == last_day || !enabled() ) {
+        return;
+    }
+    last_day = today;
+    for( auto it = departures.begin(); it != departures.end(); ) {
+        if( offscreen::enabled_elapsed( it->second, calendar::turn ) >= memory &&
+            !get_map().inbounds( project_to<coords::ms>( it->first ) ) ) {
+            absorb( it->first, it->second );
+            it = departures.erase( it );
+        } else {
+            ++it;
+        }
+    }
+    advance();
+}
+
+void prepare( const cell &origin, int width, point_rel_sm shift )
+{
+    offscreen::sync_option();
+    if( !enabled() ) {
+        return;
+    }
+    for( int x = 0; x < width; ++x ) {
+        for( int y = 0; y < width; ++y ) {
+            if( shift != point_rel_sm::zero && x + shift.x() >= 0 && x + shift.x() < width &&
+                y + shift.y() >= 0 && y + shift.y() < width ) {
+                continue;
+            }
+            const cell key( origin.xy() + point( x, y ), 0 );
+            if( active( key ) ) {
+                continue;
+            }
+            auto it = departures.find( key );
+            if( it == departures.end() ) {
+                // A pre-regional save may only have a simulation clock.
+                point_abs_om region;
+                tripoint_om_sm local;
+                std::tie( region, local ) = project_remain<coords::om>( key );
+                if( const overmap *om = overmap_buffer.get_existing( region ) ) {
+                    const auto clock = om->offscreen_updates.find( local );
+                    if( clock != om->offscreen_updates.end() && om->monster_map.count( local ) ) {
+                        it = departures.emplace( key, clock->second ).first;
+                    }
+                }
+            }
+            if( it != departures.end() && offscreen::enabled_elapsed( it->second, calendar::turn ) >= memory ) {
+                absorb( key, it->second );
+            }
+        }
+    }
+    advance();
+}
+
+void return_to_map( const std::set<cell> &keys )
+{
+    for( const cell &key : keys ) {
+        const auto it = departures.find( key );
+        const bool remote = active( key );
+        if( !remote && it == departures.end() ) {
+            continue;
+        }
+        point_abs_om region;
+        tripoint_om_sm local;
+        std::tie( region, local ) = project_remain<coords::om>( key );
+        overmap *om = overmap_buffer.get_existing( region );
+        submap *sm = om ? MAPBUFFER.lookup_submap( key ) : nullptr;
+        if( sm && remote ) {
+            realize( key, records.at( key ), *om, local, *sm );
+        } else if( sm && enabled() ) {
+            wander( key, *om, local, *sm, offscreen::enabled_elapsed( it->second, calendar::turn ) );
+        }
+        departures.erase( key );
+    }
+}
+
+void clear()
+{
+    records.clear();
+    departures.clear();
+    last_day = -1;
+    seed = 0;
+}
+
+void save( JsonOut &out )
+{
+    out.member( "regional_seed", seed );
+    out.member( "regional_departures" );
+    out.start_array();
+    for( const auto &[key, when] : departures ) {
+        out.start_array();
+        out.write( key );
+        out.write( to_turn<int>( when ) );
+        out.end_array();
+    }
+    out.end_array();
+    out.member( "regional_ecology" );
+    out.start_array();
+    for( const auto &[key, h] : records ) {
+        out.start_object();
+        out.member( "key", key );
+        out.member( "remote", h.remote );
+        out.member( "through", h.through );
+        out.member( "months", h.months );
+        out.member( "abundance", h.abundance );
+        out.member( "residual", h.residual );
+        out.member( "vegetation", h.vegetation );
+        out.member( "prey", h.prey );
+        out.member( "pressure", h.pressure );
+        out.member( "threat", h.threat );
+        out.member( "quality", h.quality );
+        out.end_object();
+    }
+    out.end_array();
+}
+
+void load( const JsonObject &obj )
+{
+    clear();
+    if( !obj.has_array( "regional_ecology" ) ) {
+        return;
+    }
+    obj.read( "regional_seed", seed );
+    for( JsonArray row : obj.get_array( "regional_departures" ) ) {
+        cell key;
+        row.read( 0, key );
+        departures.emplace( key, time_point( row.get_int( 1 ) ) );
+    }
+    for( JsonObject row : obj.get_array( "regional_ecology" ) ) {
+        cell key;
+        row.read( "key", key );
+        habitat &h = records[key];
+        row.read( "remote", h.remote );
+        row.read( "through", h.through );
+        row.read( "months", h.months );
+        row.read( "abundance", h.abundance );
+        row.read( "residual", h.residual );
+        row.read( "vegetation", h.vegetation );
+        row.read( "prey", h.prey );
+        row.read( "pressure", h.pressure );
+        row.read( "threat", h.threat );
+        row.read( "quality", h.quality );
+    }
+}
+
+static void write( JsonOut &out, const cell &center, int radius )
+{
+    int cells = 0;
+    int remote = 0;
+    int through = -1;
+    int64_t months = 0;
+    std::array<double, 8> sum{};
+    for( int y = -radius; y <= radius; ++y ) {
+        for( int x = -radius; x <= radius; ++x ) {
+            const auto it = records.find( center + point( x, y ) );
+            if( it == records.end() ) {
+                continue;
+            }
+            const habitat &h = it->second;
+            ++cells;
+            remote += h.remote;
+            through = std::max( through, h.through );
+            months += h.months;
+            for( size_t i = 0; i < kinds; ++i ) {
+                sum[i] += h.abundance[i];
+            }
+            sum[4] += h.vegetation;
+            sum[5] += h.prey;
+            sum[6] += h.pressure;
+            sum[7] += h.threat;
+        }
+    }
+    out.member( "region" );
+    out.start_object();
+    out.member( "cells", cells );
+    out.member( "active", remote );
+    out.member( "through", through );
+    out.member( "months", months );
+    const std::array<const char *, 8> labels = { "deer", "wolves", "rabbits", "squirrels",
+            "vegetation", "prey", "pressure", "threat"
+    };
+    for( size_t i = 0; i < sum.size(); ++i ) {
+        out.member( labels[i], static_cast<int>( std::round( 100 * sum[i] / std::max( cells, 1 ) ) ) );
+    }
+    out.end_object();
+}
+} // namespace animal_region
+
+void animal_population::write_region( JsonOut &out, const tripoint_abs_sm &center, int radius )
+{
+    animal_region::write( out, center, radius );
+}

@@ -683,6 +683,31 @@ int food_score( const tripoint_abs_sm &key, time_point when, bool predator )
                              dormant( rate, when ) ) ) / portion );
 }
 
+void regional_resources( const tripoint_abs_sm &key, const submap &sm, time_point when,
+                         double &vegetation, double &prey, double &quality )
+{
+    const int plants = plant_rate( key, sm );
+    const int animals = prey_rate( key );
+    quality = std::min( 1.0, 0.6 + 0.1 * plants );
+    vegetation = plants ? food_score( key, when, false ) * portion / double( capacity( plants ) ) : 0;
+    prey = animals ? food_score( key, when, true ) * portion / double( capacity( animals ) ) : 0;
+}
+
+void settle_region( const tripoint_abs_sm &key, const submap &sm, double vegetation, double prey )
+{
+    range &r = ranges[key];
+    const int now = to_turn<int>( calendar::turn );
+    if( r.last <= now ) {
+        r.rate = plant_rate( key, sm );
+        r.stock = static_cast<int>( capacity( r.rate ) * vegetation );
+        r.last = now;
+    }
+    if( r.prey_last <= now ) {
+        r.prey = static_cast<int>( capacity( prey_rate( key ) ) * prey );
+        r.prey_last = now;
+    }
+}
+
 bool small_prey( const monster &mon, const submap &sm, time_point when )
 {
     const auto key = mon.pos_abs_sm();

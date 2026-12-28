@@ -41,6 +41,9 @@ struct observation {
     int winter_store = 0;
 };
 
+void regional_resources( const tripoint_abs_sm &key, const submap &sm, time_point when,
+                         double &vegetation, double &prey, double &quality );
+void settle_region( const tripoint_abs_sm &key, const submap &sm, double vegetation, double prey );
 int prey_stock( const tripoint_abs_sm &key );
 observation inspect( const tripoint_abs_sm &key );
 bool open_range( const monster &mon, const submap &sm );

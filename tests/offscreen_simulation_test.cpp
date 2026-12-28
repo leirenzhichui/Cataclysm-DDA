@@ -9,6 +9,7 @@
 #include "animal_needs.h"
 #include "animal_habitat.h"
 #include "animal_population.h"
+#include "animal_region.h"
 #include "automation_ecology.h"
 #include "avatar.h"
 #include "basecamp.h"
@@ -865,6 +866,96 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
             submap &ground = remote_ground( key );
             ground = submap();
             ground.set_all_ter( key == east || key == pos ? grass.id() : solid.id() );
+        }
+        SECTION( "minutes allow bounded movement without replacing individual animals" ) {
+            std::map<std::string, tripoint_abs_ms> seen;
+            for( int i = 0; i < 6; ++i ) {
+                monster &m = place( "mon_deer", i );
+                seen.emplace( offscreen::identity( m ), m.pos_abs() );
+            }
+            calendar::turn += 5_minutes;
+            animal_region::prepare( pos, 1 );
+            CHECK_FALSE( animal_region::active( pos ) );
+            animal_region::return_to_map( { pos } );
+            int moved = 0;
+            std::set<tripoint_abs_ms> occupied;
+            for( auto &entry : om.monster_map ) {
+                monster &m = entry.second;
+                const auto &before = seen.at( offscreen::identity( m ) );
+                CHECK( rl_dist( m.pos_abs(), before ) <= 5 );
+                CHECK( m.pos_abs_sm() == pos );
+                CHECK( occupied.insert( m.pos_abs() ).second );
+                moved += before != m.pos_abs();
+            }
+            CHECK( moved > 0 );
+            CHECK( occupied.size() == 6 );
+        }
+        SECTION( "named wildlife keeps its identity after a long absence" ) {
+            monster &m = place( "mon_deer", 0 );
+            m.nickname = "Doe";
+            calendar::turn += 364_days;
+            animal_region::prepare( pos, 1 );
+            CHECK_FALSE( animal_region::active( pos ) );
+            REQUIRE( om.monster_map.size() == 1 );
+            CHECK( om.monster_map.begin()->second.nickname == "Doe" );
+        }
+        SECTION( "regional wildlife persists and monthly results are independent of polling" ) {
+            const auto snapshot = []() {
+                std::stringstream saved;
+                JsonOut writer( saved );
+                offscreen::save( writer );
+                return saved.str();
+            };
+            const auto indices = [&]() {
+                std::stringstream data;
+                JsonOut out( data );
+                out.start_object();
+                animal_population::write_region( out, pos, 0 );
+                out.end_object();
+                return data.str();
+            };
+            const std::string first = offscreen::identity( place( "mon_deer", 0 ) );
+            place( "mon_deer", 1 );
+            calendar::turn += 3_days;
+            animal_region::prepare( pos, 1 );
+            CHECK_FALSE( animal_region::active( pos ) );
+            REQUIRE( om.monster_map.size() == 2 );
+            calendar::turn += 4_days;
+            animal_region::prepare( pos, 1 );
+            REQUIRE( animal_region::active( pos ) );
+            REQUIRE( om.monster_map.empty() );
+            const auto saved = snapshot();
+            calendar::turn = began + 12012_days;
+            animal_region::prepare( pos, 1 );
+            const auto direct = indices();
+            const JsonObject region = json_loader::from_string( direct ).get_object().get_object( "region" );
+            CHECK( region.get_int( "cells" ) == 1 );
+            CHECK( region.get_int( "active" ) == 1 );
+            CHECK( region.get_int( "months" ) > 300 );
+            CHECK( region.get_int( "through" ) <= to_turn<int>( calendar::turn ) );
+            for( const char *key : { "deer", "wolves", "rabbits", "squirrels", "vegetation", "prey",
+                                     "pressure", "threat" } ) {
+                const int value = region.get_int( key );
+                CHECK( value >= 0 );
+                CHECK( value <= 100 );
+            }
+            calendar::turn = began + 7_days;
+            offscreen::load( json_loader::from_string( saved ).get_object() );
+            REQUIRE( animal_region::active( pos ) );
+            for( int i = 1; i <= 33; ++i ) {
+                calendar::turn = began + i * 364_days;
+                animal_region::prepare( pos, 1 );
+            }
+            CHECK( indices() == direct );
+            animal_region::return_to_map( { pos } );
+            CHECK_FALSE( animal_region::active( pos ) );
+            const size_t size = om.monster_map.size();
+            REQUIRE( size > 0 );
+            for( auto &entry : om.monster_map ) {
+                CHECK( offscreen::identity( entry.second ) != first );
+            }
+            animal_region::return_to_map( { pos } );
+            CHECK( om.monster_map.size() == size );
         }
         SECTION( "a pup consumes half a portion locally and across the boundary" ) {
             monster &pup = place( "mon_wolf_pup", 0 );
