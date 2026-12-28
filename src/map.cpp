@@ -91,6 +91,7 @@
 #include "relic.h"
 #include "ret_val.h"
 #include "rng.h"
+#include "simulation_performance.h"
 #include "safe_reference.h"
 #include "scent_map.h"
 #include "shadowcasting.h"
@@ -7838,6 +7839,7 @@ void map::save()
 void map::load( const tripoint_abs_sm &w, const bool update_vehicle,
                 const bool pump_events )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::map_load );
     map &main_map = get_map();
     // It used to be unsafe to load a map that overlaps with the primary map;
     // Show an info line in tests to help track new errors
@@ -7855,7 +7857,10 @@ void map::load( const tripoint_abs_sm &w, const bool update_vehicle,
     submaps_with_active_items_dirty.clear();
     set_abs_sub( w );
     if( g && this == &reality_bubble() && ( zlevels || w.z() == 0 ) ) {
-        animal_region::prepare( w, my_MAPSIZE );
+        {
+            const simulation_performance::scope cost( simulation_performance::phase::region );
+            animal_region::prepare( w, my_MAPSIZE );
+        }
         animal_population::catch_up( w, my_MAPSIZE );
     }
     clear_vehicle_level_caches();
@@ -7972,11 +7977,13 @@ void map::shift( const point_rel_sm &sp )
         return;
     }
 
+    const simulation_performance::scope timing( simulation_performance::phase::map_shift );
     const tripoint_abs_sm abs = get_abs_sub();
     std::vector<tripoint_rel_sm> loaded_grids;
 
     // Inspect outgoing strips before copy_grid overwrites their pointers.
     if( this == &reality_bubble() ) {
+        const simulation_performance::scope cost( simulation_performance::phase::other );
         for( int x = 0; x < my_MAPSIZE; ++x ) {
             for( int y = 0; y < my_MAPSIZE; ++y ) {
                 if( x - sp.x() >= 0 && x - sp.x() < my_MAPSIZE &&
@@ -7995,7 +8002,10 @@ void map::shift( const point_rel_sm &sp )
 
     set_abs_sub( abs + sp );
     if( this == &reality_bubble() && ( zlevels || abs.z() == 0 ) ) {
-        animal_region::prepare( get_abs_sub(), my_MAPSIZE, sp );
+        {
+            const simulation_performance::scope cost( simulation_performance::phase::region );
+            animal_region::prepare( get_abs_sub(), my_MAPSIZE, sp );
+        }
         animal_population::catch_up( get_abs_sub(), my_MAPSIZE, sp );
     }
 
@@ -8220,6 +8230,7 @@ void map::loadn( const point_bub_sm &grid, bool update_vehicles )
     }
 
     if( this == &bubble_map && ( zlevels || abs_sub.z() == 0 ) ) {
+        const simulation_performance::scope timing( simulation_performance::phase::history );
         offscreen::history::arrive( tripoint_abs_omt( grid_abs_omt.xy(), 0 ) );
     }
     const int start_z = zlevels ? -OVERMAP_DEPTH : abs_sub.z();
@@ -9020,6 +9031,7 @@ void map::spawn_monsters( bool ignore_sight, bool spawn_nonlocal )
 {
     offscreen::casualty_batch casualties;
     if( this == &reality_bubble() ) {
+        const simulation_performance::scope timing( simulation_performance::phase::animal );
         animal_population::revisit();
     }
     const int zmin = zlevels ? -OVERMAP_DEPTH : abs_sub.z();

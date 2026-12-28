@@ -33,6 +33,7 @@
 #include "overmap.h"
 #include "overmapbuffer.h"
 #include "point.h"
+#include "simulation_performance.h"
 #include "submap.h"
 #include "type_id.h"
 
@@ -494,6 +495,7 @@ void loss( const monster &mon, time_point when )
 
 void tick( map &here )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::animal );
     const int today = to_turn<int>( calendar::turn ) / day;
     if( local_day == today || !enabled() ) {
         return;
@@ -616,6 +618,7 @@ std::vector<time_point> checkpoints( time_point first )
 
 void catch_up( const cell &origin, int width, point_rel_sm shift )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::animal );
     if( sites.empty() || !enabled() ) {
         return;
     }
@@ -705,12 +708,14 @@ void revisit()
     // All returning submaps have finished their own overdue combat and meals.
     // Resolve the region once, before any monster bucket is handed to the AI.
     regional( arrivals );
+    const simulation_performance::scope timing( simulation_performance::phase::restore );
     animal_region::return_to_map( arrivals );
     arrivals.clear();
 }
 
 void background( const tile &player )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::animal );
     const int today = to_turn<int>( calendar::turn ) / day;
     if( remote_day == today || !enabled() ) {
         return;
@@ -718,16 +723,25 @@ void background( const tile &player )
     remote_day = today;
     const cell center = project_to<coords::sm>( player );
     std::set<cell> keys;
-    for( const auto &[key, s] : sites ) {
-        if( distance( key, center ) > 48 || get_map().inbounds( project_to<coords::ms>( key ) ) ||
-            to_turn<int>( calendar::turn ) - s.checked < period ) {
-            continue;
-        }
-        for( int x = -3; x <= 3; ++x ) {
-            for( int y = -3; y <= 3; ++y ) {
-                const cell next = key + point( x, y );
-                if( distance( key, next ) <= 3 && !get_map().inbounds( project_to<coords::ms>( next ) ) ) {
-                    keys.insert( next );
+    // The ordered key compares x, then y, then z. Seek to the first
+    // eligible y in each column instead of visiting every site ever seen.
+    constexpr int radius = 48;
+    for( int dx = -radius; dx <= radius; ++dx ) {
+        const int x = center.x() + dx;
+        const int reach = radius - std::abs( dx );
+        auto it = sites.lower_bound( cell( x, center.y() - reach, -OVERMAP_DEPTH ) );
+        for( ; it != sites.end() && it->first.x() == x && it->first.y() <= center.y() + reach; ++it ) {
+            const cell &key = it->first;
+            if( get_map().inbounds( project_to<coords::ms>( key ) ) ||
+                to_turn<int>( calendar::turn ) - it->second.checked < period ) {
+                continue;
+            }
+            for( int a = -3; a <= 3; ++a ) {
+                for( int b = -3; b <= 3; ++b ) {
+                    const cell next = key + point( a, b );
+                    if( distance( key, next ) <= 3 && !get_map().inbounds( project_to<coords::ms>( next ) ) ) {
+                        keys.insert( next );
+                    }
                 }
             }
         }

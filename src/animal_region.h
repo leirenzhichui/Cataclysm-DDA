@@ -2,6 +2,7 @@
 #ifndef CATA_SRC_ANIMAL_REGION_H
 #define CATA_SRC_ANIMAL_REGION_H
 
+#include <cstdint>
 #include <set>
 
 #include "coordinates.h"
@@ -12,6 +13,18 @@ class monster;
 
 namespace animal_region
 {
+// The first four gauges are instantaneous. The remaining counters start
+// from zero on load/clear and can be differenced around a single operation.
+struct work_stats {
+    std::int64_t records = 0;
+    std::int64_t remote = 0;
+    std::int64_t pending = 0;
+    std::int64_t departures = 0;
+    std::int64_t scanned = 0;
+    std::int64_t processed = 0;
+    std::int64_t steps = 0;
+};
+work_stats performance();
 void clear();
 void save( JsonOut &out );
 void load( const JsonObject &obj );

@@ -32,6 +32,7 @@
 #include "npc.h"
 #include "item.h"
 #include "overmapbuffer.h"
+#include "simulation_performance.h"
 #include "submap.h"
 #include "game.h"
 #include "imgui/imgui.h"
@@ -790,6 +791,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         const tripoint_abs_ms preferred = project_to<coords::ms>( target ) + offset;
         record( "note", "指令 " + std::to_string( ++serial ) + "  传送到地块 " +
                 target.to_string() + "，首选落点 " + preferred.to_string() );
+        simulation_performance::sample timing( "teleport" );
         const bool moved = g->place_player_overmap( target );
         const tripoint_abs_ms actual = who.pos_abs();
         const bool inside = here.inbounds( actual ) && here.get_abs_sub().z() == actual.z();
@@ -804,6 +806,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         g->invalidate_main_ui_adaptor();
         ui_manager::redraw();
         tracking::sample_changes( true );
+        timing.finish();
         if( !arrived ) {
             telemetry::end();
         }
@@ -1533,6 +1536,8 @@ const std::string *poll( const prompt &ctxt, input_event &key )
             }
         }
     }
+    // Stop at the next input request, before any human or client wait.
+    simulation_performance::finish_action();
     finish( &ctxt );
     // Bound work per frame so local input remains responsive.
     for( int i = 0; i < 8; ++i ) {
@@ -1559,6 +1564,7 @@ const std::string *poll( const prompt &ctxt, input_event &key )
 void game_ended()
 {
     if( active ) {
+        simulation_performance::finish_action();
         finish( nullptr );
         tracking::clear();
         ecology::clear();

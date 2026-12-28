@@ -32,6 +32,7 @@
 #include "offscreen_history.h"
 #include "options.h"
 #include "point.h"
+#include "simulation_performance.h"
 #include "submap.h"
 #include "trap.h"
 #include "type_id.h"
@@ -947,6 +948,7 @@ static void local_until( time_point until )
 
 void local_population()
 {
+    const simulation_performance::scope timing( simulation_performance::phase::animal );
     time_point first = calendar::turn;
     for( monster &mon : g->all_monsters() ) {
         if( mon.has_flag( mon_flag_ANIMAL ) && mon.maybe_get_value( stamp ) && managed( mon ) ) {
@@ -962,6 +964,7 @@ void local_population()
 
 void local_turn( monster &mon, bool leaving )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::animal );
     if( mon.is_dead() || !mon.has_flag( mon_flag_ANIMAL ) ) {
         return;
     }
@@ -998,6 +1001,7 @@ void local_turn( monster &mon, bool leaving )
 
 bool local_move( monster &mon )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::animal );
     if( !mon.has_flag( mon_flag_ANIMAL ) || !hungry( mon ) || !managed( mon ) ||
         restricted( mon ) || mon.in_sleep_state() ) {
         return false;

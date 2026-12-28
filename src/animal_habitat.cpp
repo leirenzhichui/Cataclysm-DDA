@@ -25,6 +25,7 @@
 #include "offscreen_wilderness.h"
 #include "options.h"
 #include "point.h"
+#include "simulation_performance.h"
 #include "submap.h"
 #include "trap.h"
 #include "type_id.h"
@@ -929,6 +930,7 @@ bool pending( const tripoint_abs_ms &at )
 
 void tick( map &here )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::animal );
     const int hour = to_turn<int>( calendar::turn ) / 3600;
     if( ranges.empty() || last_tick == hour ) {
         return;

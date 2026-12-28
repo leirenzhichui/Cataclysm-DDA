@@ -82,6 +82,7 @@
 #include "popup.h"
 #include "ranged.h"
 #include "rng.h"
+#include "simulation_performance.h"
 #include "safemode_ui.h"
 #include "sleep.h"
 #include "sounds.h"
@@ -3088,6 +3089,7 @@ bool game::do_regular_action( action_id &act, avatar &player_character,
 
 bool game::handle_action()
 {
+    simulation_performance::finish_action();
     map &here = get_map();
 
     std::string action;
@@ -3266,6 +3268,12 @@ bool game::handle_action()
     }
 
     // This has no action unless we're in a special game mode.
+    const bool moving = act >= ACTION_MOVE_FORTH && act <= ACTION_MOVE_UP;
+    if( moving || act == ACTION_PAUSE || act == ACTION_TIMEOUT ) {
+        simulation_performance::start_action( veh_ctrl ? "drive" : moving ? "walk" : "wait" );
+    } else if( can_action_change_worldstate( act ) ) {
+        simulation_performance::start_action( "other" );
+    }
     gamemode->pre_action( act );
 
     int before_action_moves = player_character.get_moves();

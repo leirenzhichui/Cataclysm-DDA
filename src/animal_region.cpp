@@ -4,7 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <iterator>
+#include <set>
+#include <utility>
 #include <map>
 #include <string>
 #include <tuple>
@@ -77,7 +78,13 @@ struct habitat {
 };
 std::map<cell, habitat> records;
 std::map<cell, time_point> departures;
-int last_day = -1;
+// Rebuild these transient indices from the save. Only departures near the
+// active overmaps need background handoff. Abstract records stay cold until
+// required for a visit or an exchange with a connected habitat.
+using expiry = std::pair<time_point, cell>;
+std::map<point_abs_om, std::set<expiry>> by_area;
+std::map<int, int64_t> through_month;
+work_stats work;
 unsigned seed = 0;
 
 bool enabled()
@@ -142,6 +149,38 @@ int boundary( int m )
     return ( static_cast<int64_t>( m ) * to_turns<int>( calendar::season_length() ) + 2 ) / 3;
 }
 
+void account( const habitat &h, int delta )
+{
+    const int m = month( h.through );
+    work.remote += delta;
+    if( ( through_month[m] += delta ) == 0 ) {
+        through_month.erase( m );
+    }
+}
+
+void remember( const cell &key, time_point when )
+{
+    if( !active( key ) && departures.emplace( key, when ).second ) {
+        by_area[project_to<coords::om>( key.xy() )].emplace( when, key );
+    }
+}
+
+void forget( const cell &key )
+{
+    const auto found = departures.find( key );
+    if( found == departures.end() ) {
+        return;
+    }
+    const auto bucket = by_area.find( project_to<coords::om>( key.xy() ) );
+    if( bucket != by_area.end() ) {
+        bucket->second.erase( { found->second, key } );
+        if( bucket->second.empty() ) {
+            by_area.erase( bucket );
+        }
+    }
+    departures.erase( found );
+}
+
 levels population( const habitat &h )
 {
     levels counts;
@@ -177,8 +216,16 @@ void update_pressure( habitat &h )
 
 // Adjacent occupied habitats exchange a small fraction of their abundance.
 // Read the previous month for every cell before publishing the next one.
-habitat evolve( const cell &key, const habitat &old, int m )
+struct connected_site {
+    cell key;
+    habitat *state;
+    std::array<const habitat *, 4> neighbors{};
+};
+
+habitat evolve( const connected_site &site, int m )
 {
+    const cell &key = site.key;
+    const habitat &old = *site.state;
     habitat next = old;
     const int at = boundary( m );
     next.through = at;
@@ -203,12 +250,11 @@ habitat evolve( const cell &key, const habitat &old, int m )
     next.threat = old.threat * 0.92;
     levels net{};
     double hunters = old.abundance[wolves];
-    for( const point &d : { point::north, point::south, point::east, point::west } ) {
-        const auto other = records.find( key + d );
-        if( other == records.end() || !other->second.remote || month( other->second.through ) != m - 1 ) {
+    for( const habitat *other : site.neighbors ) {
+        if( !other || month( other->through ) != m - 1 ) {
             continue;
         }
-        const habitat &neighbor = other->second;
+        const habitat &neighbor = *other;
         hunters += neighbor.abundance[wolves] * 0.20;
         // Each directed flow depends on the receiving habitat. The neighbor
         // computes the opposite net flow using the same two snapshots.
@@ -243,33 +289,6 @@ habitat evolve( const cell &key, const habitat &old, int m )
     }
     update_pressure( next );
     return next;
-}
-
-void advance()
-{
-    const int now = to_turn<int>( calendar::turn );
-    const int last = month( now );
-    std::map<int, std::vector<cell>> due;
-    for( const auto &[key, h] : records ) {
-        if( h.remote && month( h.through ) < last ) {
-            due[month( h.through ) + 1].push_back( key );
-        }
-    }
-    std::vector<cell> working;
-    for( auto it = due.begin(); it != due.end(); ++it ) {
-        working.insert( working.end(), it->second.begin(), it->second.end() );
-        const auto after = std::next( it );
-        const int end = after == due.end() ? last + 1 : after->first;
-        std::vector<habitat> updates( working.size() );
-        for( int m = it->first; m < end; ++m ) {
-            for( size_t i = 0; i < working.size(); ++i ) {
-                updates[i] = evolve( working[i], records.at( working[i] ), m );
-            }
-            for( size_t i = 0; i < working.size(); ++i ) {
-                records.at( working[i] ) = updates[i];
-            }
-        }
-    }
 }
 
 bool safe( const overmap &om, const cell &key, const submap &sm )
@@ -328,6 +347,7 @@ bool absorb( const cell &key, time_point since )
     }
     h.through = to_turn<int>( since );
     h.remote = true;
+    account( h, 1 );
     animal_habitat::regional_resources( key, *sm, since, h.vegetation, h.prey, h.quality );
     update_pressure( h );
     int danger = 0;
@@ -351,6 +371,85 @@ bool absorb( const cell &key, time_point since )
         om->offscreen_updates.erase( clock );
     }
     return true;
+}
+
+// A neighboring patch may also have completed its seven-day memory during
+// a calendar jump. Include it before evolving either side of the exchange.
+void handoff_if_due( const cell &key )
+{
+    const auto leaving = departures.find( key );
+    if( leaving != departures.end() &&
+        offscreen::enabled_elapsed( leaving->second, calendar::turn ) >= memory &&
+        absorb( key, leaving->second ) ) {
+        forget( key );
+    }
+}
+
+void advance( const std::set<cell> &roots )
+{
+    if( roots.empty() || ( departures.empty() && work.remote == 0 ) ) {
+        return;
+    }
+    const int last = month( to_turn<int>( calendar::turn ) );
+    // Links are cardinal and exchange both ways. Advancing an arbitrary
+    // rectangle would consume a neighbor's past without applying its side
+    // of the transfer. Discover the due connected components exactly once.
+    std::set<cell> seen;
+    std::vector<connected_site> sites;
+    const auto discover = [&]( const cell &key ) -> const habitat * {
+        ++work.scanned;
+        const bool first = seen.insert( key ).second;
+        if( first && !departures.empty() && !active( key ) ) {
+            handoff_if_due( key );
+        }
+        const auto it = records.find( key );
+        if( it == records.end() || !it->second.remote || month( it->second.through ) >= last ) {
+            return nullptr;
+        }
+        if( first ) {
+            sites.push_back( { key, &it->second } );
+        }
+        return &it->second;
+    };
+    for( const cell &key : roots ) {
+        discover( key );
+    }
+    for( size_t i = 0; i < sites.size(); ++i ) {
+        size_t n = 0;
+        for( const point &d : { point::north, point::south, point::east, point::west } ) {
+            // Discovery can reallocate sites. Only retain pointers into
+            // records, whose nodes are stable until the world is cleared.
+            const habitat *neighbor = discover( sites[i].key + d );
+            sites[i].neighbors[n++] = neighbor;
+        }
+    }
+    if( sites.empty() ) {
+        return;
+    }
+    std::sort( sites.begin(), sites.end(), []( const connected_site &a, const connected_site &b ) {
+        return a.state->through < b.state->through;
+    } );
+    std::vector<habitat> updates( sites.size() );
+    for( const connected_site &site : sites ) {
+        account( *site.state, -1 );
+    }
+    size_t ready = 0;
+    for( int m = month( sites.front().state->through ) + 1; m <= last; ++m ) {
+        while( ready < sites.size() && month( sites[ready].state->through ) < m ) {
+            ++ready;
+        }
+        for( size_t i = 0; i < ready; ++i ) {
+            updates[i] = evolve( sites[i], m );
+        }
+        for( size_t i = 0; i < ready; ++i ) {
+            *sites[i].state = updates[i];
+        }
+        work.steps += ready;
+    }
+    work.processed += sites.size();
+    for( const connected_site &site : sites ) {
+        account( *site.state, 1 );
+    }
 }
 
 // Short returns retain identity. Approximate a few minutes of quiet activity
@@ -450,9 +549,25 @@ void realize( const cell &key, habitat &h, overmap &om, const tripoint_om_sm &lo
     }
     animal_habitat::settle_region( key, sm, h.vegetation, h.prey );
     animal_population::projected( key, present );
+    account( h, -1 );
     h.remote = false;
 }
 } // namespace
+
+work_stats performance()
+{
+    work_stats result = work;
+    result.records = records.size();
+    result.departures = departures.size();
+    const int now = month( to_turn<int>( calendar::turn ) );
+    result.pending = result.remote;
+    // Normally only the current month is excluded. A rewound debug clock
+    // must not mark future records as overdue either.
+    for( auto it = through_month.lower_bound( now ); it != through_month.end(); ++it ) {
+        result.pending -= it->second;
+    }
+    return result;
+}
 
 bool active( const cell &key )
 {
@@ -463,34 +578,52 @@ bool active( const cell &key )
 void depart( const monster &mon )
 {
     if( mon.posz() == 0 && species( mon ) < kinds && enabled() && animal_needs::free_wildlife( mon ) ) {
-        departures.emplace( mon.pos_abs_sm(), calendar::turn );
+        remember( mon.pos_abs_sm(), calendar::turn );
     }
 }
 
 void leave( const cell &key )
 {
-    if( records.count( key ) && !active( key ) && enabled() ) {
-        departures.emplace( key, calendar::turn );
+    if( records.count( key ) && enabled() ) {
+        remember( key, calendar::turn );
     }
 }
 
 void background()
 {
-    const int today = to_days<int>( calendar::turn - calendar::turn_zero );
-    if( today == last_day || !enabled() ) {
+    if( by_area.empty() || !enabled() ) {
         return;
     }
-    last_day = today;
-    for( auto it = departures.begin(); it != departures.end(); ) {
-        if( offscreen::enabled_elapsed( it->second, calendar::turn ) >= memory &&
-            !get_map().inbounds( project_to<coords::ms>( it->first ) ) ) {
-            absorb( it->first, it->second );
-            it = departures.erase( it );
-        } else {
-            ++it;
+    // The 2,000-tile entity scheduler reaches at most the adjacent
+    // overmaps. Do not open distant, unloaded overmaps to retire a timer.
+    const auto center = project_to<coords::om>( get_map().get_abs_sub().xy() );
+    for( int x = -1; x <= 1; ++x ) {
+        for( int y = -1; y <= 1; ++y ) {
+            const auto area = center + point( x, y );
+            const auto it = by_area.find( area );
+            if( it == by_area.end() || !overmap_buffer.loaded_overmaps().count( area ) ) {
+                continue;
+            }
+            // The earliest departure has the longest enabled elapsed time,
+            // including across periods with simulation disabled.
+            auto &queue = it->second;
+            while( !queue.empty() ) {
+                ++work.scanned;
+                const auto [when, key] = *queue.begin();
+                if( offscreen::enabled_elapsed( when, calendar::turn ) < memory ) {
+                    break;
+                }
+                queue.erase( queue.begin() );
+                if( !get_map().inbounds( project_to<coords::ms>( key ) ) ) {
+                    absorb( key, when );
+                    departures.erase( key );
+                }
+            }
+            if( queue.empty() ) {
+                by_area.erase( it );
+            }
         }
     }
-    advance();
 }
 
 void prepare( const cell &origin, int width, point_rel_sm shift )
@@ -499,6 +632,7 @@ void prepare( const cell &origin, int width, point_rel_sm shift )
     if( !enabled() ) {
         return;
     }
+    std::set<cell> incoming;
     for( int x = 0; x < width; ++x ) {
         for( int y = 0; y < width; ++y ) {
             if( shift != point_rel_sm::zero && x + shift.x() >= 0 && x + shift.x() < width &&
@@ -506,11 +640,12 @@ void prepare( const cell &origin, int width, point_rel_sm shift )
                 continue;
             }
             const cell key( origin.xy() + point( x, y ), 0 );
+            ++work.scanned;
             if( active( key ) ) {
+                incoming.insert( key );
                 continue;
             }
-            auto it = departures.find( key );
-            if( it == departures.end() ) {
+            if( !departures.count( key ) ) {
                 // A pre-regional save may only have a simulation clock.
                 point_abs_om region;
                 tripoint_om_sm local;
@@ -518,20 +653,25 @@ void prepare( const cell &origin, int width, point_rel_sm shift )
                 if( const overmap *om = overmap_buffer.get_existing( region ) ) {
                     const auto clock = om->offscreen_updates.find( local );
                     if( clock != om->offscreen_updates.end() && om->monster_map.count( local ) ) {
-                        it = departures.emplace( key, clock->second ).first;
+                        remember( key, clock->second );
                     }
                 }
             }
-            if( it != departures.end() && offscreen::enabled_elapsed( it->second, calendar::turn ) >= memory ) {
-                absorb( key, it->second );
+            if( departures.count( key ) ) {
+                incoming.insert( key );
             }
         }
     }
-    advance();
+    advance( incoming );
 }
 
 void return_to_map( const std::set<cell> &keys )
 {
+    // An arrival can bypass prepare (e.g. an already loaded map). Settle
+    // all returning members before detaching any part of their component.
+    if( enabled() ) {
+        advance( keys );
+    }
     for( const cell &key : keys ) {
         const auto it = departures.find( key );
         const bool remote = active( key );
@@ -548,7 +688,7 @@ void return_to_map( const std::set<cell> &keys )
         } else if( sm && enabled() ) {
             wander( key, *om, local, *sm, offscreen::enabled_elapsed( it->second, calendar::turn ) );
         }
-        departures.erase( key );
+        forget( key );
     }
 }
 
@@ -556,7 +696,9 @@ void clear()
 {
     records.clear();
     departures.clear();
-    last_day = -1;
+    by_area.clear();
+    through_month.clear();
+    work = {};
     seed = 0;
 }
 
@@ -605,7 +747,7 @@ void load( const JsonObject &obj )
     for( JsonArray row : obj.get_array( "regional_departures" ) ) {
         cell key;
         row.read( 0, key );
-        departures.emplace( key, time_point( row.get_int( 1 ) ) );
+        remember( key, time_point( row.get_int( 1 ) ) );
     }
     for( JsonObject row : obj.get_array( "regional_ecology" ) ) {
         cell key;
@@ -626,6 +768,11 @@ void load( const JsonObject &obj )
         row.read( "pressure", h.pressure );
         row.read( "threat", h.threat );
         row.read( "quality", h.quality );
+        if( h.remote ) {
+            account( h, 1 );
+            // Legacy saves can still have the handoff in both lists.
+            forget( key );
+        }
     }
 }
 

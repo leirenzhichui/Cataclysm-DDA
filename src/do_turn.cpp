@@ -68,6 +68,7 @@
 #include "path_info.h"
 #include "popup.h"
 #include "rng.h"
+#include "simulation_performance.h"
 #include "scent_map.h"
 #include "sdlsound.h"
 #include "simple_pathfinding.h"
@@ -527,7 +528,14 @@ bool do_turn()
 
     offscreen::sync_option();
     if( calendar::once_every( 30_seconds ) ) {
+        const bool standalone = !simulation_performance::measuring();
+        if( standalone ) {
+            simulation_performance::start_action( "background" );
+        }
         overmap_buffer.process_offscreen( u.pos_abs() );
+        if( standalone ) {
+            simulation_performance::finish_action();
+        }
     }
     automation::tracking::sample_changes();
 

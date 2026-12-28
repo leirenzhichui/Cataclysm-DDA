@@ -57,6 +57,7 @@
 #include "overmapbuffer.h"
 #include "player_activity.h"
 #include "point.h"
+#include "simulation_performance.h"
 #include "submap.h"
 #include "trap.h"
 #include "type_id.h"
@@ -179,6 +180,7 @@ struct transfers {
 void burn( submap &sm, const tripoint_abs_ms &origin, time_duration elapsed, transfers *edges,
            bool fire_tick, time_point when )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::fire );
     // Snapshot first: new flames cannot propagate again in the same step.
     const auto fires = fires_in( sm );
     std::map<point_sm_ms, int> sparks;
@@ -1716,6 +1718,8 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         for( size_t i = 0; !shared_shift && i < batch.units.size(); ++i ) {
             participant &p = batch.units[i];
+            const simulation_performance::scope actor_time( p.unit.person ? simulation_performance::phase::npc :
+                    p.animal ? simulation_performance::phase::animal : simulation_performance::phase::monster );
             if( grazing ) {
                 const int left = animal_needs::deadline( *p.unit.mon, p.approaching );
                 aligned &= !p.approaching && ( i == 0 || dt == left );
@@ -1740,6 +1744,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             }
         }
         if( residents && batch.settlements ) {
+            const simulation_performance::scope village_time( simulation_performance::phase::npc );
             households( batch, at, now, edges, plans, dt );
             for( auto &entry : batch.areas ) {
                 area_state &area = entry.second;
@@ -1757,6 +1762,8 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         std::fill( damage.begin(), damage.end(), 0 );
         for( size_t i = 0; !peaceful && i < plans.size(); ++i ) {
             participant &p = batch.units[i];
+            const simulation_performance::scope actor_time( p.unit.person ? simulation_performance::phase::npc :
+                    p.animal ? simulation_performance::phase::animal : simulation_performance::phase::monster );
             if( !available( p, at, edges ) ) {
                 continue;
             }
@@ -1796,6 +1803,8 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         const size_t area_count = batch.areas.size();
         for( size_t i = 0; i < damage.size(); ++i ) {
             participant &p = batch.units[i];
+            const simulation_performance::scope actor_time( p.unit.person ? simulation_performance::phase::npc :
+                    p.animal ? simulation_performance::phase::animal : simulation_performance::phase::monster );
             if( p.survival && available( p, at, edges ) ) {
                 const bool danger = damage[i] > 0 || plans[i].target ||
                                     exposed( batch, p.unit.creature().pos_abs(), at );
@@ -1837,6 +1846,8 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         // They have neither an attack to resolve nor an idle walk after the cap.
         for( size_t i = 0; ( !peaceful || idle_steps < 32 ) && i < plans.size(); ++i ) {
             participant &p = batch.units[i];
+            const simulation_performance::scope actor_time( p.unit.person ? simulation_performance::phase::npc :
+                    p.animal ? simulation_performance::phase::animal : simulation_performance::phase::monster );
             if( !peaceful && hunters[i] && !p.unit.alive() ) {
                 animal_needs::kill( *hunters[i], *p.unit.mon, time_point( now + at + dt ) );
             }
@@ -1941,6 +1952,8 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         const size_t adults = batch.units.size();
         for( size_t i = 0; i < adults; ++i ) {
             participant &p = batch.units[i];
+            const simulation_performance::scope actor_time( p.unit.person ? simulation_performance::phase::npc :
+                    p.animal ? simulation_performance::phase::animal : simulation_performance::phase::monster );
             if( !p.animal || !p.unit.mon->maybe_get_value( "__eco_due" ) || !available( p, at, edges ) ) {
                 continue;
             }
@@ -2015,6 +2028,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
 void simulate( overmapbuffer &buffer, overmap &om, const tripoint_om_sm &key, submap &sm,
                time_point last, time_point until, time_duration interval, transfers *edges )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::other );
     encounter batch;
     batch.until = until;
     gather( batch, om, key, sm, last, until );
@@ -2118,6 +2132,7 @@ bool occupied_at( const overmap &om, const tripoint_om_sm &key, const tripoint_a
 // members. Never synthesize a monster from an abstract population count.
 void engage_horde( overmapbuffer &buffer, overmap &om, const tripoint_om_sm &key, const submap &sm )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::monster );
     const tripoint_abs_sm pos = project_combine( om.pos(), key );
     const auto &people = om.get_npcs();
     const auto defender = std::find_if( people.begin(), people.end(), [&]( const auto &who ) {
@@ -2212,6 +2227,7 @@ void animal_population::advance_site( const tripoint_abs_sm &pos, time_point whe
 
 void overmapbuffer::resume_submap( const tripoint_abs_sm &pos, submap &sm )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::other );
     animal_population::resumed( pos );
     point_abs_om region;
     tripoint_om_sm key;
@@ -2244,33 +2260,46 @@ void overmapbuffer::resume_submap( const tripoint_abs_sm &pos, submap &sm )
 
 void overmapbuffer::process_offscreen( const tripoint_abs_ms &player )
 {
+    const simulation_performance::scope timing( simulation_performance::phase::other );
     const auto started = std::chrono::steady_clock::now();
     int active = 0;
     int processed = 0;
     offscreen::sync_option();
-    animal_region::background();
+    {
+        const simulation_performance::scope cost( simulation_performance::phase::region );
+        animal_region::background();
+    }
     const bool enabled = get_option<bool>( "OFFSCREEN_SIMULATION" );
     map &here = reality_bubble();
     std::vector<due_area> due;
-    for( auto &entry : overmaps ) {
-        overmap &om = *entry.second;
-        if( !enabled ) {
-            continue;
-        }
-        for( const auto &[key, last] : om.offscreen_updates ) {
-            const tripoint_abs_sm pos = project_combine( om.pos(), key );
-            const tripoint_abs_ms origin = project_to<coords::ms>( pos );
-            // The bubble is a square aligned to submaps, not a radius check.
-            if( here.inbounds( origin ) ) {
+    // Only loaded overmaps whose submap centers could fall in the
+    // simulation square are relevant. Never load a distant overmap here.
+    const point half_submap( SEEX / 2, SEEY / 2 );
+    const point range_limit( regional_range, regional_range );
+    const point_abs_om low = project_to<coords::om>( player.xy() - half_submap - range_limit );
+    const point_abs_om high = project_to<coords::om>( player.xy() - half_submap + range_limit );
+    for( int x = low.x(); enabled && x <= high.x(); ++x ) {
+        for( int y = low.y(); y <= high.y(); ++y ) {
+            const auto found = overmaps.find( point_abs_om( x, y ) );
+            if( found == overmaps.end() ) {
                 continue;
             }
-            const int range = std::max( std::abs( origin.x() + SEEX / 2 - player.x() ),
-                                        std::abs( origin.y() + SEEY / 2 - player.y() ) );
-            const time_duration interval = range <= near_range ? tick : regional_tick;
-            if( range <= regional_range ) {
-                ++active;
-                if( calendar::turn - last >= interval ) {
-                    due.push_back( { &om, key, interval, last } );
+            overmap &om = *found->second;
+            for( const auto &[key, last] : om.offscreen_updates ) {
+                const tripoint_abs_sm pos = project_combine( om.pos(), key );
+                const tripoint_abs_ms origin = project_to<coords::ms>( pos );
+                // The bubble is a square aligned to submaps, not a radius check.
+                if( here.inbounds( origin ) ) {
+                    continue;
+                }
+                const int range = std::max( std::abs( origin.x() + SEEX / 2 - player.x() ),
+                                            std::abs( origin.y() + SEEY / 2 - player.y() ) );
+                const time_duration interval = range <= near_range ? tick : regional_tick;
+                if( range <= regional_range ) {
+                    ++active;
+                    if( calendar::turn - last >= interval ) {
+                        due.push_back( { &om, key, interval, last } );
+                    }
                 }
             }
         }
