@@ -13,6 +13,7 @@
 
 #include "animal_habitat.h"
 #include "animal_needs.h"
+#include "automation_ecology.h"
 #include "automation_telemetry.h"
 #include "avatar.h"
 #include "creature_tracker.h"
@@ -134,6 +135,10 @@ bool reachable( const landscape &land, const std::set<tile> &occupied,
 void report( monster &mon, const std::string &effect, const tile &from, bool remote )
 {
     const std::string id = offscreen::identity( mon );
+    if( remote && effect != "animal_restock" ) {
+        automation::ecology::moved( mon, from );
+    }
+    automation::ecology::event( mon, effect );
     mon.set_value( "__eco_origin", effect );
     if( automation::telemetry::recording() ) {
         const bool fresh = effect == "animal_restock";

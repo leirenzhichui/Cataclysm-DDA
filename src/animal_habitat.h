@@ -22,6 +22,7 @@ struct observation {
     int winter_store = 0;
 };
 
+int prey_stock( const tripoint_abs_sm &key );
 observation inspect( const tripoint_abs_sm &key );
 bool open_range( const monster &mon, const submap &sm );
 bool natural_step( const tripoint_abs_ms &pos, const submap &sm );

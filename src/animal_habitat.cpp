@@ -453,6 +453,12 @@ void tick( map &here )
     }
 }
 
+int prey_stock( const tripoint_abs_sm &key )
+{
+    const auto it = ranges.find( key );
+    return it == ranges.end() ? 0 : it->second.prey / portion;
+}
+
 observation inspect( const tripoint_abs_sm &key )
 {
     const auto found = ranges.find( key );

@@ -1,5 +1,6 @@
 #include "monster.h"
 #include "animal_needs.h"
+#include "automation_ecology.h"
 #include "animal_population.h"
 #include "offscreen_events.h"
 
@@ -352,6 +353,7 @@ void monster::on_move( const tripoint_abs_ms &old_pos )
     if( old_pos == pos_abs() ) {
         return;
     }
+    automation::ecology::moved( *this, old_pos );
     g->update_zombie_pos( *this, old_pos, pos_abs() );
     if( has_effect( effect_ridden ) && mounted_player &&
         mounted_player->pos_abs() != pos_abs() ) {
@@ -3011,6 +3013,10 @@ void monster::die( map *here, Creature *nkiller )
     dead = true;
     if( nkiller && nkiller->as_monster() && is_adjacent( nkiller, true ) ) {
         animal_needs::kill( *nkiller->as_monster(), *this, calendar::turn );
+    }
+    // Offscreen deaths were counted when the encounter resolved.
+    if( !maybe_get_value( "__offscreen_death_turn" ) ) {
+        automation::ecology::event( *this, "death" );
     }
     animal_population::loss( *this, offscreen::death_time( *this ) );
     automation::tracking::death( *this );

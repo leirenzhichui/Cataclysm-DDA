@@ -1,4 +1,5 @@
 #include "animal_needs.h"
+#include "automation_ecology.h"
 #include "animal_habitat.h"
 #include "animal_population.h"
 
@@ -365,6 +366,7 @@ bool digest( monster &mon, time_point end )
         const int reserve = std::min( capacity( mon ), read( mon, fat, capacity( mon ) ) );
         mon.set_value( fat, std::max( 0, reserve - 1 ) );
         if( reserve <= 1 ) {
+            automation::ecology::event( mon, "starved" );
             event( mon, "animal_starved", "断粮，储能耗尽", end );
             offscreen::record_death( mon, end );
             return false;
@@ -425,6 +427,7 @@ void fed( monster &mon, time_point when )
 void kill( monster &hunter, monster &prey, time_point when )
 {
     if( !hunter.is_dead() && hunting( hunter, prey ) && !prey.maybe_get_value( bitten ) ) {
+        automation::ecology::event( prey, "hunted" );
         prey.set_value( bitten, 1 );
         meal( hunter, when, "hunted", "捕食了" + prey.get_name() );
     }
@@ -561,6 +564,7 @@ void born( monster &parent, monster &child, time_point when )
     }
     parent.set_value( "__eco_births", read( parent, "__eco_births", 0 ) + 1 );
     parent.set_value( stomach, read( parent, stomach, 4 ) - 1 );
+    automation::ecology::event( child, "birth" );
     event( parent, "animal_birth", "产下 " + child.get_name(), when );
 }
 

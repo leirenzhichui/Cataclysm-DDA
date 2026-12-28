@@ -43,6 +43,7 @@
 #include "offscreen_wilderness.h"
 #include "offscreen_anomaly.h"
 #include "animal_needs.h"
+#include "automation_ecology.h"
 #include "animal_habitat.h"
 #include "offscreen_events.h"
 #include "offscreen_history.h"
@@ -170,6 +171,9 @@ void respond( int id, const std::string &status, const prompt *ctxt = nullptr,
     }
     if( since >= 0 ) {
         out.member( "turn", turn() );
+        if( ctxt && &ctxt->ctxt == player_context ) {
+            ecology::write( out );
+        }
         out.member( "telemetry", telemetry::path() );
         out.member( "testing", telemetry::in_case() );
         out.member( "cursor", sequence );
@@ -819,6 +823,32 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         out.member( "turn", turn() );
         out.end_object();
         server::reply( id, data.str() );
+        return nullptr;
+    }
+    if( action == "ecology" ) {
+        if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ) {
+            respond( id, paused ? "paused" : "wrong_context", &ctxt );
+            return nullptr;
+        }
+        const std::string mode = obj.get_string( "mode", "" );
+        static const std::map<std::string, std::string> labels = {
+            { "start", "锁定生态样区" }, { "sample", "核对生态样区" }, { "populate", "布置混合种群" },
+            { "hunt", "模拟猎杀试验动物" }, { "ignite", "点燃样区地表" }, { "invade", "放入普通丧尸" }
+        };
+        const auto label = labels.find( mode );
+        if( label == labels.end() ) {
+            respond( id, "invalid", &ctxt );
+            return nullptr;
+        }
+        const int changed = ecology::command( mode );
+        if( changed ) {
+            record( "note", "指令 " + std::to_string( ++serial ) + "  " + label->second +
+                    ( mode == "start" || mode == "sample" ? "" : " × " + std::to_string( changed ) ) );
+            // Archive explicit checkpoints only. Polling the UI must not grow the journal.
+            telemetry::emit( "census", label->second, ecology::write );
+            g->invalidate_main_ui_adaptor();
+        }
+        respond( id, changed ? "ok" : "unavailable", &ctxt, 0, sequence );
         return nullptr;
     }
     if( action == "encounter" ) {
@@ -1530,6 +1560,7 @@ void game_ended()
     if( active ) {
         finish( nullptr );
         tracking::clear();
+        ecology::clear();
         latest_message.clear();
         last_warning.clear();
         ignoring_threat = stop_reported = false;

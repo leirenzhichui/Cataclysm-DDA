@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "animal_needs.h"
+#include "automation_ecology.h"
 #include "animal_habitat.h"
 #include "animal_population.h"
 #include "automation_telemetry.h"
@@ -284,7 +285,9 @@ struct actor {
         if( mon ) {
             const tripoint_abs_ms goal = mon->get_dest();
             const bool keep = mon->has_dest() && goal != to;
+            const auto old = mon->pos_abs();
             mon->spawn( to );
+            automation::ecology::moved( *mon, old );
             if( keep ) {
                 mon->set_dest( goal );
             }

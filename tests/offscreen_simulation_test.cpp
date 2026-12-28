@@ -9,6 +9,7 @@
 #include "animal_needs.h"
 #include "animal_habitat.h"
 #include "animal_population.h"
+#include "automation_ecology.h"
 #include "avatar.h"
 #include "basecamp.h"
 #include "faction.h"
@@ -397,6 +398,64 @@ TEST_CASE( "offscreen_pursuit_crosses_back_into_the_bubble", "[offscreen][overma
     overmap_buffer.process_offscreen( here.get_abs( edge ) );
     CHECK( om.monster_map.empty() );
     CHECK( get_creature_tracker().creature_at<monster>( edge ) != nullptr );
+}
+
+TEST_CASE( "fixed_ecology_survey", "[offscreen][animal]" )
+{
+    namespace eco = automation::ecology;
+    clear_map();
+    override_option needs( "OFFSCREEN_ANIMAL_NEEDS", "true" );
+    restore_on_out_of_scope restore_time( calendar::turn );
+    on_out_of_scope reset( []() {
+        eco::clear();
+    } );
+    const auto read_stats = []() {
+        std::ostringstream data;
+        JsonOut out( data );
+        out.start_object();
+        eco::write( out );
+        out.end_object();
+        return data.str();
+    };
+    eco::clear();
+    CHECK( eco::command( "sample" ) == 0 );
+    REQUIRE( eco::command( "start" ) == 1 );
+    const tripoint_abs_ms center = get_avatar().pos_abs();
+    monster rabbit( mtype_id( "mon_wild_rabbit" ) );
+    rabbit.spawn( center + point( 1, 0 ) );
+    eco::moved( rabbit, center );
+    eco::moved( rabbit, center + point( 6 * SEEX, 0 ) );
+    offscreen::record_death( rabbit, calendar::turn );
+    offscreen::record_death( rabbit, calendar::turn );
+    const std::string result = read_stats();
+    CHECK( result == read_stats() );
+    const JsonValue value = json_loader::from_string( result );
+    const JsonObject stats = value.get_object().get_object( "ecology" );
+    stats.allow_omitted_members();
+    REQUIRE( stats.get_bool( "local" ) );
+    REQUIRE( stats.get_array( "species" ).size() == 1 );
+    const JsonObject row = stats.get_array( "species" ).get_object( 0 );
+    row.allow_omitted_members();
+    CHECK( row.get_int( "in" ) == 1 );
+    CHECK( row.get_int( "dead" ) == 1 );
+    CHECK( row.get_int( "alive" ) == 0 );
+    CHECK( row.get_int( "added" ) == 0 );
+    for( int i = 0; i < 70; ++i ) {
+        calendar::turn += 1_days;
+        eco::command( "sample" );
+    }
+    const JsonValue end = json_loader::from_string( read_stats() );
+    const JsonObject final_stats = end.get_object().get_object( "ecology" );
+    final_stats.allow_omitted_members();
+    const JsonArray history = final_stats.get_array( "history" );
+    REQUIRE( history.size() == 64 );
+    CHECK( history.get_array( 0 ).get_int( 0 ) == 0 );
+    CHECK( history.get_array( 63 ).get_int( 0 ) == 70 * 86400 );
+    eco::command( "start" );
+    const JsonValue fresh = json_loader::from_string( read_stats() );
+    const JsonObject restarted = fresh.get_object().get_object( "ecology" );
+    restarted.allow_omitted_members();
+    CHECK( restarted.get_array( "species" ).empty() );
 }
 
 TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )

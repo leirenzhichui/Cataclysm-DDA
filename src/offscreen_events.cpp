@@ -1,5 +1,6 @@
 #include "offscreen_events.h"
 #include "animal_habitat.h"
+#include "automation_ecology.h"
 #include "animal_population.h"
 #include "offscreen_history.h"
 #include "offscreen_settlement.h"
@@ -36,6 +37,9 @@ const std::string death_key = "__offscreen_death_turn";
 void record_death( Creature &who, time_point when )
 {
     if( const monster *mon = who.as_monster() ) {
+        if( !who.maybe_get_value( death_key ) ) {
+            automation::ecology::event( *mon, "death" );
+        }
         animal_population::loss( *mon, when );
     }
     who.set_value( death_key, std::to_string( to_turn<int>( when ) ) );
