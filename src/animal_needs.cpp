@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -55,6 +56,7 @@ const material_id veggy( "veggy" );
 const efftype_id tied( "tied" );
 const efftype_id ridden( "ridden" );
 const efftype_id harness( "harnessed" );
+const efftype_id leashed( "leashed" );
 
 int read( const monster &mon, const char *key, int fallback )
 {
@@ -135,7 +137,7 @@ bool hungry( const monster &mon )
 bool restricted( const monster &mon )
 {
     return mon.has_flag( mon_flag_IMMOBILE ) || mon.has_effect( tied ) ||
-           mon.has_effect( harness ) || mon.has_effect( ridden );
+           mon.has_effect( harness ) || mon.has_effect( ridden ) || mon.has_effect( leashed );
 }
 
 // A meal is one actual serving. Avoid containers, tagged goods, unsafe food
@@ -299,14 +301,43 @@ bool wild( const monster &mon )
            mon.type->default_faction.str() != "herbivore_domestic";
 }
 
-std::optional<tripoint_abs_ms> migration( monster &mon, time_point when,
-        const std::function<bool( const tripoint_abs_ms & )> &allowed )
+// A nearby item search stays small. Once it fails, use the appropriate
+// species' home range to look for reachable, productive feeding grounds.
+int search_radius( const monster &mon, bool pairing )
 {
-    if( !wild( mon ) || mon.movement_impaired() || mon.posz() != 0 || read( mon, stomach, 4 ) > 1 ) {
+    const std::string &id = mon.type->id.str();
+    if( id == "mon_wolf" || id == "mon_wolf_pup" ) {
+        return pairing ? 36 : 60;
+    }
+    if( id == "mon_deer" || id == "mon_deer_fawn" ) {
+        return pairing ? 24 : 36;
+    }
+    if( id == "mon_wild_rabbit" || id == "mon_wild_rabbit_baby" ) {
+        return pairing ? 12 : 18;
+    }
+    return pairing ? 8 : 12;
+}
+
+// All steps are cardinal so that a diagonal between fences cannot connect
+// two pens. Single-actor updates take only the next step. Historical local
+// shifts can consume the whole verified path before the next six-hour tick.
+std::optional<tripoint_abs_ms> migration( monster &mon, time_point when,
+        const std::function<bool( const tripoint_abs_ms & )> &allowed, bool historical = false )
+{
+    if( !wild( mon ) || mon.movement_impaired() || mon.in_sleep_state() ||
+        mon.posz() != 0 || read( mon, stomach, 4 ) > 1 ) {
         return std::nullopt;
     }
-    // Search within one submap. Only the first step of a route survives the
-    // search, so a new fence, fire or occupant can stop the next step.
+    // A forager should not jump between patches every time it misses
+    // a meal. Let it consume some reserve before leaving a new feeding site.
+    const int recent = read( mon, "__eco_migrated", -1 );
+    if( historical && recent >= 0 &&
+        to_turn<int>( when ) - recent < to_turns<int>( 7_days ) &&
+        read( mon, fat, capacity( mon ) ) > capacity( mon ) / 2 ) {
+        return std::nullopt;
+    }
+    const bool predator = classify( mon ) == diet::carnivore;
+    const int reach = search_radius( mon, false );
     struct node {
         tripoint_abs_ms pos;
         tripoint_abs_ms first;
@@ -315,35 +346,47 @@ std::optional<tripoint_abs_ms> migration( monster &mon, time_point when,
     const auto origin = mon.pos_abs_sm();
     std::queue<node> pending;
     pending.push( { mon.pos_abs(), mon.pos_abs(), 0 } );
-    std::set<tripoint_abs_ms> seen{ mon.pos_abs() };
-    std::set<tripoint_abs_sm> scored;
+    // Bound the search by path length. Check a patch's food only once.
+    const int side = reach * 2 + 1;
+    std::vector<bool> seen( side * side );
+    const auto index = [&]( const tripoint_abs_ms &p ) {
+        return ( p.y() - mon.pos_abs().y() + reach ) * side + p.x() - mon.pos_abs().x() + reach;
+    };
+    seen[index( mon.pos_abs() )] = true;
+    std::set<tripoint_abs_sm> scored{ origin };
     std::optional<tripoint_abs_ms> best;
     int score = 0;
+    int stop = reach;
     while( !pending.empty() ) {
         const node cur = pending.front();
         pending.pop();
+        if( cur.distance >= stop ) {
+            break;
+        }
         for( const point &d : { point::east, point::west, point::north, point::south } ) {
             const auto next = cur.pos + d;
-            const auto key = project_to<coords::sm>( next );
-            if( scored.count( key ) || !seen.insert( next ).second || !allowed( next ) ) {
+            const int cell = index( next );
+            if( seen[cell] ) {
                 continue;
             }
+            seen[cell] = true;
+            if( !allowed( next ) ) {
+                continue;
+            }
+            const auto key = project_to<coords::sm>( next );
             const submap *sm = MAPBUFFER.lookup_submap( key );
-            if( !sm || !animal_habitat::natural_step( next, *sm ) ) {
+            if( !sm || !animal_habitat::natural_step( next, *sm, when ) ) {
                 continue;
             }
             const auto first = cur.distance ? cur.first : next;
-            if( key == origin ) {
-                if( cur.distance < 17 ) {
-                    pending.push( { next, first, cur.distance + 1 } );
-                }
-            } else if( animal_habitat::suitable_site( next, *sm ) ) {
-                scored.insert( key );
-                const int food = animal_habitat::food_score( key, when, classify( mon ) == diet::carnivore );
+            pending.push( { next, first, cur.distance + 1 } );
+            if( scored.insert( key ).second ) {
+                const int food = animal_habitat::food_score( key, when, predator );
                 const int value = std::min( food, 100 ) * 2 - cur.distance;
-                if( food >= 4 && value > score ) {
+                if( food >= 4 && value > score && animal_habitat::suitable_site( next, *sm, when ) ) {
                     score = value;
-                    best = first;
+                    best = historical ? next : first;
+                    stop = std::min( stop, cur.distance + 4 );
                 }
             }
         }
@@ -486,6 +529,7 @@ void arrive( monster &mon )
 void crossed( monster &mon, tripoint_abs_sm from, time_point when )
 {
     if( mon.pos_abs_sm() != from ) {
+        mon.set_value( "__eco_migrated", to_turn<int>( when ) );
         mon.set_value( "__eco_moves", read( mon, "__eco_moves", 0 ) + 1 );
         event( mon, "animal_migration", "缺粮迁往邻区 " + from.to_string() + " → " +
                mon.pos_abs_sm().to_string(), when );
@@ -596,16 +640,31 @@ static bool nourished( const monster &mon )
            s.fullness >= 50 && s.reserve >= 75 && wild( mon );
 }
 
-// A small family can separate while foraging. Search inside one patch
-// only, along natural ground, without treating a fence as a meeting place.
-static bool can_meet( const monster &parent, const monster &mate, const submap &sm )
+static int walking_distance( const tripoint_abs_ms &a, const tripoint_abs_ms &b )
+{
+    return std::abs( a.x() - b.x() ) + std::abs( a.y() - b.y() );
+}
+
+// Mates may forage in different submaps. Both must be present on the
+// same simulation clock, with a natural route that stays on that side.
+static bool can_meet( const monster &parent, const monster &mate, const submap &sm,
+                      time_point when )
 {
     const auto origin = parent.pos_abs();
     const auto goal = mate.pos_abs();
-    if( !animal_habitat::natural_step( origin, sm ) || !animal_habitat::natural_step( goal, sm ) ) {
+    const int reach = search_radius( parent, true );
+    if( origin.z() != goal.z() || walking_distance( origin, goal ) > reach ) {
         return false;
     }
     const auto key = parent.pos_abs_sm();
+    const bool local = get_map().inbounds( origin );
+    const submap *target = mate.pos_abs_sm() == key ? &sm : MAPBUFFER.lookup_submap( mate.pos_abs_sm() );
+    if( local != get_map().inbounds( goal ) || !target ||
+        !animal_habitat::open_range( mate, *target, when ) ||
+        !animal_habitat::natural_step( origin, sm, when ) ||
+        !animal_habitat::natural_step( goal, *target, when ) ) {
+        return false;
+    }
     std::queue<std::pair<tripoint_abs_ms, int>> pending;
     std::set<tripoint_abs_ms> seen{ origin };
     pending.emplace( origin, 0 );
@@ -617,8 +676,13 @@ static bool can_meet( const monster &parent, const monster &mate, const submap &
             if( next == goal ) {
                 return true;
             }
-            if( depth < 7 && project_to<coords::sm>( next ) == key &&
-                seen.insert( next ).second && animal_habitat::natural_step( next, sm ) ) {
+            if( depth + 1 + walking_distance( next, goal ) > reach ||
+                !seen.insert( next ).second || get_map().inbounds( next ) != local ) {
+                continue;
+            }
+            const auto cell = project_to<coords::sm>( next );
+            const submap *ground = cell == key ? &sm : MAPBUFFER.lookup_submap( cell );
+            if( ground && animal_habitat::natural_step( next, *ground, when ) ) {
                 pending.emplace( next, depth + 1 );
             }
         }
@@ -636,8 +700,10 @@ std::optional<tripoint_abs_ms> nest( monster &mon, time_point when, const submap
     const time_point due( read( mon, "__eco_due", 0 ) );
     mon.remove_value( "__eco_due" );
     // A skipped interval is not a backlog of births to replay on arrival.
+    const int at = to_turn<int>( when );
     if( when < due || when - due >= 6_hours || !controls_birth( mon ) || !nourished( mon ) ||
-        !animal_habitat::open_range( mon, sm ) ) {
+        mon.movement_impaired() || read( mon, "__eco_paired", -1 ) == at ||
+        !animal_habitat::open_range( mon, sm, when ) ) {
         return std::nullopt;
     }
     const auto season = season_of_year( when );
@@ -656,31 +722,97 @@ std::optional<tripoint_abs_ms> nest( monster &mon, time_point when, const submap
         return std::nullopt;
     }
     const auto key = mon.pos_abs_sm();
-    int count = 0;
-    bool mate = false;
-    // Let a healthy adult trio raise a replacement before the first
-    // parent dies. Never give the extra slot to a second simultaneous litter.
-    bool replacement = mon.type->id.str() == "mon_deer" || mon.type->id.str() == "mon_wolf";
+    const bool small = mon.type->id.str() == "mon_wild_rabbit" ||
+                       mon.type->id.str() == "mon_squirrel" || mon.type->id.str() == "mon_squirrel_red";
+    const bool herd = mon.type->id.str() == "mon_wolf" || mon.type->id.str() == "mon_deer";
+    const auto settled = [&]( const monster &animal ) {
+        const int moved = read( animal, "__eco_migrated", -1 );
+        return ( !small && !herd ) || moved < 0 || at - moved >= to_turns<int>( 90_days );
+    };
+    if( !settled( mon ) ) {
+        return std::nullopt;
+    }
+    int nearby = 0;
+    int family = 0;
+    int consumers = 0;
+    bool fawn = false;
+    const bool predator = classify( mon ) == diet::carnivore;
+    std::array<double, 4> grazers{};
+    // Include the proposed offspring at its adult weight. The plant budget
+    // is shared between species; the population limit is species-specific.
+    const auto weigh = [&]( const mtype_id &id ) {
+        if( id.str() == "mon_deer" ) {
+            ++grazers[0];
+        } else if( id.str() == "mon_wild_rabbit" ) {
+            ++grazers[2];
+        } else if( id.str() == "mon_squirrel" || id.str() == "mon_squirrel_red" ) {
+            ++grazers[3];
+        }
+    };
+    weigh( mon.type->id );
     for( const monster *other : neighbors ) {
-        if( other->pos_abs_sm() == key && !other->is_dead() && managed( *other ) ) {
-            ++count;
-            replacement &= other->type == mon.type && !juvenile( *other ) && nourished( *other );
-            if( other != &mon && other->type == mon.type && controls_birth( *other ) &&
-                nourished( *other ) && can_meet( mon, *other, sm ) &&
-                animal_habitat::open_range( *other, sm ) ) {
-                mate = true;
+        if( ( small || herd ) && !other->is_dead() && other->posz() == key.z() &&
+            ( other->type == mon.type || other->type->upgrade_into == mon.type->id ) ) {
+            if( herd ) {
+                // A herd or pack can share the same feeding grounds even
+                // when adults and their young are several submaps apart.
+                nearby += walking_distance( mon.pos_abs(), other->pos_abs() ) <= search_radius( mon, true );
+            } else {
+                nearby += std::abs( other->pos_abs_sm().x() - key.x() ) <= 1 &&
+                          std::abs( other->pos_abs_sm().y() - key.y() ) <= 1;
             }
         }
+        if( other->pos_abs_sm() == key && !other->is_dead() && managed( *other ) ) {
+            const mtype_id &id = other->type->age_grow > 0 && other->type->upgrade_into ?
+                                 other->type->upgrade_into : other->type->id;
+            family += id == mon.type->id;
+            fawn |= other->type->id.str() == "mon_deer_fawn";
+            consumers += ( classify( *other ) == diet::carnivore ) == predator;
+            weigh( id );
+        }
     }
-    const bool predator = classify( mon ) == diet::carnivore;
-    if( !mate || count >= ( replacement ? 4 : 3 ) ||
-        !animal_habitat::supports_family( mon, sm, when, predator, count + 1 ) ) {
+    if( herd ) {
+        family = std::max( family, nearby );
+        consumers = std::max( consumers, nearby );
+    }
+    if( family >= animal_habitat::family_limit( mon, sm, when ) ) {
+        return std::nullopt;
+    }
+    if( !predator ) {
+        const auto profile = animal_habitat::carrying_capacity( key, sm, when );
+        // Neighboring colonies compete for the same range. A change of
+        // submap alone must not unlock a new litter for every individual.
+        if( small && nearby >= std::max( 3, static_cast<int>( std::ceil(
+                profile.slots[mon.type->id.str() == "mon_wild_rabbit" ? 2 : 3] ) ) ) ) {
+            return std::nullopt;
+        }
+        const double budget = profile.forage;
+        const double extra = mon.type->id.str() == "mon_deer" && !fawn && budget > 0 ? 10.0 : 0.0;
+        if( animal_habitat::grazing_load( grazers ) > budget + extra ) {
+            return std::nullopt;
+        }
+    }
+    monster *mate = nullptr;
+    for( monster *other : neighbors ) {
+        if( other != &mon && other->type == mon.type && settled( *other ) && !other->movement_impaired() &&
+            read( *other, "__eco_paired", -1 ) != at && controls_birth( *other ) &&
+            nourished( *other ) && can_meet( mon, *other, sm, when ) ) {
+            mate = other;
+            break;
+        }
+    }
+    if( !mate ||
+        !animal_habitat::supports_family( mon, sm, when, predator, consumers + 1 ) ) {
         return std::nullopt;
     }
     for( const point &d : { point::east, point::west, point::south, point::north } ) {
         const auto pos = mon.pos_abs() + d;
         if( project_to<coords::sm>( pos ) == key && !occupied.count( pos ) &&
-            animal_habitat::natural_step( pos, sm ) ) {
+            animal_habitat::natural_step( pos, sm, when ) ) {
+            // Two synchronized parents, including a pair across a boundary,
+            // can only claim one birth opportunity at this instant.
+            mon.set_value( "__eco_paired", at );
+            mate->set_value( "__eco_paired", at );
             return pos;
         }
     }
@@ -702,7 +834,7 @@ void born( monster &parent, monster &child, time_point when )
     event( parent, "animal_birth", "产下 " + child.get_name(), when );
 }
 
-static void local_shift( monster &mon, time_point when )
+static void local_shift( monster &mon, time_point when, bool historical = false )
 {
     if( !digest( mon, when ) || !age_wildlife( mon, when ) ) {
         mon.set_hp( 0 );
@@ -714,7 +846,8 @@ static void local_shift( monster &mon, time_point when )
         if( !sm || !natural_meal( mon, *sm, when, true ) ) {
             // A stationary wolf checks only its tile and four neighbors.
             // Skip the search when all five lie in the same empty submap.
-            if( sm && calendar::turn - when >= 6_hours && mon.type->default_faction.str() == "wolf" &&
+            if( sm && calendar::turn - when >= 6_hours && read( mon, stomach, 4 ) > 1 &&
+                mon.type->default_faction.str() == "wolf" &&
                 !mon.type->special_attacks.count( "GRAZE" ) && !mon.in_species( bird ) ) {
                 const auto p = project_remain<coords::sm>( mon.pos_abs().xy() ).remainder;
                 if( p.x() > 0 && p.x() < SEEX - 1 && p.y() > 0 && p.y() < SEEY - 1 &&
@@ -722,7 +855,25 @@ static void local_shift( monster &mon, time_point when )
                     return;
                 }
             }
-            forage( mon, nullptr, nullptr, when, false );
+            if( forage( mon, nullptr, nullptr, when, false ) || !historical ||
+                !sm || !get_map().inbounds( mon.pos_abs() ) ) {
+                return;
+            }
+            // No monmove() calls occur between historical digestion ticks.
+            // Only displace an animal that actually failed to find a meal,
+            // over a route validated against the current bubble and occupants.
+            map &here = get_map();
+            const auto dest = migration( mon, when, [&]( const tripoint_abs_ms &p ) {
+                return here.inbounds( p ) && !get_creature_tracker().creature_at<Creature>( p );
+            }, true );
+            if( dest && mon.will_move_to( here.get_bub( *dest ) ) ) {
+                const auto from = mon.pos_abs_sm();
+                mon.setpos( *dest );
+                crossed( mon, from, when );
+                if( submap *ground = MAPBUFFER.lookup_submap( mon.pos_abs_sm() ) ) {
+                    natural_meal( mon, *ground, when, true );
+                }
+            }
         }
     }
 }
@@ -753,7 +904,7 @@ static void local_until( time_point until )
         for( monster *mon : group ) {
             mon->set_value( stamp, at );
             mon->set_value( phase, 0 );
-            local_shift( *mon, when );
+            local_shift( *mon, when, calendar::turn - when >= 6_hours );
             enqueue( *mon, at + shift );
         }
         for( monster *parent : group ) {
@@ -767,9 +918,16 @@ static void local_until( time_point until )
             std::vector<monster *> neighbors;
             std::set<tripoint_abs_ms> occupied;
             for( monster &mon : g->all_monsters() ) {
-                if( !mon.is_dead() && mon.pos_abs_sm() == parent->pos_abs_sm() ) {
+                if( mon.is_dead() || mon.posz() != parent->posz() ) {
+                    continue;
+                }
+                if( mon.pos_abs_sm() == parent->pos_abs_sm() ) {
                     neighbors.push_back( &mon );
                     occupied.insert( mon.pos_abs() );
+                } else if( ( mon.type == parent->type || mon.type->upgrade_into == parent->type->id ) &&
+                           ( rl_dist( mon.pos_abs_sm(), parent->pos_abs_sm() ) <= 1 ||
+                             walking_distance( mon.pos_abs(), parent->pos_abs() ) <= search_radius( *parent, true ) ) ) {
+                    neighbors.push_back( &mon );
                 }
             }
             const auto pos = nest( *parent, when, *sm, neighbors, occupied );
@@ -847,7 +1005,7 @@ bool local_move( monster &mon )
     map &here = get_map();
     if( classify( mon ) == diet::carnivore && mon.friendly == 0 ) {
         monster *best = nullptr;
-        int distance = 7;
+        int distance = search_radius( mon, false ) + 1;
         for( monster &other : g->all_monsters() ) {
             if( other.posz() != mon.posz() || other.is_dead() ) {
                 continue;
@@ -872,6 +1030,18 @@ bool local_move( monster &mon )
             }
         }
     }
+    if( !calendar::once_every( 5_seconds ) ) {
+        return false;
+    }
+    const auto step = forage( mon, nullptr, nullptr, calendar::turn, true );
+    if( step ) {
+        if( *step == mon.pos_abs() ) {
+            mon.mod_moves( -100 );
+            return true;
+        }
+        const auto dest = here.get_bub( *step );
+        return mon.can_move_to( dest ) && mon.move_to( dest );
+    }
     const auto route = migration( mon, calendar::turn, [&]( const tripoint_abs_ms &p ) {
         return here.inbounds( p ) && !get_creature_tracker().creature_at<Creature>( p );
     } );
@@ -890,19 +1060,7 @@ bool local_move( monster &mon )
             return true;
         }
     }
-    if( !calendar::once_every( 5_seconds ) ) {
-        return false;
-    }
-    const auto step = forage( mon, nullptr, nullptr, calendar::turn, true );
-    if( !step ) {
-        return false;
-    }
-    if( *step == mon.pos_abs() ) {
-        mon.mod_moves( -100 );
-        return true;
-    }
-    const auto dest = here.get_bub( *step );
-    return mon.can_move_to( dest ) && mon.move_to( dest );
+    return false;
 }
 
 int deadline( const monster &mon, bool approaching )

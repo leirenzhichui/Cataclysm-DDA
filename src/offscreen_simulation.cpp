@@ -1952,7 +1952,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             }
             std::vector<monster *> neighbors;
             for( const auto &other : batch.units ) {
-                if( other.area == area && other.animal && available( other, at, edges ) ) {
+                if( other.animal && available( other, at, edges ) ) {
                     neighbors.push_back( other.unit.mon );
                 }
             }

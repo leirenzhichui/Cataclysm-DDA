@@ -2562,6 +2562,8 @@
     "harvest": "rat_with_skull",
     "dissect": "dissect_mouse_sample_single",
     "families": [ "prof_gross_anatomy", "prof_intro_biology", "prof_physiology" ],
+    "reproduction": { "baby_type": { "baby_monster": "mon_squirrel" }, "baby_count": 1, "baby_timer": 182 },
+    "baby_flags": [ "SPRING", "SUMMER" ],
     "special_attacks": [ [ "BROWSE", 120 ] ],
     "fear_triggers": [ "SOUND", "PLAYER_CLOSE" ],
     "flags": [ "SEES", "HEARS", "SMELLS", "ANIMAL", "PATH_AVOID_DANGER", "STUMBLES", "WARM", "EATS", "SMALL_HIDER" ]
@@ -2589,6 +2591,8 @@
     "melee_dice_sides": 1,
     "melee_damage": [ { "damage_type": "cut", "amount": 0 } ],
     "dodge": 3,
+    "reproduction": { "baby_type": { "baby_monster": "mon_squirrel_red" }, "baby_count": 1, "baby_timer": 182 },
+    "baby_flags": [ "SPRING", "SUMMER" ],
     "special_attacks": [ [ "BROWSE", 120 ] ],
     "harvest": "rat_with_skull",
     "dissect": "dissect_mouse_sample_single",

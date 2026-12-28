@@ -51,7 +51,9 @@ using levels = std::array<double, kinds>;
 const std::array<mtype_id, kinds> adults = { mtype_id( "mon_deer" ), mtype_id( "mon_wolf" ),
         mtype_id( "mon_wild_rabbit" ), mtype_id( "mon_squirrel" )
 };
-constexpr std::array<int, kinds> capacity = { 4, 3, 5, 4 };
+// Fixed units for saves and comparison across biomes. Local capacity can be
+// smaller, larger or zero without changing the meaning of an existing record.
+constexpr levels abundance_units = { 4, 3, 5, 4 };
 constexpr time_duration memory = 7_days;
 
 // Only abundance, habitat and rounding error survive the long absence.
@@ -59,6 +61,11 @@ constexpr time_duration memory = 7_days;
 struct habitat {
     levels abundance{};
     levels residual{};
+    // These defaults let a pre-capacity record advance without touching the
+    // map. The next handoff refreshes the terrain-dependent limits.
+    levels slots = abundance_units;
+    double forage = 40;
+    double danger = 0;
     double vegetation = 1;
     double prey = 1;
     double pressure = 0;
@@ -135,6 +142,39 @@ int boundary( int m )
     return ( static_cast<int64_t>( m ) * to_turns<int>( calendar::season_length() ) + 2 ) / 3;
 }
 
+levels population( const habitat &h )
+{
+    levels counts;
+    for( size_t k = 0; k < kinds; ++k ) {
+        counts[k] = h.abundance[k] * abundance_units[k];
+    }
+    return counts;
+}
+
+// Above twice the budget the local store is already being depleted at
+// maximum speed. A vacant patch without resources has no food demand.
+double load_ratio( double demand, double budget )
+{
+    if( demand <= 0 ) {
+        return 0;
+    }
+    return budget > 0 ? std::min( 2.0, demand / budget ) : 2.0;
+}
+
+double hunting_supply( const habitat &h )
+{
+    return clip( 0.80 * h.prey + 0.35 * h.abundance[rabbits] +
+                 0.18 * h.abundance[deer] + 0.16 * h.abundance[squirrels] );
+}
+
+void update_pressure( habitat &h )
+{
+    const levels counts = population( h );
+    const double grazing = load_ratio( animal_habitat::grazing_load( counts ), h.forage * h.vegetation );
+    const double hunting = load_ratio( counts[wolves], h.slots[wolves] * hunting_supply( h ) );
+    h.pressure = clip( std::max( grazing, hunting ) );
+}
+
 // Adjacent occupied habitats exchange a small fraction of their abundance.
 // Read the previous month for every cell before publishing the next one.
 habitat evolve( const cell &key, const habitat &old, int m )
@@ -149,43 +189,59 @@ habitat evolve( const cell &key, const habitat &old, int m )
     const auto season = season_of_year( time_point( at - 1 ) );
     const bool winter = season == WINTER;
     const double growth = winter ? 0.05 : season == SPRING ? 0.46 : season == SUMMER ? 0.32 : 0.18;
-    const auto &a = old.abundance;
-    const double grazers = a[deer] + 0.35 * a[rabbits] + 0.15 * a[squirrels];
+    const levels counts = population( old );
+    const double demand = animal_habitat::grazing_load( counts );
+    const double grazers = load_ratio( demand, old.forage );
+    const double predators = load_ratio( counts[wolves], old.slots[wolves] );
     next.vegetation = clip( old.vegetation + growth * ( old.quality - old.vegetation ) -
                             0.065 * grazers - 0.04 * old.threat );
     next.prey = clip( old.prey + ( winter ? 0.13 : 0.32 ) * ( old.vegetation - old.prey ) -
-                      0.075 * a[wolves] );
-    const double food = clip( 0.80 * next.prey + 0.35 * a[rabbits] + 0.18 * a[deer] +
-                              0.16 * a[squirrels] );
-    next.pressure = clip( 0.55 * grazers + 0.55 * a[wolves] -
-                          0.4 * ( next.vegetation + food ) );
+                      0.075 * predators );
+    const double food = hunting_supply( next );
+    const double grazing = clip( load_ratio( demand, old.forage * next.vegetation ) );
+    const double hunting = clip( load_ratio( counts[wolves], old.slots[wolves] * food ) );
     next.threat = old.threat * 0.92;
-    for( size_t k = 0; k < kinds; ++k ) {
-        double net = 0;
-        double hunters = a[wolves];
-        for( const point &d : { point::north, point::south, point::east, point::west } ) {
-            const auto other = records.find( key + d );
-            if( other == records.end() || !other->second.remote || month( other->second.through ) != m - 1 ) {
-                continue;
-            }
-            const auto &b = other->second.abundance;
-            net += b[k] - a[k];
-            hunters += b[wolves] * 0.20;
+    levels net{};
+    double hunters = old.abundance[wolves];
+    for( const point &d : { point::north, point::south, point::east, point::west } ) {
+        const auto other = records.find( key + d );
+        if( other == records.end() || !other->second.remote || month( other->second.through ) != m - 1 ) {
+            continue;
         }
+        const habitat &neighbor = other->second;
+        hunters += neighbor.abundance[wolves] * 0.20;
+        // Each directed flow depends on the receiving habitat. The neighbor
+        // computes the opposite net flow using the same two snapshots.
+        for( size_t k = 0; k < kinds; ++k ) {
+            net[k] += neighbor.abundance[k] * clip( old.slots[k] / abundance_units[k] ) -
+                      old.abundance[k] * clip( neighbor.slots[k] / abundance_units[k] );
+        }
+    }
+    // Large temporary packs should not wipe out all prey in one update.
+    hunters = std::min( hunters, 2.0 );
+    for( size_t k = 0; k < kinds; ++k ) {
         const bool small = k == rabbits || k == squirrels;
         const double supply = k == wolves ? food : next.vegetation;
-        const double target = clip( supply - ( k == wolves ? 0.10 : 0.0 ) - old.threat * 0.25 );
-        const double reproduction = winter ? 0.0 : ( small ? 0.38 : 0.18 );
-        const double mortality = ( small ? 0.04 : 0.015 ) + ( winter ? 0.035 : 0.0 ) +
+        const double load = k == wolves ? hunting : grazing;
+        const double target = old.slots[k] * clip( supply - old.threat * 0.25 );
+        // Competition reduces recruitment before an overshoot causes losses.
+        // No animals disappear merely because the handoff exceeded capacity.
+        const double room = target > 0 ? clip( 1.0 - counts[k] / target ) : 0;
+        const double excess = counts[k] > 0 ? clip( 1.0 - target / counts[k] ) : 0;
+        const double reproduction = winter ? 0.0 : ( small ? 0.27 : 0.18 ) *
+                                    room * supply * ( 1.0 - load * load );
+        const double mortality = ( small ? 0.055 : 0.015 ) + ( winter ? 0.035 : 0.0 ) +
                                  ( k == wolves ? 0.0 : hunters * ( small ? 0.105 : 0.04 ) ) +
-                                 0.22 * std::max( 0.0, 0.38 - supply ) + old.threat * 0.08;
-        double n = a[k] + a[k] * ( reproduction * ( target - a[k] ) - mortality ) +
-                   ( small ? 0.025 : 0.012 ) * net;
-        if( small && n < 0.05 && !winter && supply > 0.55 && draw( key, m, k ) % 160 == 0 ) {
-            n += 0.09;
+                                 0.22 * std::max( 0.0, 0.38 - supply ) + old.threat * 0.08 + 0.18 * excess;
+        double n = old.abundance[k] * ( 1.0 + reproduction - mortality ) +
+                   ( small ? 0.025 : 0.012 ) * net[k];
+        if( small && n < 0.05 && !winter && supply > 0.55 && grazing < 0.85 &&
+            target > n * abundance_units[k] && draw( key, m, k ) % 160 == 0 ) {
+            n = std::min( n + 0.09, target / abundance_units[k] );
         }
-        next.abundance[k] = clip( n );
+        next.abundance[k] = std::max( 0.0, n );
     }
+    update_pressure( next );
     return next;
 }
 
@@ -261,12 +317,19 @@ bool absorb( const cell &key, time_point since )
         seed = g->get_seed() | 1U;
     }
     habitat &h = records[key];
+    // Snapshot once at departure. Terrain, water, cover and chronic hazards
+    // are already included in the limits. Monthly steps never load submaps.
+    const auto profile = animal_habitat::carrying_capacity( key, *sm );
+    h.slots = profile.slots;
+    h.forage = profile.forage;
+    h.danger = profile.danger;
     for( size_t k = 0; k < kinds; ++k ) {
-        h.abundance[k] = clip( counts[k] / capacity[k] + h.residual[k] );
+        h.abundance[k] = std::max( 0.0, counts[k] / abundance_units[k] + h.residual[k] );
     }
     h.through = to_turn<int>( since );
     h.remote = true;
     animal_habitat::regional_resources( key, *sm, since, h.vegetation, h.prey, h.quality );
+    update_pressure( h );
     int danger = 0;
     static const species_id zombies( "ZOMBIE" );
     for( const point &d : { point::north, point::east, point::south, point::west } ) {
@@ -362,7 +425,7 @@ void realize( const cell &key, habitat &h, overmap &om, const tripoint_om_sm &lo
         if( !id.is_valid() || MonsterGroupManager::monster_is_blacklisted( id ) ) {
             continue;
         }
-        const int target = static_cast<int>( h.abundance[k] * capacity[k] +
+        const int target = static_cast<int>( h.abundance[k] * abundance_units[k] +
                                              draw( key, period, 10 + k ) % 10000 / 10000.0 );
         int placed = 0;
         const unsigned offset = draw( key, period, 20 + k );
@@ -383,7 +446,7 @@ void realize( const cell &key, habitat &h, overmap &om, const tripoint_om_sm &lo
             present = true;
             ++placed;
         }
-        h.residual[k] = h.abundance[k] - static_cast<double>( placed ) / capacity[k];
+        h.residual[k] = h.abundance[k] - placed / abundance_units[k];
     }
     animal_habitat::settle_region( key, sm, h.vegetation, h.prey );
     animal_population::projected( key, present );
@@ -519,6 +582,9 @@ void save( JsonOut &out )
         out.member( "months", h.months );
         out.member( "abundance", h.abundance );
         out.member( "residual", h.residual );
+        out.member( "slots", h.slots );
+        out.member( "forage", h.forage );
+        out.member( "danger", h.danger );
         out.member( "vegetation", h.vegetation );
         out.member( "prey", h.prey );
         out.member( "pressure", h.pressure );
@@ -550,6 +616,11 @@ void load( const JsonObject &obj )
         row.read( "months", h.months );
         row.read( "abundance", h.abundance );
         row.read( "residual", h.residual );
+        if( row.has_array( "slots" ) ) {
+            row.read( "slots", h.slots );
+            row.read( "forage", h.forage );
+            row.read( "danger", h.danger );
+        }
         row.read( "vegetation", h.vegetation );
         row.read( "prey", h.prey );
         row.read( "pressure", h.pressure );
@@ -577,12 +648,12 @@ static void write( JsonOut &out, const cell &center, int radius )
             through = std::max( through, h.through );
             months += h.months;
             for( size_t i = 0; i < kinds; ++i ) {
-                sum[i] += h.abundance[i];
+                sum[i] += clip( h.abundance[i] );
             }
             sum[4] += h.vegetation;
             sum[5] += h.prey;
             sum[6] += h.pressure;
-            sum[7] += h.threat;
+            sum[7] += std::max( h.threat, h.danger );
         }
     }
     out.member( "region" );
