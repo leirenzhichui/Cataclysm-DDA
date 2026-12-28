@@ -33,10 +33,10 @@ CONTROL = dict(pause="已暂停指令，仍可手动操作", resume="已恢复�
 BG, CARD, LINE = "#12181c", "#1c282e", "#2b393e"
 TEXT, MUTED, MINT, GOLD = "#e3ebe9", "#a1b1b5", "#79d7b8", "#eac78a"
 FONT = "Microsoft YaHei UI"
-PAGES = ("操作日志", "跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告", "地区信息", "生态统计")
+PAGES = ("操作日志", "跟踪对象", "后台模拟", "后台负载", "异常记录", "测试报告", "地区信息", "生态统计", "性能监控")
 EMPTY = ("等待游戏指令", "标记对象后，这里会显示状态变化。", "等待区域离开泡泡或进行补算。",
          "等待下一次后台模拟采样。", "暂无异常记录", "开始测试后，这里会显示检查结果。", "等待地区信息。",
-         "等待生态调查。测试案例中执行 ecology start 固定当前样区。")
+         "等待生态调查。测试案例中执行 ecology start 固定当前样区。", "等待游戏发送操作耗时样本。")
 RED, SELECTED = "#ff9985", "#22413f"
 
 
@@ -326,6 +326,38 @@ def error_summary(text):
     return ""
 
 
+def draw_timings(canvas, samples):
+    """Last 100 samples on one scale. Input contains no unmeasured durations."""
+    canvas.delete("all")
+    if not samples:
+        return
+    width, height = canvas.winfo_width(), canvas.winfo_height()
+    if width < 100 or height < 60:
+        return
+    peak = max(max(pair) for pair in samples)
+    ceiling = max(peak, 0.001)
+    canvas.create_text(10, 15, anchor="w", fill=MUTED, font=(FONT, 9),
+                       text=f"总计 {samples[-1][0]:.2f}")
+    canvas.create_text(width // 2, 15, anchor="center", fill=MINT, font=(FONT, 9),
+                       text=f"模拟 {samples[-1][1]:.2f}")
+    canvas.create_text(width - 10, 15, anchor="e", fill=TEXT, font=(FONT, 9),
+                       text=f"峰值 {peak:.2f}")
+    base = height - 9
+    scale = (base - 32) / ceiling
+    dx = (width - 20) / max(len(samples), 10)
+    canvas.create_line(10, base, width - 10, base, fill=LINE)
+    for index, (total, sim) in enumerate(samples):
+        x = width - 10 - (len(samples) - index - .5) * dx
+        for value, color in ((total, MUTED), (sim, MINT)):
+            if value > 0:
+                canvas.create_line(x, base, x, base - value * scale, fill=color,
+                                   width=max(1, int(dx * .76)))
+    if peak > 16:
+        y = base - 16 * scale
+        canvas.create_line(10, y, width - 10, y, fill=GOLD, dash=(3, 4))
+        canvas.create_text(10, y, anchor="w", text="16", fill=GOLD, font=("Consolas", 9))
+
+
 class LogWindow:
     def __init__(self, root, port):
         self.root = root
@@ -420,6 +452,7 @@ class LogWindow:
         self.log.pack(side="left", fill="both", expand=True)
         self.chart = None
         self.survey = None
+        self.timings = ()
         self.log.bind("<Configure>", self.resize_log)
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>", "<KeyRelease>"):
             self.log.bind(event, lambda e: self.root.after_idle(self.check_scroll))
@@ -435,7 +468,8 @@ class LogWindow:
         root.after(50, self.drain)
 
     def check_scroll(self):
-        self.follow = self.log.yview()[1] >= 0.995
+        top, bottom = self.log.yview()
+        self.follow = top <= .005 if self.page_name == "性能监控" else bottom >= .995
 
     def scroll(self, *args):
         self.log.yview(*args)
@@ -443,7 +477,7 @@ class LogWindow:
 
     def follow_tail(self):
         if self.follow:
-            self.log.yview_moveto(1.0)
+            self.log.yview_moveto(0.0 if self.page_name == "性能监控" else 1.0)
 
     def latest(self):
         self.follow = True
@@ -486,7 +520,7 @@ class LogWindow:
             self.scroll_positions[self.page] = (self.follow, self.log.yview()[0])
             self.page = index
             self.highlight_tab()
-            self.follow, top = self.scroll_positions.get(index, (index == 0, 0.0))
+            self.follow, top = self.scroll_positions.get(index, (self.page_name in ("操作日志", "性能监控"), 0.0))
             self.render_page(top)
 
     def control(self, operation, a, b):
@@ -613,6 +647,7 @@ class LogWindow:
                 # hide an active game prompt or block the diagnostic buttons.
                 try:
                     reply["pages"] = self.recorder.update(reply)
+                    reply["timings"] = self.recorder.timing_chart()
                     report = reply["pages"].get("测试报告", "")
                     if report.startswith(("无法读写", "警告")):
                         reply["archive_error"] = report.splitlines()[0]
@@ -643,13 +678,15 @@ class LogWindow:
     def apply(self, reply):
         reset = self.session != reply["session"]
         if reset:
-            self.follow = self.page == 0
+            self.follow = self.page_name in ("操作日志", "性能监控")
             self.scroll_positions.clear()
             self.rows.clear()
             self.pages = {}
             self.session = reply["session"]
             self.cursor = 0
         self.pages = reply.get("pages", self.pages)
+        self.pages["后台负载"] = self.pages.get("性能监测", "")
+        self.timings = reply.get("timings", ())
         self.pages["地区信息"] = region_text(reply.get("region"))
         if reset or reply.get("playing"):
             self.survey = reply.get("ecology")
@@ -703,7 +740,8 @@ class LogWindow:
                self.status.cget("text"), self.game_time.cget("text"),
                self.error_label.cget("text") if self.alert.winfo_manager() else "",
                self.cursor if self.page == 0 else body,
-               self.survey if self.page_name == "生态统计" else None)
+               self.survey if self.page_name == "生态统计" else None,
+               self.timings if self.page_name == "性能监控" else None)
         if self.content == key:
             return
         self.content = key
@@ -730,6 +768,18 @@ class LogWindow:
                 tag = "normal"
                 if line.startswith(("无法读写", "警告", "✗")):
                     tag = "error"
+                elif self.page_name == "性能监控":
+                    if i == 0 and "慢样本" in line:
+                        tag = "error"
+                    elif i == 0 or line.startswith(("本次耗时分布", "本次工作量", "场景统计", "全程峰值",
+                                                    "最近慢样本", "上次测试")):
+                        tag = "heading"
+                    elif line.startswith(("慢样本", "模拟最高", "总计最高", "[")):
+                        tag = "note"
+                    elif line.startswith("模拟  "):
+                        tag = "plan"
+                    elif line.startswith(("总计  ", "模拟 ≥")):
+                        tag = "number"
                 elif i == 0 or line.startswith(("种群明细", "生境与资源", "区域生态", "实体收支")):
                     tag = "heading"
                 elif line.startswith("✓"):
@@ -743,6 +793,13 @@ class LogWindow:
                     self.chart = tk.Canvas(log, bg=CARD, highlightthickness=0, height=174,
                                            width=max(230, log.winfo_width() - 12))
                     self.chart.bind("<Configure>", lambda e: cdda_ecology.draw(e.widget, self.survey))
+                    log.window_create("end", window=self.chart)
+                    log.insert("end", "\n")
+                if i == 4 and self.page_name == "性能监控" and self.timings:
+                    self.chart = tk.Canvas(log, bg=CARD, highlightthickness=0, height=112,
+                                           width=max(230, log.winfo_width() - 12))
+                    self.chart.bind("<Configure>", lambda e: draw_timings(e.widget, self.timings))
+                    self.chart.bind("<MouseWheel>", lambda e: log.event_generate("<MouseWheel>", delta=e.delta))
                     log.window_create("end", window=self.chart)
                     log.insert("end", "\n")
         log.configure(state="disabled")

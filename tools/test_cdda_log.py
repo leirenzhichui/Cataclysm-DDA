@@ -76,6 +76,45 @@ class SurvivalDisplayTests(unittest.TestCase):
 
 @unittest.skipIf(tk is None, "Tk is not installed")
 class LogLayoutTests(unittest.TestCase):
+    def test_ninth_tab_has_resizable_chart_and_follows_latest_at_top(self):
+        from cdda_log import LogWindow, PAGES
+        from cdda_report import _Timings
+        from cdda_session import _log_control
+
+        self.assertEqual(PAGES.index("性能监控"), 8)
+        self.assertEqual(PAGES.index("生态统计"), 7)
+        with patch("cdda_session._log", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "日志尚未打开"):
+                _log_control(0, "tab", [9])
+            with self.assertRaisesRegex(RuntimeError, "页签编号"):
+                _log_control(0, "tab", [10])
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(root.destroy)
+        root.attributes("-alpha", 0)
+        with patch.object(LogWindow, "poll"), patch.object(LogWindow, "drain"):
+            window = LogWindow(root, 0)
+            timings = _Timings()
+            for index in range(100):
+                timings.add(dict(action="walk", total_ms=index, sim_ms=index / 2), "08:30:00")
+            window.pages["性能监控"] = timings.summary(detailed=True)
+            window.timings = tuple((r["total_ms"], r["sim_ms"]) for r in timings.recent)
+            window.control("tab", 9, 0)
+            for width in (590, 380, 820, 380):
+                root.geometry(f"{width}x680")
+                root.update()
+                self.assertLess(window.chart.winfo_width(), window.log.winfo_width())
+                self.assertGreater(len(window.chart.find_all()), 100)
+                self.assertEqual(window.log.yview()[0], 0)
+            window.control("scroll", 15, 0)
+            self.assertFalse(window.follow)
+            window.control("latest", 0, 0)
+            self.assertEqual(window.log.yview()[0], 0)
+            window.select_page(0)
+            self.assertIsNone(window.chart)
+
     def test_fixed_ecology_tab_and_chart(self):
         import cdda_ecology
         from cdda_log import LogWindow, PAGES

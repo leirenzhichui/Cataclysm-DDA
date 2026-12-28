@@ -26,6 +26,65 @@ class ReportTests(unittest.TestCase):
     def pages(self):
         return self.rec.update(self.reply)
 
+    def test_action_timings_keep_all_rows_and_bound_display_to_last_100(self):
+        self.send("start", "步行与驾驶", checks=[])
+        self.send("timing", action="drive", total_ms=304, sim_ms=130.25, map_ms=150.5,
+                  monster_ms=95.25, fire_ms=35, shifts=1, loads=1, scanned=10, steps=20)
+        for ms in range(1, 101):
+            self.turn += 1
+            self.send("timing", action="walk", total_ms=ms, sim_ms=ms / 10, map_ms=0,
+                      animal_ms=ms / 10, shifts=int(ms % 10 == 0), loads=0, records=100000,
+                      remote=95000, pending=90000, departures=23, scanned=32, processed=12, steps=36)
+        self.send("end")
+        pages = self.pages()
+        body = pages["性能监控"]
+        self.assertIn("最近 100 次", body)
+        self.assertIn("模拟  5.050 / 9.500 / 10.000", body)
+        self.assertIn("总计  50.500 / 95.000 / 100.000", body)
+        self.assertIn("驾驶  ·  1 次", body)
+        self.assertIn("步行  ·  100 次", body)
+        self.assertIn("跨地图边界  ·  11 次", body)
+        self.assertIn("模拟 130.250  ·  怪物", body)
+        self.assertIn("慢样本 2 / 101 次", body)
+        self.assertIn("远程暂缓 90000", body)
+        self.assertIn("地块月步 36", body)
+        self.assertIn("性能监控", pages["测试报告"])
+        self.assertEqual(len(self.rec.timing_chart()), 100)
+        self.send("timing", action="other", total_ms=999, sim_ms=2)
+        latest = self.pages()
+        self.assertEqual(latest["测试报告"], pages["测试报告"])
+        self.assertIn("上次测试  ·  步行与驾驶", latest["性能监控"])
+        self.assertIn(body, latest["性能监控"])
+        self.assertEqual(self.rec.timing_chart(), ((999, 2),))
+        self.rec = Recorder()
+        self.assertEqual(latest, self.pages())
+        with (self.rec.case.folder / "性能监控.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 101)
+        self.assertEqual(rows[0]["场景"], "驾驶")
+        self.assertEqual(rows[0]["地图毫秒"], "150.5")
+        self.assertEqual(rows[0]["最耗时模拟分项"], "怪物")
+        self.assertEqual(rows[1]["慢样本"], "0")
+        self.assertEqual(rows[-1]["慢样本"], "1")
+        self.assertEqual(rows[-1]["处理地块数"], "12")
+        self.send("start", "新场景", checks=[])
+        self.assertIn("等待游戏发送", self.pages()["性能监控"])
+
+    def test_action_timings_are_distinct_from_scheduler_and_invalid_rows(self):
+        self.send("performance", active=3, due=1, processed=1, backlog=0, ms=40, peak_ms=75)
+        self.send("timing", action="walk", total_ms=1, sim_ms=-1)
+        self.send("timing", action="walk", total_ms=2, sim_ms=float("nan"))
+        self.send("timing", action="walk", total_ms=2)
+        self.send("timing", action="walk", sim_ms=17)
+        self.send("timing", action="walk", total_ms=17, sim_ms=16, region_ms=16)
+        pages = self.pages()
+        self.assertEqual(self.rec.skipped, 4)
+        self.assertIn("模拟 40.000 毫秒", pages["性能监测"])
+        self.assertIn("慢样本 1 / 1 次", pages["性能监控"])
+        self.assertIn("区域生态  16.000", pages["性能监控"])
+        self.assertNotIn("模拟 40.000 毫秒", pages["性能监控"])
+        self.assertNotIn("地图（不含模拟）", pages["性能监控"])
+
     def test_census_exports_only_observed_populations(self):
         self.send("start", "离场", checks=[])
         data = dict(center=[4, 7, 0], stock=34, species=[dict(name="野兔", alive=0, dead=3)])

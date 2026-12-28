@@ -4,6 +4,7 @@ from collections import Counter, deque
 from datetime import datetime
 import hashlib
 import json
+from math import isfinite
 import operator
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ import shutil
 from cdda_ecology import generations, juveniles, predator_meals, regional_snapshot, transfers
 
 
-PAGES = ("跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告")
+PAGES = ("跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告", "性能监控")
 TARGET_FIELDS = {
     "active_npc": "NPC 在活动列表", "ammo": "余弹", "died": "死亡游戏秒",
     "hp": "生命或躯干", "dead": "死亡", "work": "工作进度%", "burning": "明火格",
@@ -30,6 +31,19 @@ PERF_FIELDS = {
     "active": "活跃区域", "due": "到期区域", "processed": "已处理", "backlog": "积压",
     "npcs": "NPC数", "monsters": "怪物数", "ms": "模拟毫秒", "peak_ms": "峰值毫秒",
     "fps": "帧率", "memory_mb": "内存MB",
+}
+ACTIVITIES = {"walk": "步行", "drive": "驾驶", "wait": "等待", "teleport": "传送",
+              "other": "其他", "background": "后台调度"}
+SIM_TIMES = {"region_ms": "区域生态", "animal_ms": "动物实体", "npc_ms": "NPC",
+             "monster_ms": "怪物", "fire_ms": "火灾", "history_ms": "地区历史",
+             "restore_ms": "实体恢复", "other_sim_ms": "其他模拟"}
+TIMING_FIELDS = {
+    "action": "场景编号", "total_ms": "总耗时毫秒", "sim_ms": "模拟阻塞毫秒", "map_ms": "地图毫秒",
+    **{key: label + "毫秒" for key, label in SIM_TIMES.items()},
+    "shifts": "地图偏移次数", "loads": "地图加载次数", "records": "区域记录数",
+    "remote": "抽象地块数", "pending": "远程暂缓地块数", "departures": "短期记忆地块数",
+    "scanned": "扫描地块数", "processed": "处理地块数", "steps": "地块月步数",
+    "activity": "场景", "slow": "慢样本", "dominant": "最耗时模拟分项",
 }
 PHASE = {"background": "后台", "catch_up": "补算", "register": "登记", "resume": "载入"}
 HISTORY_FIELDS = {
@@ -104,7 +118,7 @@ FILES = {
                  **TARGET_FIELDS, "event_id": "事件编号", "action_id": "动作编号",
                  "stage": "事件阶段", "occurred": "发生游戏秒", "round": "轮次", "attacker": "攻击者", "victim": "受击者", "damage": "伤害",
                  "from": "攻击位置", "to": "受击位置", "spent": "耗弹", "remaining": "射后余弹", "items": "遗体内物品数"},
-    "后台模拟.csv": SIM_FIELDS, "性能记录.csv": PERF_FIELDS,
+    "后台模拟.csv": SIM_FIELDS, "性能记录.csv": PERF_FIELDS, "性能监控.csv": TIMING_FIELDS,
 }
 METRICS = {
     **HISTORY_METRICS,
@@ -164,6 +178,94 @@ def _describe(event):
     return f"{prefix.get(kind, '')}  {label}".strip()
 
 
+class _Timings:
+    """Bounded display windows. CSV retains every measured action in order."""
+    def __init__(self):
+        self.recent = deque(maxlen=100)
+        self.groups = {}
+        self.slow = deque(maxlen=8)
+        self.peak = {}
+        self.count = self.flagged = 0
+
+    def add(self, row, game):
+        # Unknown actions still count, but cannot create unbounded categories.
+        activity = ACTIVITIES.get(row["action"], "其他")
+        total, sim = row["total_ms"], row["sim_ms"]
+        for key in ("total_ms", "sim_ms", "map_ms", *SIM_TIMES):
+            if key in row and (not isfinite(row[key]) or row[key] < 0):
+                raise ValueError("无效的耗时")
+        slow = sim >= 16 or total >= 100
+        largest = max(SIM_TIMES, key=lambda key: row.get(key, 0))
+        dominant = SIM_TIMES[largest] if row.get(largest, 0) else "—"
+        sample = dict(row, game=game, activity=activity, slow=slow, dominant=dominant)
+        self.recent.append(sample)
+        self.count += 1
+        if slow:
+            self.slow.append(sample)
+            self.flagged += 1
+        labels = [activity]
+        if row.get("shifts"):
+            labels.append("跨地图边界")
+        if row.get("loads"):
+            labels.append("载入地图")
+        for label in labels:
+            if label not in self.groups:
+                self.groups[label] = deque(maxlen=100)
+            self.groups[label].append(sample)
+        for key in ("total_ms", "sim_ms"):
+            if key not in self.peak or row[key] > self.peak[key][key]:
+                self.peak[key] = sample
+        return sample
+
+    @staticmethod
+    def _stats(samples, key):
+        values = sorted(row[key] for row in samples)
+        # Nearest rank, including for runs shorter than 100 samples.
+        n = len(values)
+        return f"{sum(values) / n:.3f} / {values[(95 * n - 1) // 100]:.3f} / {values[-1]:.3f}"
+
+    @staticmethod
+    def _event(row):
+        loading = f"  ·  地图 {row['map_ms']:.3f}" if row.get("map_ms") else ""
+        return (f"[{row['game']}]  {row['activity']}  ·  总计 {row['total_ms']:.3f}"
+                f"  ·  模拟 {row['sim_ms']:.3f}  ·  {row['dominant']}{loading}")
+
+    def summary(self, detailed=False):
+        if not self.recent:
+            return "等待游戏发送操作耗时样本。"
+        row = self.recent[-1]
+        status = "慢样本" if row["slow"] else "正常"
+        lines = [f"性能监控  ·  {row['activity']}  ·  {status}  ·  {row['game']}",
+                 f"总计 {row['total_ms']:.3f}  ·  模拟阻塞 {row['sim_ms']:.3f}",
+                 f"最近 {len(self.recent)} 次  ·  平均 / P95 / 峰值（毫秒）",
+                 "模拟  " + self._stats(self.recent, "sim_ms"),
+                 "总计  " + self._stats(self.recent, "total_ms")]
+        if detailed:
+            lines.append("本次耗时分布  ·  毫秒")
+            fields = {"map_ms": "地图（不含模拟）", **SIM_TIMES}
+            for key, label in fields.items():
+                if key in row:
+                    lines.append(f"{label}  {row[key]:.3f}")
+            lines += ["本次工作量",
+                      f"地图偏移 {row.get('shifts', '—')} 次  ·  加载 {row.get('loads', '—')} 次",
+                      f"扫描 {row.get('scanned', '—')} 块  ·  处理 {row.get('processed', '—')} 块",
+                      f"地块月步 {row.get('steps', '—')}  ·  区域记录 {row.get('records', '—')}",
+                      f"抽象地块 {row.get('remote', '—')}  ·  远程暂缓 {row.get('pending', '—')}",
+                      f"短期记忆待移交 {row.get('departures', '—')} 块"]
+        lines.append("场景统计  ·  每组最近 100 次，平均 / P95 / 峰值")
+        for label, samples in self.groups.items():
+            lines += [f"{label}  ·  {len(samples)} 次",
+                      "模拟  " + self._stats(samples, "sim_ms"),
+                      "总计  " + self._stats(samples, "total_ms")]
+        lines += ["全程峰值  ·  毫秒", "模拟最高  " + self._event(self.peak["sim_ms"]),
+                  "总计最高  " + self._event(self.peak["total_ms"]),
+                  f"慢样本 {self.flagged} / {self.count} 次",
+                  "模拟 ≥ 16 毫秒或总计 ≥ 100 毫秒"]
+        if detailed and self.slow:
+            lines += ["最近慢样本  ·  最新在前", *(self._event(r) for r in reversed(self.slow))]
+        return "\n".join(lines)
+
+
 class _Case:
     def __init__(self, source, first, offset):
         explicit = first["kind"] == "start"
@@ -190,6 +292,7 @@ class _Case:
         self.count = Counter()
         self.totals = Counter()
         self.perf = {}
+        self.timings = _Timings()
         self.lineage = ""
         self.meals = ""
         self.juveniles = ""
@@ -320,6 +423,11 @@ class _Case:
         stamp = f"[{game}]  "
         line = f"{wall}  {stamp}{row.get('text', '')}"
         self.dirty = True
+        if kind == "timing":
+            sample = self.timings.add(row, game)
+            self.pending["性能监控.csv"].append(
+                [wall, self.turn, game, row.get("text", ""), *(sample.get(k, "") for k in TIMING_FIELDS)])
+            return
         if kind == "census":
             data = row["ecology"]
             self.region = regional_snapshot(data)
@@ -498,7 +606,10 @@ class _Case:
             lines += [f"通过 {counts['✓']} 项  ·  失败 {counts['✗']} 项  ·  未判定 {counts['?']} 项"]
         else:
             lines += ["测试结束后判定以下条件"]
-        lines += [*results, "", self.sim_summary(), self.error_summary(), "", "归档位置", str(self.folder)]
+        lines += [*results, "", self.sim_summary(), self.error_summary()]
+        if self.timings.count:
+            lines += ["", self.timings.summary()]
+        lines += ["", "归档位置", str(self.folder)]
         return "\n".join(lines)
 
     def sim_summary(self):
@@ -587,6 +698,7 @@ class _Case:
         pages = {name: (head + "\n\n" + "\n".join(self.history[name]))[-60000:]
                  for name, head in summary.items()}
         pages["测试报告"] = self.report()
+        pages["性能监控"] = self.timings.summary(detailed=True)
         return pages
 
     def flush(self):
@@ -622,6 +734,13 @@ class Recorder:
         self.ambient = None
         self.offset = 0
         self.skipped = 0
+
+    def timing_chart(self):
+        """Detach the samples before handing them to the Tk thread."""
+        source = self.ambient if self.ambient and self.ambient.timings.count else self.case
+        if not source:
+            return ()
+        return tuple((r["total_ms"], r["sim_ms"]) for r in source.timings.recent)
 
     def _line(self, row, pos):
         # Keep the completed case visible until a new test or a separate incident.
@@ -671,6 +790,12 @@ class Recorder:
                 if self.ambient:
                     self.ambient.flush()
                 pages = self.case.pages()
+                if self.ambient and self.ambient.timings.count:
+                    # Resume live monitoring without changing the completed test or its CSV.
+                    previous = pages["性能监控"]
+                    pages["性能监控"] = self.ambient.timings.summary(detailed=True)
+                    if self.case.timings.count:
+                        pages["性能监控"] += f"\n\n上次测试  ·  {self.case.title}\n{previous}"
                 if self.skipped:
                     message = f"警告  有 {self.skipped} 条无效记录，结果可能不完整。\n"
                     for name in ("测试报告", "异常记录"):
