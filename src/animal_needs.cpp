@@ -202,6 +202,18 @@ std::optional<tripoint_abs_ms> forage( monster &mon, submap *remote,
     if( !local && ( !remote->vehicles.empty() || !remote->partial_constructions.empty() ) ) {
         return std::nullopt;
     }
+    // A carnivore at half fullness still checks for carrion before falling
+    // back on small prey. An empty submap cannot reward a path search.
+    if( remote && classify( mon ) == diet::carnivore && !mon.in_species( bird ) &&
+        !mon.type->special_attacks.count( "GRAZE" ) ) {
+        bool items = false;
+        for( int i = 0; i < SEEX * SEEY && !items; ++i ) {
+            items = !remote->get_items( point_sm_ms( i % SEEX, i / SEEX ) ).empty();
+        }
+        if( !items ) {
+            return std::nullopt;
+        }
+    }
     struct node {
         tripoint_abs_ms pos;
         tripoint_abs_ms first;
@@ -335,7 +347,9 @@ bool natural_meal( monster &mon, submap &sm, time_point when, bool local )
 {
     animal_habitat::grow( mon.pos_abs_sm(), sm, when, local );
     if( classify( mon ) == diet::carnivore ) {
-        if( !wild( mon ) || read( mon, stomach, 4 ) > 1 || !animal_habitat::small_prey( mon, sm, when ) ) {
+        if( !wild( mon ) || read( mon, stomach, 4 ) > 1 ||
+            ( !animal_habitat::small_prey( mon, sm, when ) &&
+              !animal_habitat::range_meal( mon, sm, when ) ) ) {
             return false;
         }
         const int eaten = read( mon, "__eco_prey", 0 ) + 1;
@@ -343,8 +357,11 @@ bool natural_meal( monster &mon, submap &sm, time_point when, bool local )
         meal( mon, when, eaten == 1 || eaten % 100 == 0 ? "small_prey" : "", "捕食小型猎物" );
         return true;
     }
-    if( restricted( mon ) ||
-        !animal_habitat::feed( mon, sm, when, local ) ) {
+    if( restricted( mon ) ) {
+        return false;
+    }
+    if( !animal_habitat::feed( mon, sm, when, local ) &&
+        !animal_habitat::range_meal( mon, sm, when ) ) {
         return false;
     }
     const int eaten = read( mon, wild_meals, 0 ) + 1;
@@ -359,7 +376,8 @@ bool digest( monster &mon, time_point end )
     const int meals = read( mon, stomach, 4 );
     if( meals > 0 ) {
         mon.set_value( stomach, meals - 1 );
-        if( meals == 3 && !mon.maybe_get_value( wild_meals ) ) {
+        if( meals == 3 && !mon.maybe_get_value( wild_meals ) &&
+            !mon.maybe_get_value( "__eco_prey" ) ) {
             event( mon, "animal_hungry", "开始觅食", end );
         }
     } else {
@@ -599,6 +617,8 @@ void local_population()
             enqueue( mon, read( mon, stamp, now ) + shift - read( mon, phase, 0 ) % shift );
         }
     }
+    const animal_habitat::scoped_survey survey( !schedule.empty() &&
+            now - schedule.begin()->first >= shift );
     while( !schedule.empty() ) {
         const int at = schedule.begin()->first;
         const time_point when( at );
@@ -667,6 +687,7 @@ void local_turn( monster &mon, bool leaving )
     elapsed += previous;
     mon.set_value( stamp, now );
     mon.set_value( phase, elapsed % shift );
+    const animal_habitat::scoped_survey survey( elapsed >= 2 * shift );
     while( elapsed >= shift ) {
         elapsed -= shift;
         local_shift( mon, time_point( now - elapsed ) );

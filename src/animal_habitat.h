@@ -2,6 +2,8 @@
 #ifndef CATA_SRC_ANIMAL_HABITAT_H
 #define CATA_SRC_ANIMAL_HABITAT_H
 
+#include <memory>
+
 #include "calendar.h"
 #include "coordinates.h"
 
@@ -13,6 +15,20 @@ class map;
 
 namespace animal_habitat
 {
+struct terrain_cache;
+class scoped_survey
+{
+    public:
+        explicit scoped_survey( bool stable );
+        ~scoped_survey();
+        scoped_survey( const scoped_survey & ) = delete;
+        scoped_survey &operator=( const scoped_survey & ) = delete;
+    private:
+        terrain_cache *previous;
+        std::unique_ptr<terrain_cache> active;
+};
+bool range_meal( monster &mon, const submap &home, time_point when );
+
 struct observation {
     int portions = 0;
     int limit = 0;

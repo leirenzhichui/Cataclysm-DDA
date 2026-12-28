@@ -1,10 +1,13 @@
 #include "animal_habitat.h"
+#include "animal_needs.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "field.h"
 #include "field_type.h"
@@ -26,6 +29,29 @@
 
 namespace animal_habitat
 {
+// Owned by the current synchronous catch-up only. Never persist map pointers,
+// stock, animal positions or random choices across calls.
+struct terrain_cache {
+    std::map<std::pair<tripoint_abs_ms, bool>, bool> open;
+    std::map<std::pair<tripoint_abs_ms, bool>, std::vector<tripoint_abs_sm>> neighbors;
+    std::map<tripoint_abs_sm, int> prey_rates;
+    std::map<tripoint_abs_sm, int> plant_rates;
+};
+static thread_local terrain_cache *cache = nullptr;
+
+scoped_survey::scoped_survey( bool stable ) : previous( cache )
+{
+    if( stable ) {
+        active = std::make_unique<terrain_cache>();
+    }
+    cache = active.get();
+}
+
+scoped_survey::~scoped_survey()
+{
+    cache = previous;
+}
+
 namespace
 {
 // Stock is stored in tenths of a summer second. Split at season boundaries,
@@ -102,7 +128,7 @@ int rate_at( const tripoint_abs_sm &key )
     return name == "wetland" || name == "shore" ? 3 : 0;
 }
 
-int plant_rate( const tripoint_abs_sm &key, const submap &sm )
+int compute_plant_rate( const tripoint_abs_sm &key, const submap &sm )
 {
     const int rate = rate_at( key );
     if( !rate ) {
@@ -119,6 +145,18 @@ int plant_rate( const tripoint_abs_sm &key, const submap &sm )
     // Allow room for sparse trees and normal grazing marks. Extensive loss
     // of vegetation reduces both capacity and the rate of replenishment.
     return cover < SEEX * SEEY * 2 / 3 ? std::min( rate, 2 ) : rate;
+}
+
+int plant_rate( const tripoint_abs_sm &key, const submap &sm )
+{
+    if( !cache ) {
+        return compute_plant_rate( key, sm );
+    }
+    auto entry = cache->plant_rates.try_emplace( key );
+    if( entry.second ) {
+        entry.first->second = compute_plant_rate( key, sm );
+    }
+    return entry.first->second;
 }
 
 int capacity( int rate )
@@ -154,6 +192,18 @@ void replenish( range &r, int now )
 
 void change( submap &sm, const tripoint_abs_ms &pos, const ter_id &terrain, bool local )
 {
+    if( cache ) {
+        const auto p = project_remain<coords::sm>( pos.xy() ).remainder;
+        const ter_t &old = sm.get_ter( p ).obj();
+        if( old.movecost != terrain->movecost ||
+            old.has_flag( ter_furn_flag::TFLAG_DIGGABLE ) != terrain->has_flag( ter_furn_flag::TFLAG_DIGGABLE ) ||
+            old.has_flag( ter_furn_flag::TFLAG_INDOORS ) != terrain->has_flag( ter_furn_flag::TFLAG_INDOORS ) ||
+            old.has_flag( ter_furn_flag::TFLAG_GRAZABLE ) != terrain->has_flag( ter_furn_flag::TFLAG_GRAZABLE ) ) {
+            cache->open.clear();
+            cache->neighbors.clear();
+            cache->plant_rates.erase( project_to<coords::sm>( pos ) );
+        }
+    }
     if( local ) {
         map &here = get_map();
         here.ter_set( here.get_bub( pos ), terrain );
@@ -162,18 +212,27 @@ void change( submap &sm, const tripoint_abs_ms &pos, const ter_id &terrain, bool
     }
 }
 
-bool clear_surface( const submap &sm, const point_sm_ms &p )
+// A snapshot of outdoor smoke cannot establish that the area was sealed
+// throughout a long absence. Keep the most recent digestion interval blocked.
+// Never relax live movement, visible grazing, fire or any other hazard check.
+bool past_shift( time_point when )
+{
+    return calendar::turn - when >= 6_hours;
+}
+
+bool clear_surface( const submap &sm, const point_sm_ms &p, bool past = false )
 {
     if( sm.get_furn( p ) != furn_str_id::NULL_ID().id() || sm.get_trap( p ) != tr_null ) {
         return false;
     }
     const field &effects = sm.get_field( p );
-    return std::none_of( effects.begin(), effects.end(), []( const auto &entry ) {
-        return entry.first == fd_fire || entry.second.is_dangerous();
+    return std::none_of( effects.begin(), effects.end(), [past]( const auto &entry ) {
+        return entry.first == fd_fire || ( entry.second.is_dangerous() &&
+                                           !( past && entry.first == fd_smoke ) );
     } );
 }
 
-bool corridor( const tripoint_abs_ms &pos, const submap &sm )
+bool corridor( const tripoint_abs_ms &pos, const submap &sm, bool past = false )
 {
     if( pos.z() != 0 || sm.camp || !sm.vehicles.empty() || !sm.partial_constructions.empty() ) {
         return false;
@@ -199,7 +258,7 @@ bool corridor( const tripoint_abs_ms &pos, const submap &sm )
         const point_sm_ms p( x, y );
         const ter_t &ter = sm.get_ter( p ).obj();
         if( ter.movecost <= 0 || !ter.has_flag( ter_furn_flag::TFLAG_DIGGABLE ) ||
-            ter.has_flag( ter_furn_flag::TFLAG_INDOORS ) || !clear_surface( sm, p ) ) {
+            ter.has_flag( ter_furn_flag::TFLAG_INDOORS ) || !clear_surface( sm, p, past ) ) {
             continue;
         }
         if( ter.has_flag( ter_furn_flag::TFLAG_GRAZABLE ) ) {
@@ -228,13 +287,18 @@ bool corridor( const tripoint_abs_ms &pos, const submap &sm )
 
 } // namespace
 
-bool natural_step( const tripoint_abs_ms &pos, const submap &sm )
+static bool natural_ground( const tripoint_abs_ms &pos, const submap &sm, bool past )
 {
     const auto p = project_remain<coords::sm>( pos.xy() ).remainder;
     const ter_t &ter = sm.get_ter( p ).obj();
     return pos.z() == 0 && !sm.camp && sm.vehicles.empty() && sm.partial_constructions.empty() &&
            ter.movecost > 0 && ter.has_flag( ter_furn_flag::TFLAG_DIGGABLE ) &&
-           !ter.has_flag( ter_furn_flag::TFLAG_INDOORS ) && clear_surface( sm, p );
+           !ter.has_flag( ter_furn_flag::TFLAG_INDOORS ) && clear_surface( sm, p, past );
+}
+
+bool natural_step( const tripoint_abs_ms &pos, const submap &sm )
+{
+    return natural_ground( pos, sm, false );
 }
 
 bool suitable_site( const tripoint_abs_ms &pos, const submap &sm )
@@ -242,10 +306,24 @@ bool suitable_site( const tripoint_abs_ms &pos, const submap &sm )
     return corridor( pos, sm ) && rate_at( project_to<coords::sm>( pos ) ) > 0;
 }
 
+static bool feeding_range( const monster &mon, const submap &sm, bool past )
+{
+    if( mon.friendly != 0 || mon.is_pet() || mon.type->default_faction.str() == "herbivore_domestic" ) {
+        return false;
+    }
+    if( !cache ) {
+        return corridor( mon.pos_abs(), sm, past );
+    }
+    auto entry = cache->open.try_emplace( std::make_pair( mon.pos_abs(), past ) );
+    if( entry.second ) {
+        entry.first->second = corridor( mon.pos_abs(), sm, past );
+    }
+    return entry.first->second;
+}
+
 bool open_range( const monster &mon, const submap &sm )
 {
-    return mon.friendly == 0 && !mon.is_pet() && mon.type->default_faction.str() != "herbivore_domestic" &&
-           corridor( mon.pos_abs(), sm );
+    return feeding_range( mon, sm, false );
 }
 
 bool graze( submap &sm, const tripoint_abs_ms &at, time_point when, bool local )
@@ -314,7 +392,7 @@ void grow( const tripoint_abs_sm &key, submap &sm, time_point when, bool local )
 bool feed( const monster &mon, submap &sm, time_point when, bool local )
 {
     const auto key = mon.pos_abs_sm();
-    if( !open_range( mon, sm ) ) {
+    if( !feeding_range( mon, sm, past_shift( when ) ) ) {
         return false;
     }
     auto found = ranges.find( key );
@@ -361,7 +439,7 @@ bool feed( const monster &mon, submap &sm, time_point when, bool local )
 
 // Small prey are a separate finite resource. A lean field supplies one
 // portion per summer day. Forest cover supports twice that rate.
-static int prey_rate( const tripoint_abs_sm &key )
+static int compute_prey_rate( const tripoint_abs_sm &key )
 {
     if( !rate_at( key ) ) {
         return 0;
@@ -369,6 +447,114 @@ static int prey_rate( const tripoint_abs_sm &key )
     const auto loc = offscreen::region::inspect( project_to<coords::omt>( key ) );
     const auto name = offscreen::wild::habitat( loc );
     return name == "forest" || name == "forest_thick" ? 2 : 1;
+}
+
+static int prey_rate( const tripoint_abs_sm &key )
+{
+    if( !cache ) {
+        return compute_prey_rate( key );
+    }
+    auto entry = cache->prey_rates.try_emplace( key );
+    if( entry.second ) {
+        entry.first->second = compute_prey_rate( key );
+    }
+    return entry.first->second;
+}
+
+// Find a connected grazing or hunting range. Only cross one boundary,
+// orthogonally, within the same search budget as ordinary migration.
+static std::vector<tripoint_abs_sm> feeding_sites( const tripoint_abs_ms &origin,
+        const submap &home, bool past )
+{
+    const auto key = project_to<coords::sm>( origin );
+    std::vector<tripoint_abs_sm> result;
+    std::array<bool, SEEX * SEEY> seen{};
+    std::array<std::pair<tripoint_abs_ms, int>, SEEX * SEEY> queue{};
+    int count = 1;
+    queue[0] = { origin, 0 };
+    seen[index( origin )] = true;
+    for( int i = 0; i < count && result.size() < 4; ++i ) {
+        const auto &[pos, depth] = queue[i];
+        for( const point &d : { point::east, point::west, point::north, point::south } ) {
+            const auto at = pos + d;
+            const auto dest = project_to<coords::sm>( at );
+            if( dest == key ) {
+                const int cell = index( at );
+                if( depth < 17 && !seen[cell] ) {
+                    seen[cell] = true;
+                    if( natural_ground( at, home, past ) ) {
+                        queue[count++] = { at, depth + 1 };
+                    }
+                }
+            } else if( std::find( result.begin(), result.end(), dest ) == result.end() ) {
+                const submap *sm = MAPBUFFER.lookup_submap( dest );
+                if( sm && ( past || !sm->field_count ) && natural_ground( at, *sm, past ) &&
+                    corridor( at, *sm, past ) ) {
+                    result.push_back( dest );
+                }
+            }
+        }
+    }
+    return result;
+}
+
+bool range_meal( monster &mon, const submap &home, time_point when )
+{
+    const bool past = past_shift( when );
+    const auto kind = animal_needs::inspect( mon ).kind;
+    const bool predator = kind == animal_needs::diet::carnivore;
+    if( ( !predator && ( kind != animal_needs::diet::herbivore ||
+                         mon.get_size() < creature_size::large ) ) ||
+        !animal_needs::free_wildlife( mon ) || !feeding_range( mon, home, past ) ||
+        mon.movement_impaired() || mon.in_sleep_state() ||
+        !( predator ? prey_rate( mon.pos_abs_sm() ) : plant_rate( mon.pos_abs_sm(), home ) ) ) {
+        return false;
+    }
+    std::vector<tripoint_abs_sm> scratch;
+    const std::vector<tripoint_abs_sm> *sites = &scratch;
+    if( cache ) {
+        auto entry = cache->neighbors.try_emplace( std::make_pair( mon.pos_abs(), past ) );
+        if( entry.second ) {
+            entry.first->second = feeding_sites( mon.pos_abs(), home, past );
+        }
+        sites = &entry.first->second;
+    } else {
+        scratch = feeding_sites( mon.pos_abs(), home, past );
+    }
+    const int now = to_turn<int>( when );
+    for( const auto &key : *sites ) {
+        const auto found = ranges.find( key );
+        // Independently scheduled patches may already be in the future.
+        if( found != ranges.end() && ( predator ? found->second.prey_last : found->second.last ) > now ) {
+            continue;
+        }
+        const submap *sm = MAPBUFFER.lookup_submap( key );
+        if( !sm || ( !past && sm->field_count ) ) {
+            continue;
+        }
+        const int rate = predator ? prey_rate( key ) : plant_rate( key, *sm );
+        if( !rate ) {
+            continue;
+        }
+        const int cost = predator ? portion : 2 * portion;
+        const int floor = std::max( capacity( rate ) / 4, predator ? 0 : dormant( rate, when ) );
+        range &r = ranges[key];
+        int &last = predator ? r.prey_last : r.last;
+        int &stock = predator ? r.prey : r.stock;
+        const int available = last < 0 ? capacity( rate ) :
+                              std::min<int64_t>( capacity( rate ), stock + growth( last, now ) * rate );
+        if( available - cost < floor ) {
+            continue;
+        }
+        stock = available - cost;
+        last = now;
+        if( !predator ) {
+            r.rate = rate;
+            ++r.meals;
+        }
+        return true;
+    }
+    return false;
 }
 
 int food_score( const tripoint_abs_sm &key, time_point when, bool predator )
@@ -395,7 +581,7 @@ int food_score( const tripoint_abs_sm &key, time_point when, bool predator )
 bool small_prey( const monster &mon, const submap &sm, time_point when )
 {
     const auto key = mon.pos_abs_sm();
-    if( !open_range( mon, sm ) ) {
+    if( !feeding_range( mon, sm, past_shift( when ) ) ) {
         return false;
     }
     const int rate = prey_rate( key );

@@ -1619,6 +1619,17 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             p.id = offscreen::identity( *p.unit.mon );
         }
     }
+    const bool residents = std::any_of( batch.units.begin(), batch.units.end(),
+    []( const participant &p ) {
+        return p.unit.person != nullptr;
+    } );
+    // An animal cannot open a door or start a fire during this catch-up.
+    // Additional areas reached via passable() must also be free of fields.
+    const bool quiet_land = !residents && std::none_of( batch.areas.begin(), batch.areas.end(),
+    []( const auto &entry ) {
+        return entry.second.sm->field_count && !fires_in( *entry.second.sm ).empty();
+    } );
+    const animal_habitat::scoped_survey survey( quiet_land && at <= -86400 );
     std::vector<intent> plans( batch.units.size() );
     std::vector<int> damage( batch.units.size() );
     std::vector<int> noises( batch.units.size() );
@@ -1664,7 +1675,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                 dt = std::min( dt, plans[i].action->duration - plans[i].action->seconds );
             }
         }
-        if( batch.settlements ) {
+        if( residents && batch.settlements ) {
             households( batch, at, now, edges, plans, dt );
             for( auto &entry : batch.areas ) {
                 area_state &area = entry.second;
@@ -1684,7 +1695,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                 continue;
             }
             const actor &a = p.unit;
-            if( p.area->clock->fire_seconds + dt >= 30 &&
+            if( !quiet_land && p.area->clock->fire_seconds + dt >= 30 &&
                 p.area->sm->get_field( offset( a.creature().pos_abs() ) ).find_field( fd_fire ) &&
                 !( a.mon && a.mon->has_flag( mon_flag_FIREPROOF ) ) ) {
                 damage[i] += 8;
@@ -1724,7 +1735,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             if( p.animal && available( p, at, edges ) ) {
                 monster &mon = *p.unit.mon;
                 const bool danger = damage[i] || plans[i].target || plans[i].action ||
-                                    exposed( batch, mon.pos_abs(), at );
+                                    ( !quiet_land && exposed( batch, mon.pos_abs(), at ) );
                 tripoint_abs_ms step = mon.pos_abs();
                 const time_point end( now + at + dt );
                 if( !animal_needs::remote_turn( mon, dt, end, *p.area->sm, batch.occupied, danger, step,
@@ -1860,7 +1871,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             }
             monster &parent = *p.unit.mon;
             area_state *area = p.area;
-            if( damage[i] || exposed( batch, parent.pos_abs(), at + dt ) ) {
+            if( damage[i] || ( !quiet_land && exposed( batch, parent.pos_abs(), at + dt ) ) ) {
                 parent.remove_value( "__eco_due" );
                 continue;
             }
@@ -1893,7 +1904,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         at += dt;
     }
-    if( batch.settlements ) {
+    if( residents && batch.settlements ) {
         int no_time = 0;
         households( batch, 0, now, edges, plans, no_time );
     }
