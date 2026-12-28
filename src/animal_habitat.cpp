@@ -461,41 +461,97 @@ static int prey_rate( const tripoint_abs_sm &key )
     return entry.first->second;
 }
 
-// Find a connected grazing or hunting range. Only cross one boundary,
-// orthogonally, within the same search budget as ordinary migration.
+// Follow natural ground out to 18 steps. A family can reach a diagonal
+// patch only by crossing a connected side patch, never by corner cutting.
 static std::vector<tripoint_abs_sm> feeding_sites( const tripoint_abs_ms &origin,
         const submap &home, bool past )
 {
     const auto key = project_to<coords::sm>( origin );
     std::vector<tripoint_abs_sm> result;
-    std::array<bool, SEEX * SEEY> seen{};
-    std::array<std::pair<tripoint_abs_ms, int>, SEEX * SEEY> queue{};
+    struct patch {
+        const submap *sm = nullptr;
+        bool checked = false;
+        bool open = false;
+        std::array<bool, SEEX * SEEY> seen{};
+    };
+    std::array<patch, 9> land{};
+    land[4].sm = &home;
+    land[4].open = true;
+    land[4].checked = true;
+    land[4].seen[index( origin )] = true;
+    std::array<std::pair<tripoint_abs_ms, int>, 5 * SEEX * SEEY> queue{};
     int count = 1;
     queue[0] = { origin, 0 };
-    seen[index( origin )] = true;
-    for( int i = 0; i < count && result.size() < 4; ++i ) {
+    for( int i = 0; i < count && result.size() < 8; ++i ) {
         const auto &[pos, depth] = queue[i];
+        const bool outside = project_to<coords::sm>( pos ) != key;
         for( const point &d : { point::east, point::west, point::north, point::south } ) {
             const auto at = pos + d;
             const auto dest = project_to<coords::sm>( at );
-            if( dest == key ) {
-                const int cell = index( at );
-                if( depth < 17 && !seen[cell] ) {
-                    seen[cell] = true;
-                    if( natural_ground( at, home, past ) ) {
-                        queue[count++] = { at, depth + 1 };
-                    }
+            const int x = dest.x() - key.x();
+            const int y = dest.y() - key.y();
+            if( x < -1 || x > 1 || y < -1 || y > 1 || ( outside && dest == key ) ) {
+                continue;
+            }
+            patch &p = land[4 + 3 * y + x];
+            if( !p.checked ) {
+                p.checked = true;
+                p.sm = MAPBUFFER.lookup_submap( dest );
+                if( p.sm && !past && p.sm->field_count ) {
+                    p.sm = nullptr;
                 }
-            } else if( std::find( result.begin(), result.end(), dest ) == result.end() ) {
-                const submap *sm = MAPBUFFER.lookup_submap( dest );
-                if( sm && ( past || !sm->field_count ) && natural_ground( at, *sm, past ) &&
-                    corridor( at, *sm, past ) ) {
-                    result.push_back( dest );
+            }
+            const int cell = index( at );
+            if( !p.sm || p.seen[cell] ) {
+                continue;
+            }
+            p.seen[cell] = true;
+            if( !natural_ground( at, *p.sm, past ) ) {
+                continue;
+            }
+            if( !p.open ) {
+                if( !corridor( at, *p.sm, past ) ) {
+                    continue;
                 }
+                p.open = true;
+                result.push_back( dest );
+            }
+            if( depth < 17 && ( x == 0 || y == 0 ) ) {
+                queue[count++] = { at, depth + 1 };
             }
         }
     }
     return result;
+}
+
+bool supports_family( const monster &mon, const submap &home, time_point when,
+                      bool predator, int needed )
+{
+    needed -= food_score( mon.pos_abs_sm(), when, predator );
+    if( needed <= 0 ) {
+        return true;
+    }
+    if( !predator && mon.get_size() < creature_size::large ) {
+        return false;
+    }
+    // Count only reachable surplus, using the same reserve as an actual trip.
+    for( const auto &key : feeding_sites( mon.pos_abs(), home, past_shift( when ) ) ) {
+        const auto it = ranges.find( key );
+        const submap *sm = MAPBUFFER.lookup_submap( key );
+        if( !sm || ( it != ranges.end() &&
+                     ( predator ? it->second.prey_last : it->second.last ) > to_turn<int>( when ) ) ) {
+            continue;
+        }
+        const int rate = predator ? prey_rate( key ) : plant_rate( key, *sm );
+        const int winter = predator ? 0 : dormant( rate, when );
+        const int spare = food_score( key, when, predator ) -
+                          std::max( 0, capacity( rate ) / 4 - winter ) / portion;
+        needed -= std::max( 0, spare );
+        if( needed <= 0 ) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool range_meal( monster &mon, const submap &home, time_point when )
@@ -504,7 +560,7 @@ bool range_meal( monster &mon, const submap &home, time_point when )
     const auto kind = animal_needs::inspect( mon ).kind;
     const bool predator = kind == animal_needs::diet::carnivore;
     if( ( !predator && ( kind != animal_needs::diet::herbivore ||
-                         mon.get_size() < creature_size::large ) ) ||
+                         ( mon.get_size() < creature_size::large && mon.type->id.str() != "mon_deer_fawn" ) ) ) ||
         !animal_needs::free_wildlife( mon ) || !feeding_range( mon, home, past ) ||
         mon.movement_impaired() || mon.in_sleep_state() ||
         !( predator ? prey_rate( mon.pos_abs_sm() ) : plant_rate( mon.pos_abs_sm(), home ) ) ) {

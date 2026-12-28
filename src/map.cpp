@@ -1,6 +1,7 @@
 #include "map.h"
 #include "animal_habitat.h"
 #include "animal_population.h"
+#include "offscreen_casualties.h"
 
 #include <algorithm>
 #include <array>
@@ -9008,6 +9009,7 @@ void map::spawn_monsters_submap( const tripoint_rel_sm &gp, bool ignore_sight, b
 
 void map::spawn_monsters( bool ignore_sight, bool spawn_nonlocal )
 {
+    offscreen::casualty_batch casualties;
     if( this == &reality_bubble() ) {
         animal_population::revisit();
     }

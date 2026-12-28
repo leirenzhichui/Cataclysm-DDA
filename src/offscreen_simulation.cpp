@@ -414,8 +414,12 @@ void gather( encounter &batch, overmap &om, const tripoint_om_sm &key, submap &s
     auto range = om.monster_map.equal_range( key );
     for( auto it = range.first; it != range.second; ++it ) {
         monster &mon = it->second;
+        // A pending corpse is materialized on load without a creature slot.
+        if( mon.is_dead() ) {
+            continue;
+        }
         batch.occupied.insert( mon.pos_abs() );
-        if( !mon.is_dead() && mon.pos_abs_sm() == pos && !mon.is_hallucination() &&
+        if( mon.pos_abs_sm() == pos && !mon.is_hallucination() &&
             mon.mission_ids.empty() && !mon.has_flag( mon_flag_QUEEN ) ) {
             batch.units.push_back( { { &mon, nullptr }, &area, {} } );
             ++area.monsters;
@@ -1598,6 +1602,34 @@ void households( encounter &batch, int at, int now, transfers *edges,
     }
 }
 
+// Check every pair, including distant and not-yet-active animals. Movement
+// cannot create a new conflict in this case. Hunger can change every shift,
+// so even a well-fed predator with potential prey requires normal planning.
+bool peaceful_wildlife( const encounter &batch )
+{
+    for( const auto &entry : batch.areas ) {
+        if( !entry.second.clock->actions.empty() ) {
+            return false;
+        }
+    }
+    for( const participant &p : batch.units ) {
+        if( !p.animal ) {
+            return false;
+        }
+    }
+    if( batch.monster_conflict ) {
+        for( const participant &p : batch.units ) {
+            for( const participant &other : batch.units ) {
+                if( &p != &other && ( p.unit.hostile( other.unit ) ||
+                                      animal_needs::potential_prey( *p.unit.mon, *other.unit.mon ) ) ) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 void advance_until( encounter &batch, time_point until, int walk_interval, transfers *edges )
 {
     const int now = to_turn<int>( until );
@@ -1629,7 +1661,10 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
     []( const auto &entry ) {
         return entry.second.sm->field_count && !fires_in( *entry.second.sm ).empty();
     } );
-    const animal_habitat::scoped_survey survey( quiet_land && at <= -86400 );
+    const bool long_absence = quiet_land && at <= -86400;
+    const animal_habitat::scoped_survey survey( long_absence );
+    bool peaceful = long_absence && peaceful_wildlife( batch );
+    std::vector<participant> transfers_after_death;
     std::vector<intent> plans( batch.units.size() );
     std::vector<int> damage( batch.units.size() );
     std::vector<int> noises( batch.units.size() );
@@ -1649,17 +1684,18 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             if( area.start == at ) {
                 quiet_steps = 0;
             }
-            if( area.sm->field_count && !fires_in( *area.sm ).empty() ) {
+            if( !quiet_land && area.sm->field_count && !fires_in( *area.sm ).empty() ) {
                 quiet_steps = 0;
                 dt = std::min( dt, 30 - area.clock->fire_seconds );
             }
-            if( idle_steps < 32 && ( area.people || area.monsters ) ) {
+            if( !batch.units.empty() && idle_steps < 32 && ( area.people || area.monsters ) ) {
                 dt = std::min( dt, walk_interval - area.clock->walk_seconds % walk_interval );
             }
         }
         for( size_t i = 0; i < batch.units.size(); ++i ) {
             participant &p = batch.units[i];
-            plans[i] = prepare( p, batch, at, now, edges, quiet_steps >= 64 && idle_steps >= 32 );
+            plans[i] = peaceful ? intent{} :
+                       prepare( p, batch, at, now, edges, quiet_steps >= 64 && idle_steps >= 32 );
             if( p.survival && available( p, at, edges ) ) {
                 dt = std::min( dt, offscreen::life_deadline( *p.unit.person ) );
             }
@@ -1689,7 +1725,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         std::fill( hunters.begin(), hunters.end(), nullptr );
         std::fill( noises.begin(), noises.end(), 0 );
         std::fill( damage.begin(), damage.end(), 0 );
-        for( size_t i = 0; i < plans.size(); ++i ) {
+        for( size_t i = 0; !peaceful && i < plans.size(); ++i ) {
             participant &p = batch.units[i];
             if( !available( p, at, edges ) ) {
                 continue;
@@ -1725,6 +1761,9 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             }
         }
         ++quiet_steps;
+        bool lost_animal = false;
+        bool matured = false;
+        const size_t area_count = batch.areas.size();
         for( size_t i = 0; i < damage.size(); ++i ) {
             participant &p = batch.units[i];
             if( p.survival && available( p, at, edges ) ) {
@@ -1732,8 +1771,11 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                                     exposed( batch, p.unit.creature().pos_abs(), at );
                 damage[i] += offscreen::advance_life( *p.unit.person, dt, time_point( now + at + dt ), danger, p.camp );
             }
-            if( p.animal && available( p, at, edges ) ) {
+            // Lethal attacks and fire already reserved this death. Do not
+            // also register old age or starvation at the same deadline.
+            if( p.animal && damage[i] < p.unit.mon->get_hp() && available( p, at, edges ) ) {
                 monster &mon = *p.unit.mon;
+                const mtype *before = mon.type;
                 const bool danger = damage[i] || plans[i].target || plans[i].action ||
                                     ( !quiet_land && exposed( batch, mon.pos_abs(), at ) );
                 tripoint_abs_ms step = mon.pos_abs();
@@ -1746,6 +1788,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                 } ) ) {
                     damage[i] += mon.get_hp();
                 }
+                matured |= mon.type != before;
                 if( step != mon.pos_abs() && p.unit.mobile() ) {
                     const auto from = mon.pos_abs_sm();
                     relocate_actor( p, step, batch, false, end );
@@ -1759,10 +1802,13 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                 if( !victim.alive() ) {
                     offscreen::record_death( victim.creature(), time_point( now + at + dt ) );
                     automation::tracking::death( victim.creature() );
+                    lost_animal |= p.animal;
                 }
             }
         }
-        for( size_t i = 0; i < plans.size(); ++i ) {
+        // Peaceful animals already took any food-seeking step in remote_turn.
+        // They have neither an attack to resolve nor an idle walk after the cap.
+        for( size_t i = 0; ( !peaceful || idle_steps < 32 ) && i < plans.size(); ++i ) {
             participant &p = batch.units[i];
             if( hunters[i] && !p.unit.alive() ) {
                 animal_needs::kill( *hunters[i], *p.unit.mon, time_point( now + at + dt ) );
@@ -1852,7 +1898,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             c.walk_seconds = ( c.walk_seconds + dt ) % 300;
             const bool fire_tick = c.fire_seconds + dt >= 30;
             c.fire_seconds = ( c.fire_seconds + dt ) % 30;
-            if( area.sm->field_count ) {
+            if( !quiet_land && area.sm->field_count ) {
                 burn( *area.sm, project_to<coords::ms>( entry.first ), time_duration::from_turns( dt ),
                       edges, fire_tick, time_point( now + at + dt ) );
             }
@@ -1895,7 +1941,27 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             batch.units.push_back( { { &child, nullptr }, area, offscreen::identity( child ), area } );
             batch.units.back().animal = animal_needs::managed( child );
         }
-        if( adults != batch.units.size() ) {
+        const bool births = adults != batch.units.size();
+        if( lost_animal ) {
+            // Plans and simultaneous hits no longer refer to these slots.
+            // Keep monster_map nodes and telemetry counts intact. Only a
+            // migrant needs its final bucket transfer after the simulation.
+            batch.units.erase( std::remove_if( batch.units.begin(), batch.units.end(),
+            [&]( const participant &p ) {
+                if( !p.animal || p.unit.alive() ) {
+                    return false;
+                }
+                batch.occupied.erase( p.unit.mon->pos_abs() );
+                if( p.original != p.area ) {
+                    transfers_after_death.push_back( p );
+                }
+                return true;
+            } ), batch.units.end() );
+        }
+        if( births || lost_animal || matured || area_count != batch.areas.size() ) {
+            peaceful = long_absence && peaceful_wildlife( batch );
+        }
+        if( births || lost_animal ) {
             plans.resize( batch.units.size() );
             damage.resize( batch.units.size() );
             noises.resize( batch.units.size() );
@@ -1908,6 +1974,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         int no_time = 0;
         households( batch, 0, now, edges, plans, no_time );
     }
+    batch.units.insert( batch.units.end(), transfers_after_death.begin(), transfers_after_death.end() );
 }
 
 void simulate( overmapbuffer &buffer, overmap &om, const tripoint_om_sm &key, submap &sm,

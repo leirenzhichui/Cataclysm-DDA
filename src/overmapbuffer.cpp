@@ -1,4 +1,5 @@
 #include "offscreen_events.h"
+#include "offscreen_casualties.h"
 #include "overmapbuffer.h"
 
 #include <algorithm>
@@ -1749,12 +1750,41 @@ std::string overmapbuffer::get_description_at( const tripoint_abs_sm &where )
     return string_format( format_string, ter_name, dir_name, closest_city_name );
 }
 
+namespace offscreen
+{
+static thread_local casualty_batch *current_batch = nullptr;
+
+casualty_batch::casualty_batch() : previous( current_batch )
+{
+    current_batch = this;
+}
+
+casualty_batch::~casualty_batch()
+{
+    current_batch = previous;
+    for( monster &casualty : pending ) {
+        casualty.die( &get_map(), nullptr );
+    }
+}
+
+void casualty_batch::defer( monster &casualty )
+{
+    cata_assert( current_batch );
+    current_batch->pending.push_back( std::move( casualty ) );
+}
+} // namespace offscreen
+
 void overmapbuffer::spawn_monster( const tripoint_abs_sm &p, bool spawn_nonlocal )
 {
     point_abs_om omp;
     tripoint_om_sm current_submap_loc;
     std::tie( omp, current_submap_loc ) = project_remain<coords::om>( p );
     overmap &om = get( omp );
+    // Direct submap loads also need the two passes.
+    std::optional<offscreen::casualty_batch> local_batch;
+    if( !offscreen::current_batch ) {
+        local_batch.emplace();
+    }
     auto monster_bucket = om.monster_map.equal_range( current_submap_loc );
     std::for_each( monster_bucket.first, monster_bucket.second,
     [&]( std::pair<const tripoint_om_sm, monster> &monster_entry ) {
@@ -1768,7 +1798,7 @@ void overmapbuffer::spawn_monster( const tripoint_abs_sm &p, bool spawn_nonlocal
         if( this_monster.is_dead() && here.inbounds( local ) ) {
             // A survivor may already occupy the tile. A corpse never needs
             // a free creature slot, and must not run on_load regeneration.
-            this_monster.die( &here, nullptr );
+            offscreen::casualty_batch::defer( this_monster );
             return;
         }
         monster *const placed = g->place_critter_around( make_shared_fast<monster>( this_monster ),

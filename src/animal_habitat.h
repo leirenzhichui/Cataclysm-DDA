@@ -27,6 +27,8 @@ class scoped_survey
         terrain_cache *previous;
         std::unique_ptr<terrain_cache> active;
 };
+bool supports_family( const monster &mon, const submap &home, time_point when, bool predator,
+                      int needed );
 bool range_meal( monster &mon, const submap &home, time_point when );
 
 struct observation {

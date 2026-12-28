@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <queue>
@@ -100,6 +101,14 @@ void event( const monster &mon, const std::string &effect, const std::string &te
                                      std::to_string( info.fullness ) + "% · 储能 " +
                                      std::to_string( info.reserve ) + "%", [&]( JsonOut &out ) {
             out.member( "effect", effect );
+            if( effect == "animal_old_age" || effect == "animal_birth" || effect == "animal_mature" ) {
+                const diag_value *id = mon.maybe_get_value( "__offscreen_identity" );
+                if( id && id->is_str() ) {
+                    out.member( "actor", id->str() );
+                }
+                out.member( "generation", read( mon, "__eco_generation", 0 ) );
+                out.member( "species", mon.type->id.str() );
+            }
             out.member( "occurred", to_turn<int>( when ) );
             out.member( "from", mon.pos_abs() );
             out.member( "fullness", info.fullness );
@@ -493,6 +502,66 @@ bool juvenile( const monster &mon )
     return mon.maybe_get_value( "__eco_age" ) && managed( mon );
 }
 
+// One unit is a completed digestion interval, not a calendar timestamp.
+// This also freezes the clock when simulation is disabled or an animal is tamed.
+static int lifespan( monster &mon, bool newborn )
+{
+    const std::string &id = mon.type->id.str();
+    int low;
+    int high;
+    if( id == "mon_deer" || id == "mon_deer_fawn" ) {
+        low = 10;
+        high = 18;
+    } else if( id == "mon_wolf" || id == "mon_wolf_pup" ) {
+        low = 8;
+        high = 14;
+    } else if( id == "mon_wild_rabbit" || id == "mon_wild_rabbit_baby" ) {
+        low = 3;
+        high = 6;
+    } else if( id == "mon_squirrel" || id == "mon_squirrel_red" ) {
+        low = 5;
+        high = 10;
+    } else if( id == "mon_crow" || id == "mon_crow_chick" ) {
+        low = 9;
+        high = 16;
+    } else {
+        return 0;
+    }
+    // Reproducible for the same individual, independent of visit frequency
+    // and the global RNG. Existing adults enter at different life stages.
+    uint32_t draw = 2166136261U;
+    for( unsigned char ch : offscreen::identity( mon ) ) {
+        draw = ( draw ^ ch ) * 16777619U;
+    }
+    const int days = low * 364 + draw % ( ( high - low ) * 364 + 1 );
+    const int elapsed = newborn || mon.type->age_grow > 0 ? 0 : ( draw >> 16 ) % ( days / 2 );
+    return ( days - elapsed ) * 4;
+}
+
+static bool age_wildlife( monster &mon, time_point when )
+{
+    int life = read( mon, "__eco_life", -1 );
+    if( life == 0 || !wild( mon ) ) {
+        return true;
+    }
+    if( life < 0 ) {
+        life = lifespan( mon, false );
+        if( !life ) {
+            mon.set_value( "__eco_life", 0 );
+            return true;
+        }
+    }
+    if( life > 1 ) {
+        mon.set_value( "__eco_life", life - 1 );
+        return true;
+    }
+    mon.remove_value( "__eco_due" );
+    automation::ecology::event( mon, "old_age" );
+    event( mon, "animal_old_age", "寿终，自然死亡", when );
+    offscreen::record_death( mon, when );
+    return false;
+}
+
 static void lifecycle( monster &mon, time_point when )
 {
     if( juvenile( mon ) ) {
@@ -523,6 +592,36 @@ static bool nourished( const monster &mon )
            s.fullness >= 50 && s.reserve >= 75 && wild( mon );
 }
 
+// A small family can separate while foraging. Search inside one patch
+// only, along natural ground, without treating a fence as a meeting place.
+static bool can_meet( const monster &parent, const monster &mate, const submap &sm )
+{
+    const auto origin = parent.pos_abs();
+    const auto goal = mate.pos_abs();
+    if( !animal_habitat::natural_step( origin, sm ) || !animal_habitat::natural_step( goal, sm ) ) {
+        return false;
+    }
+    const auto key = parent.pos_abs_sm();
+    std::queue<std::pair<tripoint_abs_ms, int>> pending;
+    std::set<tripoint_abs_ms> seen{ origin };
+    pending.emplace( origin, 0 );
+    while( !pending.empty() ) {
+        const auto [pos, depth] = pending.front();
+        pending.pop();
+        for( const point &d : { point::east, point::west, point::south, point::north } ) {
+            const auto next = pos + d;
+            if( next == goal ) {
+                return true;
+            }
+            if( depth < 7 && project_to<coords::sm>( next ) == key &&
+                seen.insert( next ).second && animal_habitat::natural_step( next, sm ) ) {
+                pending.emplace( next, depth + 1 );
+            }
+        }
+    }
+    return false;
+}
+
 std::optional<tripoint_abs_ms> nest( monster &mon, time_point when, const submap &sm,
                                     const std::vector<monster *> &neighbors,
                                     const std::set<tripoint_abs_ms> &occupied )
@@ -546,6 +645,10 @@ std::optional<tripoint_abs_ms> nest( monster &mon, time_point when, const submap
                    ( flag == "AUTUMN" && season == AUTUMN ) || ( flag == "WINTER" && season == WINTER );
     }
     if( seasonal ? !matches : season == WINTER ) {
+        // A 365-day interval and a 364-day year can otherwise lock a pair
+        // out of spring for a lifetime. Wait for the next open season.
+        const int interval = to_turns<int>( *mon.type->baby_timer );
+        mon.set_value( "__eco_cycle", std::max( 0, interval - to_turns<int>( 7_days ) ) );
         return std::nullopt;
     }
     const auto key = mon.pos_abs_sm();
@@ -555,14 +658,15 @@ std::optional<tripoint_abs_ms> nest( monster &mon, time_point when, const submap
         if( other->pos_abs_sm() == key && !other->is_dead() && managed( *other ) ) {
             ++count;
             if( other != &mon && other->type == mon.type && controls_birth( *other ) &&
-                nourished( *other ) && rl_dist( other->pos_abs(), mon.pos_abs() ) == 1 &&
+                nourished( *other ) && can_meet( mon, *other, sm ) &&
                 animal_habitat::open_range( *other, sm ) ) {
                 mate = true;
             }
         }
     }
     const bool predator = classify( mon ) == diet::carnivore;
-    if( !mate || count >= 3 || animal_habitat::food_score( key, when, predator ) < ( count + 1 ) * 28 ) {
+    if( !mate || count >= 3 ||
+        !animal_habitat::supports_family( mon, sm, when, predator, ( count + 1 ) * 28 ) ) {
         return std::nullopt;
     }
     for( const point &d : { point::east, point::west, point::south, point::north } ) {
@@ -580,6 +684,10 @@ void born( monster &parent, monster &child, time_point when )
     if( child.type->age_grow > 0 && child.type->upgrade_into ) {
         child.set_value( "__eco_age", 0 );
     }
+    child.set_value( "__eco_parent", offscreen::identity( parent ) );
+    child.set_value( "__eco_generation", read( parent, "__eco_generation", 0 ) + 1 );
+    offscreen::identity( child );
+    child.set_value( "__eco_life", lifespan( child, true ) );
     parent.set_value( "__eco_births", read( parent, "__eco_births", 0 ) + 1 );
     parent.set_value( stomach, read( parent, stomach, 4 ) - 1 );
     automation::ecology::event( child, "birth" );
@@ -588,7 +696,7 @@ void born( monster &parent, monster &child, time_point when )
 
 static void local_shift( monster &mon, time_point when )
 {
-    if( !digest( mon, when ) ) {
+    if( !digest( mon, when ) || !age_wildlife( mon, when ) ) {
         mon.set_hp( 0 );
         return;
     }
@@ -641,7 +749,7 @@ void local_population()
             std::vector<monster *> neighbors;
             std::set<tripoint_abs_ms> occupied;
             for( monster &mon : g->all_monsters() ) {
-                if( mon.pos_abs_sm() == parent->pos_abs_sm() ) {
+                if( !mon.is_dead() && mon.pos_abs_sm() == parent->pos_abs_sm() ) {
                     neighbors.push_back( &mon );
                     occupied.insert( mon.pos_abs() );
                 }
@@ -776,7 +884,7 @@ bool remote_turn( monster &mon, int seconds, time_point end, submap &sm,
 {
     const int total = read( mon, phase, 0 ) % shift + seconds;
     mon.set_value( phase, total % shift );
-    if( total >= shift && !digest( mon, end ) ) {
+    if( total >= shift && ( !digest( mon, end ) || !age_wildlife( mon, end ) ) ) {
         return false;
     }
     if( total >= shift ) {

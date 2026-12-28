@@ -310,7 +310,9 @@ void settle( landscape &land, std::set<tile> &occupied, bool remote )
                 continue;
             }
             for( auto &[id, group] : groups ) {
-                if( group.size() < 2 ) {
+                // Do not export the last potential mate of a slow-breeding pack.
+                const bool pair = id.str() == "mon_wolf" || id.str() == "mon_deer";
+                if( group.size() < ( pair ? 3U : 2U ) ) {
                     continue;
                 }
                 const bool adjacent = dist == 1 && group.size() >= 3;
