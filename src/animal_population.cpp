@@ -48,6 +48,9 @@ struct site {
     int checked = -1;
     int sent = -1;
     bool former = false;
+    int stocked = -1;
+    int through = -1;
+    bool refuge = false;
 };
 std::map<cell, site> sites;
 std::set<cell> arrivals;
@@ -132,7 +135,7 @@ bool reachable( const landscape &land, const std::set<tile> &occupied,
     return false;
 }
 
-void report( monster &mon, const std::string &effect, const tile &from, bool remote )
+void report( monster &mon, const std::string &effect, const tile &from, bool remote, int now )
 {
     const std::string id = offscreen::identity( mon );
     if( remote && effect != "animal_restock" ) {
@@ -152,12 +155,12 @@ void report( monster &mon, const std::string &effect, const tile &from, bool rem
             out.member( "to", mon.pos_abs() );
             out.member( "species", mon.type->id.str() );
             out.member( "remote", remote );
-            out.member( "occurred", to_turn<int>( calendar::turn ) );
+            out.member( "occurred", now );
         } );
     }
 }
 
-bool transfer( monster &mon, patch &source, patch &dest, const tile &pos )
+bool transfer( monster &mon, patch &source, patch &dest, const tile &pos, time_point when )
 {
     if( !dest.om ) {
         if( !mon.will_move_to( get_map().get_bub( pos ) ) ) {
@@ -177,7 +180,9 @@ bool transfer( monster &mon, patch &source, patch &dest, const tile &pos )
         node.key() = dest.key;
         node.mapped().spawn( pos );
         dest.om->monster_map.insert( std::move( node ) );
-        if( !get_map().inbounds( pos ) ) {
+        if( when < calendar::turn ) {
+            dest.om->offscreen_updates.emplace( dest.key, when );
+        } else if( !get_map().inbounds( pos ) ) {
             overmap_buffer.track_offscreen( project_to<coords::sm>( pos ) );
         }
     }
@@ -185,7 +190,7 @@ bool transfer( monster &mon, patch &source, patch &dest, const tile &pos )
     return true;
 }
 
-monster *create( patch &dest, const tile &pos, unsigned choice )
+monster *create( patch &dest, const tile &pos, unsigned choice, time_point when )
 {
     const mtype_id id( choice % 3 ? "mon_wild_rabbit" : "mon_squirrel" );
     if( !id.is_valid() || MonsterGroupManager::monster_is_blacklisted( id ) ) {
@@ -194,13 +199,15 @@ monster *create( patch &dest, const tile &pos, unsigned choice )
     if( !dest.om ) {
         monster *mon = g->place_critter_at( id, get_map().get_bub( pos ) );
         if( mon ) {
-            animal_needs::arrive( *mon );
+            mon->set_value( "__animal_local", to_turn<int>( when ) );
         }
         return mon;
     }
     monster &mon = dest.om->monster_map.emplace( dest.key, monster( id ) )->second;
     mon.spawn( pos );
-    if( !get_map().inbounds( pos ) ) {
+    if( when < calendar::turn ) {
+        dest.om->offscreen_updates.emplace( dest.key, when );
+    } else if( !get_map().inbounds( pos ) ) {
         overmap_buffer.track_offscreen( project_to<coords::sm>( pos ) );
     }
     return &mon;
@@ -223,9 +230,14 @@ bool chance( const cell &key, int first, int last, int since, int delay, int bas
     return false;
 }
 
-void settle( landscape &land, std::set<tile> &occupied, bool remote )
+bool slow_breeder( const mtype_id &id )
 {
-    const int now = to_turn<int>( calendar::turn );
+    return id.str() == "mon_deer" || id.str() == "mon_wolf";
+}
+
+void settle( landscape &land, std::set<tile> &occupied, bool remote, time_point when )
+{
+    const int now = to_turn<int>( when );
     if( !salt ) {
         salt = g->get_seed() | 1U;
     }
@@ -248,6 +260,50 @@ void settle( landscape &land, std::set<tile> &occupied, bool remote )
             }
         }
     }
+    // Keep established pairs intact. Two solitary adults can also reunite.
+    for( auto &[key, groups] : sources ) {
+        patch &dest = land.at( key );
+        for( auto &[id, singles] : groups ) {
+            if( !slow_breeder( id ) || singles.size() != 1 || dest.animals.size() != 1 ||
+                sites.at( key ).sent == now ||
+                now - sites.at( key ).checked < 90 * day ||
+                animal_habitat::food_score( key, when, id.str() == "mon_wolf" ) < 56 ) {
+                continue;
+            }
+            for( auto &[from, stock] : sources ) {
+                const auto it = stock.find( id );
+                const bool solitary = land.at( from ).animals.size() == 1 &&
+                                      now - sites.at( from ).checked >= 90 * day;
+                if( from == key || distance( from, key ) > 3 || it == stock.end() ||
+                    ( !solitary && it->second.size() < 3 ) || sites.at( from ).sent == now ) {
+                    continue;
+                }
+                monster &mate = *it->second.back();
+                const tile old = mate.pos_abs();
+                for( const point &d : { point::east, point::west, point::north, point::south } ) {
+                    const tile pos = singles.front()->pos_abs() + d;
+                    if( project_to<coords::sm>( pos ) != key || !unblocked( land, occupied, pos ) ||
+                        rl_dist( pos, get_avatar().pos_abs() ) < 5 ||
+                        !reachable( land, occupied, old, pos ) ||
+                        !transfer( mate, land.at( from ), dest, pos, when ) ) {
+                        continue;
+                    }
+                    occupied.erase( old );
+                    occupied.insert( pos );
+                    sites.at( from ).sent = now;
+                    if( solitary ) {
+                        sites.at( from ).empty = sites.at( from ).checked = now;
+                    }
+                    sites.at( key ).sent = now;
+                    report( mate, "animal_arrival", old, remote, now );
+                    break;
+                }
+                if( sites.at( key ).sent == now ) {
+                    break;
+                }
+            }
+        }
+    }
     for( auto &[key, p] : land ) {
         if( !p.animals.empty() || p.unsafe ) {
             continue;
@@ -255,7 +311,7 @@ void settle( landscape &land, std::set<tile> &occupied, bool remote )
         const bool neighbor = std::any_of( sources.begin(), sources.end(), [&]( const auto &entry ) {
             return distance( key, entry.first ) == 1 && std::any_of( entry.second.begin(),
             entry.second.end(), []( const auto &group ) {
-                return group.second.size() >= 3;
+                return group.second.size() >= 3 && !slow_breeder( group.first );
             } );
         } );
         if( !neighbor && !sites.count( key ) && draw( key, 0, 1 ) % 64 ) {
@@ -282,7 +338,7 @@ void settle( landscape &land, std::set<tile> &occupied, bool remote )
         }
         s.checked = s.empty + last * period;
         patch &dest = land.at( key );
-        const int food = animal_habitat::food_score( key, calendar::turn, false );
+        const int food = animal_habitat::food_score( key, when, false );
         if( food < 28 ) {
             continue;
         }
@@ -311,8 +367,7 @@ void settle( landscape &land, std::set<tile> &occupied, bool remote )
             }
             for( auto &[id, group] : groups ) {
                 // Do not export the last potential mate of a slow-breeding pack.
-                const bool pair = id.str() == "mon_wolf" || id.str() == "mon_deer";
-                if( group.size() < ( pair ? 3U : 2U ) ) {
+                if( slow_breeder( id ) || group.size() < 2 ) {
                     continue;
                 }
                 const bool adjacent = dist == 1 && group.size() >= 3;
@@ -326,7 +381,7 @@ void settle( landscape &land, std::set<tile> &occupied, bool remote )
                 } );
                 for( monster *mon : group ) {
                     if( animal_needs::inspect( *mon ).kind == animal_needs::diet::carnivore &&
-                        animal_habitat::food_score( key, calendar::turn, true ) < 28 ) {
+                        animal_habitat::food_score( key, when, true ) < 28 ) {
                         continue;
                     }
                     if( reachable( land, occupied, mon->pos_abs(), *target ) ) {
@@ -342,28 +397,43 @@ void settle( landscape &land, std::set<tile> &occupied, bool remote )
             const tile from = selected->pos_abs();
             const cell source = selected->pos_abs_sm();
             offscreen::identity( *selected );
-            if( !transfer( *selected, land.at( source ), dest, *target ) ) {
+            if( !transfer( *selected, land.at( source ), dest, *target, when ) ) {
                 continue;
             }
             sites.at( source ).sent = now;
             occupied.erase( from );
-            report( *selected, spread ? "animal_spread" : "animal_arrival", from, remote );
+            report( *selected, spread ? "animal_spread" : "animal_arrival", from, remote, now );
         } else {
-            if( !chance( key, first, last, s.empty, 90 * day, std::min( 12, food / 10 ), 4 ) ||
+            // A dispersal route must not create a new permanent immigration
+            // source at every stop. Keep original refuges and sparse wild sites.
+            if( !s.refuge && draw( key, 0, 1 ) % 64 ) {
+                continue;
+            }
+            // A returning player cannot refresh the same refuge repeatedly.
+            const int eligible = s.stocked < 0 ? first :
+                                 std::max( first, ( s.stocked - s.empty + 4 * 364 * day + period - 1 ) / period );
+            if( !chance( key, eligible, last, s.empty, 90 * day, std::min( 12, food / 10 ), 4 ) ||
                 rl_dist( *target, get_avatar().pos_abs() ) < 12 ||
                 ( !remote && get_avatar().sees( get_map(), get_map().get_bub( *target ) ) ) ) {
                 continue;
             }
-            selected = create( dest, *target, draw( key, last, 5 ) );
+            selected = create( dest, *target, draw( key, last, 5 ), when );
             if( !selected ) {
                 continue;
             }
-            report( *selected, "animal_restock", *target, remote );
+            s.stocked = now;
+            report( *selected, "animal_restock", *target, remote, now );
         }
         occupied.insert( *target );
         s.empty = -1;
         s.checked = now;
         s.former = true;
+    }
+    for( const auto &entry : land ) {
+        const auto it = sites.find( entry.first );
+        if( it != sites.end() ) {
+            it->second.through = now;
+        }
     }
 }
 
@@ -393,6 +463,9 @@ void observe( const monster &mon )
 {
     if( mon.posz() == 0 && enabled() && animal_needs::free_wildlife( mon ) ) {
         site &s = sites[mon.pos_abs_sm()];
+        if( !mon.maybe_get_value( "__eco_origin" ) && !mon.maybe_get_value( "__eco_parent" ) ) {
+            s.refuge = true;
+        }
         if( s.empty >= 0 || s.checked < 0 ) {
             s.checked = to_turn<int>( calendar::turn );
             s.empty = -1;
@@ -406,6 +479,9 @@ void loss( const monster &mon, time_point when )
     if( mon.posz() == 0 && enabled() && animal_needs::free_wildlife( mon ) ) {
         const int at = to_turn<int>( when );
         site &s = sites[mon.pos_abs_sm()];
+        if( !mon.maybe_get_value( "__eco_origin" ) && !mon.maybe_get_value( "__eco_parent" ) ) {
+            s.refuge = true;
+        }
         if( at >= s.checked ) {
             s.empty = s.checked = at;
             s.former = true;
@@ -420,6 +496,14 @@ void tick( map &here )
         return;
     }
     local_day = today;
+    tick_at( here, calendar::turn );
+}
+
+void tick_at( map &here, time_point when )
+{
+    if( !enabled() ) {
+        return;
+    }
     landscape land;
     std::set<tile> occupied{ get_avatar().pos_abs() };
     for( int x = 0; x < MAPSIZE; ++x ) {
@@ -441,7 +525,7 @@ void tick( map &here )
     for( const npc &who : g->all_npcs() ) {
         occupied.insert( who.pos_abs() );
     }
-    settle( land, occupied, false );
+    settle( land, occupied, false, when );
 }
 
 void resumed( const cell &key )
@@ -451,7 +535,7 @@ void resumed( const cell &key )
     }
 }
 
-void regional( const std::set<cell> &keys )
+static void regional_at( const std::set<cell> &keys, time_point when )
 {
     if( keys.empty() || !enabled() ) {
         return;
@@ -468,7 +552,7 @@ void regional( const std::set<cell> &keys )
             continue;
         }
         const auto clock = om->offscreen_updates.find( local );
-        if( clock != om->offscreen_updates.end() && clock->second != calendar::turn ) {
+        if( clock != om->offscreen_updates.end() && clock->second != when ) {
             continue;
         }
         submap *sm = MAPBUFFER.lookup_submap( key );
@@ -498,7 +582,84 @@ void regional( const std::set<cell> &keys )
             it->second.unsafe = true;
         }
     }
-    settle( land, occupied, true );
+    settle( land, occupied, true, when );
+}
+
+void regional( const std::set<cell> &keys )
+{
+    regional_at( keys, calendar::turn );
+}
+
+std::vector<time_point> checkpoints( time_point first )
+{
+    std::vector<time_point> result;
+    const int64_t year = 4LL * to_turns<int>( calendar::season_length() );
+    if( year > 0 && first < calendar::turn ) {
+        for( int64_t t = ( to_turn<int>( first ) / year + 1 ) * year;
+             t < to_turn<int>( calendar::turn ); t += year ) {
+            result.emplace_back( static_cast<int>( t ) );
+        }
+    }
+    return result;
+}
+
+void catch_up( const cell &origin, int width, point_rel_sm shift )
+{
+    if( sites.empty() || !enabled() ) {
+        return;
+    }
+    std::map<cell, time_point> pending;
+    time_point first = calendar::turn;
+    for( int x = 0; x < width; ++x ) {
+        for( int y = 0; y < width; ++y ) {
+            if( shift != point_rel_sm::zero && x + shift.x() >= 0 && x + shift.x() < width &&
+                y + shift.y() >= 0 && y + shift.y() < width ) {
+                continue;
+            }
+            const cell key( origin.xy() + point( x, y ), 0 );
+            const auto it = sites.find( key );
+            if( it == sites.end() ) {
+                continue;
+            }
+            const site &s = it->second;
+            const int last = std::max( s.through, s.checked );
+            if( last < 0 || last >= to_turn<int>( calendar::turn ) ) {
+                continue;
+            }
+            point_abs_om region;
+            tripoint_om_sm local;
+            std::tie( region, local ) = project_remain<coords::om>( key );
+            const overmap *om = overmap_buffer.get_existing( region );
+            if( !om ) {
+                continue;
+            }
+            const auto clock = om->offscreen_updates.find( local );
+            // Live occupants without an offscreen clock may belong to a
+            // save being loaded. Never replay their time under local AI.
+            if( clock == om->offscreen_updates.end() && s.empty < 0 ) {
+                continue;
+            }
+            const time_point start = clock == om->offscreen_updates.end() ? time_point( last ) :
+                                     std::max( time_point( last ), clock->second );
+            pending.emplace( key, start );
+            first = std::min( first, start );
+        }
+    }
+    if( pending.empty() ) {
+        return;
+    }
+    offscreen::sync_option();
+    for( time_point at : checkpoints( first ) ) {
+        std::set<cell> ready;
+        for( auto &[key, start] : pending ) {
+            if( start < at && offscreen::enabled_elapsed( start, at ) > 0_turns ) {
+                advance_site( key, at );
+                ready.insert( key );
+                start = at;
+            }
+        }
+        regional_at( ready, at );
+    }
 }
 
 void revisit()
@@ -547,6 +708,9 @@ void save( JsonOut &out )
         out.write( s.checked );
         out.write( s.sent );
         out.write( s.former );
+        out.write( s.stocked );
+        out.write( s.through );
+        out.write( s.refuge );
         out.end_array();
     }
     out.end_array();
@@ -560,7 +724,12 @@ void load( const JsonObject &obj )
         row.read( 0, key );
         bool former = false;
         row.read( 4, former );
-        sites[key] = { row.get_int( 1 ), row.get_int( 2 ), row.get_int( 3 ), former };
+        bool refuge = former;
+        if( row.size() > 7 ) {
+            row.read( 7, refuge );
+        }
+        sites[key] = { row.get_int( 1 ), row.get_int( 2 ), row.get_int( 3 ), former,
+                       row.size() > 5 ? row.get_int( 5 ) : -1, row.size() > 6 ? row.get_int( 6 ) : -1, refuge };
     }
 }
 } // namespace animal_population

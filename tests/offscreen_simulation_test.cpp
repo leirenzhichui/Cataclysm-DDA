@@ -667,6 +667,54 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
             animal_population::regional( region );
         };
         REQUIRE( residents( pos ).empty() );
+        SECTION( "two lone wolves can reunite without cloning or shuttling" ) {
+            animal_needs::arrive( place( "mon_wolf", SEEX ) );
+            animal_needs::arrive( place( "mon_wolf", 2 * SEEX ) );
+            auto expected = residents( next );
+            expected.insert( *residents( far ).begin() );
+            resolve( 89_days );
+            REQUIRE( residents( next ).size() == 1 );
+            resolve( 1_days );
+            CHECK( residents( next ) == expected );
+            CHECK( residents( far ).empty() );
+            resolve( 0_seconds );
+            CHECK( residents( next ) == expected );
+        }
+        SECTION( "a lone deer receives a real mate while a pair stays behind" ) {
+            for( int i = 0; i < 3; ++i ) {
+                animal_needs::arrive( place( "mon_deer", SEEX + i ) );
+            }
+            animal_needs::arrive( place( "mon_deer", 2 * SEEX ) );
+            const auto before = residents( next );
+            REQUIRE( before.size() == 3 );
+            resolve( 89_days );
+            CHECK( residents( next ) == before );
+            CHECK( residents( far ).size() == 1 );
+            resolve( 1_days );
+            REQUIRE( residents( next ).size() == 2 );
+            REQUIRE( residents( far ).size() == 2 );
+            for( const auto &id : before ) {
+                CHECK( residents( next ).count( id ) + residents( far ).count( id ) == 1 );
+            }
+            resolve( 0_seconds );
+            CHECK( residents( far ).size() == 2 );
+        }
+        SECTION( "historical settlements have a clock and cannot replay on the same return" ) {
+            calendar::turn += 12 * 364_days;
+            animal_population::catch_up( pos, 1 );
+            const auto checkpoints = animal_population::checkpoints( began );
+            REQUIRE_FALSE( checkpoints.empty() );
+            const auto latest = checkpoints.back();
+            CHECK( latest < calendar::turn );
+            CHECK( latest >= calendar::turn - 364_days );
+            REQUIRE( om.offscreen_updates.at( project_remain<coords::om>( pos ).remainder_tripoint ) == latest );
+            const auto before = residents( pos );
+            const auto entities = om.monster_map.size();
+            CHECK( entities > 1 );
+            animal_population::catch_up( pos, 1 );
+            CHECK( residents( pos ) == before );
+            CHECK( om.monster_map.size() == entities );
+        }
         SECTION( "nearby surplus disperses without hunger" ) {
             setup( 1, 3 );
             const auto before = residents( next );
@@ -915,6 +963,81 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
             CHECK( slow == fast );
             CHECK( fast[1] == to_days<int>( calendar::season_length() ) * 8 );
         }
+        SECTION( "a well supplied family can outlive both parents across different visit intervals" ) {
+            // Remove encounters and habitat differences from the visit comparison.
+            submap &ne = remote_ground( north + point::east );
+            submap &nw = remote_ground( north + point::west );
+            submap &se = remote_ground( south + point::east );
+            submap &sw = remote_ground( south + point::west );
+            restore_on_out_of_scope restore_ne( std::move( ne ) );
+            restore_on_out_of_scope restore_nw( std::move( nw ) );
+            restore_on_out_of_scope restore_se( std::move( se ) );
+            restore_on_out_of_scope restore_sw( std::move( sw ) );
+            for( int x = -1; x <= 1; ++x ) {
+                for( int y = -1; y <= 1; ++y ) {
+                    const auto key = pos + point( x, y );
+                    const auto tile = project_to<coords::omt>( key );
+                    original_tiles.emplace( tile, overmap_buffer.ter( tile ) );
+                    overmap_buffer.ter_set( tile, oter_str_id( "forest" ).id() );
+                    submap &ground = remote_ground( key );
+                    ground = submap();
+                    ground.set_all_ter( grass.id() );
+                }
+            }
+            for( const std::string &id : { std::string( "mon_deer" ), std::string( "mon_wolf" ) } ) {
+                DYNAMIC_SECTION( id ) {
+                    const auto run = [&]( int years ) {
+                        calendar::turn = began;
+                        om.monster_map.clear();
+                        om.offscreen_updates.clear();
+                        offscreen::clear();
+                        monster &first = place( id, 0 );
+                        monster &second = place( id, 1 );
+                        animal_population::observe( first );
+                        animal_population::observe( second );
+                        for( int i = 0; i < 33; i += years ) {
+                            calendar::turn += 364_days * years;
+                            animal_population::catch_up( pos, 1 );
+                            overmap_buffer.resume_submap( pos, sm );
+                            overmap_buffer.track_offscreen( pos );
+                        }
+                        CHECK( first.is_dead() );
+                        CHECK( second.is_dead() );
+                        const auto last_parent = std::max( offscreen::death_time( first ),
+                                                           offscreen::death_time( second ) );
+                        std::map<std::string, std::vector<int>> family;
+                        int living = 0;
+                        int replacements = 0;
+                        for( auto &entry : om.monster_map ) {
+                            monster &mon = entry.second;
+                            // Small wildlife may settle after the family dies out.
+                            if( mon.type->id.str() != id && mon.type->id != first.type->baby_type.baby_monster ) {
+                                continue;
+                            }
+                            const auto end = offscreen::death_time( mon );
+                            const auto meals = animal_needs::history( mon );
+                            family[offscreen::identity( mon )] = { to_turn<int>( end ), meals.births,
+                                                                  meals.small_prey, animal_needs::natural_meals( mon ), mon.get_hp() };
+                            if( end > last_parent ) {
+                                CHECK( mon.maybe_get_value( "__eco_parent" ) != nullptr );
+                                ++replacements;
+                            }
+                            living += !mon.is_dead();
+                        }
+                        CAPTURE( id, years, living, replacements );
+                        CHECK( replacements >= 2 );
+                        CHECK( living <= 4 );
+                        if( id == "mon_deer" ) {
+                            CHECK( living >= 2 );
+                        }
+                        return family;
+                    };
+                    const auto annual = run( 1 );
+                    const auto continuous = run( 33 );
+                    CHECK( annual == continuous );
+                }
+            }
+        }
         SECTION( "several years of shifts do not require the animal to leave its range" ) {
             for( const std::string &id : { std::string( "mon_deer" ), std::string( "mon_wolf" ) } ) {
                 DYNAMIC_SECTION( id ) {
@@ -965,6 +1088,14 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
         CHECK( animal_habitat::food_score( pos, calendar::turn, true ) == 0 );
         CHECK( animal_habitat::food_score( pos, calendar::turn, false ) > 0 );
         CHECK( animal_habitat::food_score( pos, calendar::turn + 1_days, true ) <= 3 );
+        const time_point winter = calendar::turn_zero + 7 * calendar::season_length();
+        REQUIRE( animal_habitat::small_prey( wolf, sm, winter ) );
+        CHECK_FALSE( animal_habitat::small_prey( wolf, sm, winter - 1_days ) );
+        CHECK( animal_habitat::food_score( pos, winter - 1_days, true ) == 0 );
+        for( int i = 0; i < 167; ++i ) {
+            REQUIRE( animal_habitat::small_prey( wolf, sm, winter ) );
+        }
+        CHECK( animal_habitat::food_score( pos, winter + 10_days, true ) == 10 );
     }
     for( const std::string &terrain : { std::string( "field" ), std::string( "forest" ),
                                        std::string( "farm_1_north" ) } ) {

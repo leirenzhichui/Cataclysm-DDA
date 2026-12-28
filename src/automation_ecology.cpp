@@ -48,6 +48,10 @@ struct counts {
     int starved = 0;
     int old_age = 0;
     int hunted = 0;
+    int predator_local = 0;
+    int predator_range = 0;
+    int predator_kill = 0;
+    int predator_carrion = 0;
 };
 struct population {
     int alive = 0;
@@ -280,8 +284,26 @@ void event( const monster &mon, const std::string &type )
     if( area.start < 0 || !inside( mon.pos_abs_sm() ) || !animal_needs::managed( mon ) ) {
         return;
     }
-    area.dirty = true;
     counts &c = area.events[species( mon )];
+    // Count every meal, even when telemetry only logs a sample. These
+    // counters are written directly and need no terrain or population scan.
+    if( type == "predator_local" ) {
+        ++c.predator_local;
+        return;
+    }
+    if( type == "predator_range" ) {
+        ++c.predator_range;
+        return;
+    }
+    if( type == "predator_kill" ) {
+        ++c.predator_kill;
+        return;
+    }
+    if( type == "predator_carrion" ) {
+        ++c.predator_carrion;
+        return;
+    }
+    area.dirty = true;
     if( type == "birth" ) {
         ++c.born;
     } else if( type == "death" ) {
@@ -412,6 +434,10 @@ void write( JsonOut &out )
         out.member( "starved", c.starved );
         out.member( "old_age", c.old_age );
         out.member( "hunted", c.hunted );
+        out.member( "predator_local", c.predator_local );
+        out.member( "predator_range", c.predator_range );
+        out.member( "predator_kill", c.predator_kill );
+        out.member( "predator_carrion", c.predator_carrion );
         out.end_object();
     }
     out.end_array();

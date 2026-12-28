@@ -7853,6 +7853,9 @@ void map::load( const tripoint_abs_sm &w, const bool update_vehicle,
     submaps_with_active_items.clear();
     submaps_with_active_items_dirty.clear();
     set_abs_sub( w );
+    if( g && this == &reality_bubble() && ( zlevels || w.z() == 0 ) ) {
+        animal_population::catch_up( w, my_MAPSIZE );
+    }
     clear_vehicle_level_caches();
     for( int gridx = 0; gridx < my_MAPSIZE; gridx++ ) {
         for( int gridy = 0; gridy < my_MAPSIZE; gridy++ ) {
@@ -7989,6 +7992,9 @@ void map::shift( const point_rel_sm &sp )
     }
 
     set_abs_sub( abs + sp );
+    if( this == &reality_bubble() && ( zlevels || abs.z() == 0 ) ) {
+        animal_population::catch_up( get_abs_sub(), my_MAPSIZE, sp );
+    }
 
     g->shift_destination_preview( { -sp.x() * SEEX, -sp.y() * SEEY } );
 

@@ -2041,7 +2041,7 @@ void simulate( overmapbuffer &buffer, overmap &om, const tripoint_om_sm &key, su
         // A newly entered empty neighbor may have already passed its loadn
         // callback. Hand it back now or the next departure will also charge
         // time spent under local AI. Scheduled neighbors keep their callback.
-        const bool handoff = !edges && !schedule.count( area.key ) &&
+        const bool handoff = !edges && until == calendar::turn && !schedule.count( area.key ) &&
                              get_map().inbounds( project_to<coords::ms>( pos ) );
         if( handoff ) {
             offscreen::release( pos );
@@ -2153,6 +2153,24 @@ void overmapbuffer::track_offscreen_fire( const tripoint_abs_sm &pos, const subm
     }
     if( sm.field_count && !fires_in( sm ).empty() ) {
         track_offscreen( pos );
+    }
+}
+
+// Advance a returning patch without handing it back to local AI yet.
+void animal_population::advance_site( const tripoint_abs_sm &pos, time_point when )
+{
+    point_abs_om region;
+    tripoint_om_sm key;
+    std::tie( region, key ) = project_remain<coords::om>( pos );
+    overmap *om = overmap_buffer.get_existing( region );
+    if( !om ) {
+        return;
+    }
+    const auto it = om->offscreen_updates.find( key );
+    if( it != om->offscreen_updates.end() && it->second < when ) {
+        if( submap *sm = MAPBUFFER.lookup_submap( pos ) ) {
+            simulate( overmap_buffer, *om, key, *sm, it->second, when, regional_tick, nullptr );
+        }
     }
 }
 

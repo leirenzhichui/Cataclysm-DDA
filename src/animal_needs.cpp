@@ -268,6 +268,9 @@ std::optional<tripoint_abs_ms> forage( monster &mon, submap *remote,
                 item &food = *src.food;
                 const bool carrion = food.is_corpse();
                 if( carrion ) {
+                    if( classify( mon ) == diet::carnivore ) {
+                        automation::ecology::event( mon, "predator_carrion" );
+                    }
                     food.mod_damage( 1000 );
                 } else if( food.count_by_charges() && food.charges > 1 ) {
                     --food.charges;
@@ -356,11 +359,14 @@ bool natural_meal( monster &mon, submap &sm, time_point when, bool local )
 {
     animal_habitat::grow( mon.pos_abs_sm(), sm, when, local );
     if( classify( mon ) == diet::carnivore ) {
-        if( !wild( mon ) || read( mon, stomach, 4 ) > 1 ||
-            ( !animal_habitat::small_prey( mon, sm, when ) &&
-              !animal_habitat::range_meal( mon, sm, when ) ) ) {
+        if( !wild( mon ) || read( mon, stomach, 4 ) > 1 ) {
             return false;
         }
+        const bool nearby = animal_habitat::small_prey( mon, sm, when );
+        if( !nearby && !animal_habitat::range_meal( mon, sm, when ) ) {
+            return false;
+        }
+        automation::ecology::event( mon, nearby ? "predator_local" : "predator_range" );
         const int eaten = read( mon, "__eco_prey", 0 ) + 1;
         mon.set_value( "__eco_prey", eaten );
         meal( mon, when, eaten == 1 || eaten % 100 == 0 ? "small_prey" : "", "捕食小型猎物" );
@@ -455,6 +461,7 @@ void kill( monster &hunter, monster &prey, time_point when )
 {
     if( !hunter.is_dead() && hunting( hunter, prey ) && !prey.maybe_get_value( bitten ) ) {
         automation::ecology::event( prey, "hunted" );
+        automation::ecology::event( hunter, "predator_kill" );
         prey.set_value( bitten, 1 );
         meal( hunter, when, "hunted", "捕食了" + prey.get_name() );
     }
@@ -654,9 +661,13 @@ std::optional<tripoint_abs_ms> nest( monster &mon, time_point when, const submap
     const auto key = mon.pos_abs_sm();
     int count = 0;
     bool mate = false;
+    // Let a healthy adult trio raise a replacement before the first
+    // parent dies. Never give the extra slot to a second simultaneous litter.
+    bool replacement = mon.type->id.str() == "mon_deer" || mon.type->id.str() == "mon_wolf";
     for( const monster *other : neighbors ) {
         if( other->pos_abs_sm() == key && !other->is_dead() && managed( *other ) ) {
             ++count;
+            replacement &= other->type == mon.type && !juvenile( *other ) && nourished( *other );
             if( other != &mon && other->type == mon.type && controls_birth( *other ) &&
                 nourished( *other ) && can_meet( mon, *other, sm ) &&
                 animal_habitat::open_range( *other, sm ) ) {
@@ -665,7 +676,7 @@ std::optional<tripoint_abs_ms> nest( monster &mon, time_point when, const submap
         }
     }
     const bool predator = classify( mon ) == diet::carnivore;
-    if( !mate || count >= 3 ||
+    if( !mate || count >= ( replacement ? 4 : 3 ) ||
         !animal_habitat::supports_family( mon, sm, when, predator, ( count + 1 ) * 28 ) ) {
         return std::nullopt;
     }
@@ -709,12 +720,12 @@ static void local_shift( monster &mon, time_point when )
     }
 }
 
-void local_population()
+static void local_until( time_point until )
 {
     // Resolve shared food chronologically even after a long calendar jump.
     // Do not run a whole year's worth of meals for the first animal first.
     std::map<int, std::vector<monster *>> schedule;
-    const int now = to_turn<int>( calendar::turn );
+    const int now = to_turn<int>( until );
     const auto enqueue = [&]( monster &mon, int next ) {
         if( next <= now && !mon.is_dead() ) {
             schedule[next].push_back( &mon );
@@ -767,6 +778,21 @@ void local_population()
             }
         }
     }
+}
+
+void local_population()
+{
+    time_point first = calendar::turn;
+    for( monster &mon : g->all_monsters() ) {
+        if( mon.has_flag( mon_flag_ANIMAL ) && mon.maybe_get_value( stamp ) && managed( mon ) ) {
+            first = std::min( first, time_point( read( mon, stamp, 0 ) ) );
+        }
+    }
+    for( time_point at : animal_population::checkpoints( first ) ) {
+        local_until( at );
+        animal_population::tick_at( get_map(), at );
+    }
+    local_until( calendar::turn );
 }
 
 void local_turn( monster &mon, bool leaving )

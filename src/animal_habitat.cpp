@@ -88,15 +88,17 @@ int index( const tripoint_abs_ms &at )
     return p.y() * SEEX + p.x();
 }
 
-int64_t growth( int start, int end )
+int64_t growth( int start, int end, bool prey = false )
 {
     const int length = to_turns<int>( calendar::season_length() );
     int64_t total = 0;
     while( start < end ) {
         const int step = std::min( end - start, length - start % length );
         const season_type season = season_of_year( time_point( start ) );
-        total += static_cast<int64_t>( step ) * ( season == SPRING ? 15 :
-                 season == SUMMER ? 10 : season == AUTUMN ? 6 : 1 );
+        // Small prey can overwinter in refuges even when grass lies dormant.
+        const int rate = season == SPRING ? 15 : season == SUMMER ? 10 :
+                         season == AUTUMN ? ( prey ? 9 : 6 ) : ( prey ? 5 : 1 );
+        total += static_cast<int64_t>( step ) * rate;
         start += step;
     }
     return total;
@@ -598,7 +600,7 @@ bool range_meal( monster &mon, const submap &home, time_point when )
         int &last = predator ? r.prey_last : r.last;
         int &stock = predator ? r.prey : r.stock;
         const int available = last < 0 ? capacity( rate ) :
-                              std::min<int64_t>( capacity( rate ), stock + growth( last, now ) * rate );
+                              std::min<int64_t>( capacity( rate ), stock + growth( last, now, predator ) * rate );
         if( available - cost < floor ) {
             continue;
         }
@@ -625,9 +627,12 @@ int food_score( const tripoint_abs_sm &key, time_point when, bool predator )
     if( it != ranges.end() ) {
         const range &r = it->second;
         const int last = predator ? r.prey_last : r.last;
+        if( last > to_turn<int>( when ) ) {
+            return 0;
+        }
         if( last >= 0 ) {
             stock = std::min<int64_t>( stock, ( predator ? r.prey : r.stock ) +
-                                       growth( last, to_turn<int>( when ) ) * rate );
+                                       growth( last, to_turn<int>( when ), predator ) * rate );
         }
     }
     return static_cast<int>( std::max<int64_t>( 0, stock - ( predator ? 0 :
@@ -646,10 +651,13 @@ bool small_prey( const monster &mon, const submap &sm, time_point when )
     }
     range &r = ranges[key];
     const int now = to_turn<int>( when );
+    if( r.prey_last > now ) {
+        return false;
+    }
     if( r.prey_last < 0 ) {
         r.prey = capacity( rate );
     } else {
-        r.prey = std::min<int64_t>( capacity( rate ), r.prey + growth( r.prey_last, now ) * rate );
+        r.prey = std::min<int64_t>( capacity( rate ), r.prey + growth( r.prey_last, now, true ) * rate );
     }
     r.prey_last = std::max( r.prey_last, now );
     if( r.prey < portion ) {
