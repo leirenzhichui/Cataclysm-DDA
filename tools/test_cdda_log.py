@@ -52,6 +52,10 @@ class LogLayoutTests(unittest.TestCase):
                     history=[[0, {"rabbit": 5}], [86400, {"rabbit": 4}]])
         body = cdda_ecology.summary(data)
         self.assertIn("野兔  5 → 4", body)
+        self.assertNotIn("现存后代", body)
+        row.update(old_age=1, descendants=2, max_generation=2, hunted=0)
+        body = cdda_ecology.summary(data)
+        self.assertIn("自然死亡 1 只   现存后代 2 只   最高世代 2", body)
         self.assertNotIn("警告", body)
         row["added"] = 1
         self.assertIn("相差 -1", cdda_ecology.summary(data))

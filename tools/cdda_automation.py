@@ -76,7 +76,7 @@ def main():
     teleport.add_argument("position", type=int, nargs=3, metavar=("X", "Y", "Z"))
     teleport.add_argument("--timeout", type=float, default=180)
     ecology = sub.add_parser("ecology", help="仅限测试案例，固定样区、布置种群或复查生态统计")
-    ecology.add_argument("mode", choices=("start", "sample", "populate", "hunt", "ignite", "invade"))
+    ecology.add_argument("mode", choices=("start", "sample", "populate", "paired", "hunt", "ignite", "invade"))
     encounter = sub.add_parser("encounter", help="仅限测试副本，布置交战、火场或迁居搜刮场景")
     encounter.add_argument("mode", choices=("gunfire", "fire", "duel", "monsters", "home", "survival", "resupply", "settlement", "pasture", "feed", "hunt", "fasting", "wild", "penned", "migration", "colony", "predator", "spread", "immigrate", "reseed"))
     wildfire = sub.add_parser("wildfire", help="测试用例内选择草地、点火或扑灭单格明火")

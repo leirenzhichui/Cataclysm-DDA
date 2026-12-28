@@ -38,6 +38,25 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual([rows[0][k] for k in ("物种", "实点", "死亡", "全区草料")],
                          ["野兔", "0", "3", "34"])
+        self.assertEqual(rows[0]["自然死亡"], "")
+        self.assertNotIn("现存后代", self.pages()["测试报告"])
+
+    def test_lineage_tracks_current_descendants_and_separate_death_causes(self):
+        self.send("start", "代际", checks=["animal_old_age=1", "animal_starved=0"])
+        deer = dict(name="鹿", alive=3, young=1, dead=1, old_age=1, descendants=2, max_generation=3)
+        wolf = dict(name="狼", alive=1, young=0, dead=0, old_age=0, descendants=1, max_generation=1)
+        self.send("linked", "鹿自然死亡", effect="animal_old_age", occurred=self.turn)
+        self.send("census", "实点", ecology=dict(local=True, species=[deer, wolf]))
+        self.send("census", "离场", ecology=dict(local=False, species=[]))
+        self.send("end")
+        report = self.pages()["测试报告"]
+        self.assertIn("通过 2 项", report)
+        self.assertIn("样区最近实点  自然死亡 1 只   现存后代 3 只   最高世代 3", report)
+        with (self.rec.case.folder / "生态统计.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([rows[0][k] for k in ("物种", "死亡", "自然死亡", "现存后代", "最高世代", "幼体")],
+                         ["鹿", "1", "1", "2", "3", "1"])
 
     def test_verified_teleports(self):
         self.send("start", "落点", checks=["teleports=2", "redirects=1", "teleport_blocked=1", "blocked=0"])

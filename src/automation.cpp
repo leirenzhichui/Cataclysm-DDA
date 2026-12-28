@@ -833,6 +833,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         const std::string mode = obj.get_string( "mode", "" );
         static const std::map<std::string, std::string> labels = {
             { "start", "锁定生态样区" }, { "sample", "核对生态样区" }, { "populate", "布置混合种群" },
+            { "paired", "布置成对繁殖样本" },
             { "hunt", "模拟猎杀试验动物" }, { "ignite", "点燃样区地表" }, { "invade", "放入普通丧尸" }
         };
         const auto label = labels.find( mode );

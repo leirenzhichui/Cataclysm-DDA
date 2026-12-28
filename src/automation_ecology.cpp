@@ -5,6 +5,7 @@
 #include <cmath>
 #include <deque>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -23,6 +24,7 @@
 #include "map_scale_constants.h"
 #include "mapbuffer.h"
 #include "mapdata.h"
+#include "math_parser_diag_value.h"
 #include "monster.h"
 #include "mtype.h"
 #include "offscreen_events.h"
@@ -44,11 +46,14 @@ struct counts {
     int spread = 0;
     int arrival = 0;
     int starved = 0;
+    int old_age = 0;
     int hunted = 0;
 };
 struct population {
     int alive = 0;
     int young = 0;
+    int descendants = 0;
+    int max_generation = 0;
     int reserve = 0;
     int hungry = 0;
 };
@@ -128,10 +133,18 @@ void sample( bool force )
         if( !animal_needs::managed( mon ) ) {
             continue;
         }
-        population &p = s.species[species( mon )];
+        const mtype_id id = species( mon );
+        population &p = s.species[id];
         const auto state = animal_needs::inspect( mon );
         ++p.alive;
-        p.young += animal_needs::juvenile( mon );
+        // Naturally spawned juveniles may predate the managed growth clock.
+        p.young += id != mon.type->id || animal_needs::juvenile( mon );
+        const diag_value *generation = mon.maybe_get_value( "__eco_generation" );
+        if( generation && generation->is_dbl() && generation->dbl() >= 1 &&
+            generation->dbl() <= 2147483647 ) {
+            ++p.descendants;
+            p.max_generation = std::max( p.max_generation, static_cast<int>( generation->dbl() ) );
+        }
         p.reserve += state.reserve;
         p.hungry += state.fullness < 25;
     }
@@ -203,11 +216,12 @@ void baseline()
 // Set up cohorts in separate patches. Do not clear terrain or displace existing creatures.
 int place( const std::string &mode )
 {
-    const bool seed = mode == "populate";
+    const bool seed = mode == "populate" || mode == "paired";
     const bool fire = mode == "ignite";
     const int limit = seed ? 16 : fire ? 1 : 4;
     int groups = 0;
     int placed = 0;
+    std::optional<tripoint_abs_sm> first_pack;
     map &here = get_map();
     for( int n = 0; n < width * width && groups < limit; ++n ) {
         const int k = ( n * 31 + ( seed ? 10 : 20 ) ) % ( width * width );
@@ -219,7 +233,12 @@ int place( const std::string &mode )
         }
         const char *id = !seed ? "mon_zombie" : groups % 8 == 3 ? "mon_wolf" :
                          groups % 4 == 1 ? "mon_deer" : groups % 4 == 2 ? "mon_squirrel" : "mon_wild_rabbit";
-        const int target = !seed || groups % 8 == 3 ? 1 : 3;
+        const int wolves = mode == "paired" ? 2 : 1;
+        // Leave a full hunting range between the two test packs.
+        if( wolves == 2 && groups % 8 == 3 && first_pack && rl_dist( key, *first_pack ) < 5 ) {
+            continue;
+        }
+        const int target = !seed ? 1 : groups % 8 == 3 ? wolves : 3;
         int count = 0;
         for( int i = 0; i < 36 && count < target; ++i ) {
             const point_sm_ms p( 3 + i % 6, 3 + i / 6 );
@@ -240,6 +259,9 @@ int place( const std::string &mode )
                 }
                 ++count;
             }
+        }
+        if( count && groups % 8 == 3 && !first_pack ) {
+            first_pack = key;
         }
         groups += count > 0;
         placed += count;
@@ -272,6 +294,9 @@ void event( const monster &mon, const std::string &type )
         ++c.arrival;
     } else if( type == "starved" ) {
         ++c.starved;
+    } else if( type == "old_age" ) {
+        // Total deaths are accounted for separately by record_death / die.
+        ++c.old_age;
     } else if( type == "hunted" ) {
         ++c.hunted;
     }
@@ -307,7 +332,7 @@ int command( const std::string &mode )
         changed = 1;
     } else if( !covered() || area.center.z() != 0 ) {
         return 0;
-    } else if( mode == "populate" && !area.populated ) {
+    } else if( ( mode == "populate" || mode == "paired" ) && !area.populated ) {
         changed = place( mode );
         area.populated = changed > 0;
         baseline();
@@ -373,6 +398,8 @@ void write( JsonOut &out )
         out.member( "initial", c.initial );
         out.member( "alive", p.alive );
         out.member( "young", p.young );
+        out.member( "descendants", p.descendants );
+        out.member( "max_generation", p.max_generation );
         out.member( "hungry", p.hungry );
         out.member( "reserve", p.alive ? p.reserve / p.alive : 0 );
         out.member( "born", c.born );
@@ -383,6 +410,7 @@ void write( JsonOut &out )
         out.member( "spread", c.spread );
         out.member( "arrival", c.arrival );
         out.member( "starved", c.starved );
+        out.member( "old_age", c.old_age );
         out.member( "hunted", c.hunted );
         out.end_object();
     }

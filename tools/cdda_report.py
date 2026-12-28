@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import shutil
 
+from cdda_ecology import generations
+
 
 PAGES = ("跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告")
 TARGET_FIELDS = {
@@ -46,7 +48,7 @@ LINKED = {"npc_conflicts": "幸存者接敌", "monster_conflicts": "怪物接敌
           "animal_food": "取食份数", "scavenged": "啃食残骸", "hunted": "捕食成功",
           "animal_spread": "自然扩散", "animal_arrival": "区域迁入", "animal_restock": "随机补充",
           "animal_migration": "缺粮迁徙", "animal_birth": "产仔", "animal_mature": "长成",
-          "small_prey": "小型猎物采样", "animal_starved": "动物饿死",
+          "small_prey": "小型猎物采样", "animal_starved": "动物饿死", "animal_old_age": "动物自然死亡",
           "founded": "建立据点", "population": "驻留变更", "abandoned": "据点空置",
           "purified": "净水批次", "boarded": "封窗数量", "raid": "据点遇袭", "camp_meal": "营地领粮",
           "water_carried": "带走瓶装水", "drink_source": "取水次数",
@@ -74,6 +76,7 @@ FILES = {
     "生态统计.csv": {"center": "中心子地图", "sampled": "采样游戏秒", "season": "季节",
                  "id": "物种编号", "name": "物种", "initial": "期初", "alive": "实点", "young": "幼体",
                  "born": "出生", "dead": "死亡", "starved": "饿死", "hunted": "被捕食记录",
+                 "old_age": "自然死亡", "descendants": "现存后代", "max_generation": "最高世代",
                  "in": "迁入", "out": "迁出", "added": "随机补充", "spread": "自然扩散", "arrival": "区域调入",
                  "hungry": "低饱腹", "reserve": "平均储能百分比", "stock": "全区草料", "capacity": "全区草料容量",
                  "prey": "全区小型猎物储备", "grass": "草地格数", "grazed": "啃短格数", "fires": "火场格数",
@@ -173,6 +176,7 @@ class _Case:
         self.count = Counter()
         self.totals = Counter()
         self.perf = {}
+        self.lineage = ""
         self.values = {"turns": 0, "errors": 0, "timeouts": 0, "anomalies": 0}
         self.values.update(teleports=0, redirects=0, teleport_blocked=0, mismatches=0)
         self.values.update(safety_stops=0, safety_cleared=0, warnings=0, attacks=0, shots=0, spent=0, retreats=0)
@@ -301,6 +305,7 @@ class _Case:
         if kind == "census":
             data = row["ecology"]
             if data["local"]:
+                self.lineage = generations(data["species"])
                 for species in data["species"] or [{}]:
                     fields = {**data, **species}
                     self.pending["生态统计.csv"].append(
@@ -492,6 +497,10 @@ class _Case:
         if any(self.values[k] for k in ("animal_migration", "animal_birth", "animal_mature")):
             history += ("缺粮迁徙 {animal_migration} 次  ·  出生 {animal_birth} 只"
                         "  ·  长成 {animal_mature} 只\n").format(**self.values)
+        if self.values["animal_old_age"]:
+            history += "全场动物自然死亡 {animal_old_age} 只\n".format(**self.values)
+        if self.lineage:
+            history += f"样区最近实点  {self.lineage}\n"
         if any(self.values[k] for k in ("animal_hungry", "animal_fed", "grazed", "animal_food",
                                         "scavenged", "hunted", "animal_starved")):
             history += ("动物觅食 {animal_hungry} 次  ·  吃草 {grazed} 次  ·  投喂或采食 {animal_fed} 次"

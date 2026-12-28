@@ -8,6 +8,16 @@ def elapsed(seconds, year):
     return f"{days:.1f} 天" if days >= 1 else f"{seconds/3600:.1f} 小时"
 
 
+def generations(rows):
+    """Summarize a single observation. Older journals did not measure lineage."""
+    if not rows or not all({"old_age", "descendants", "max_generation"} <= r.keys() for r in rows):
+        return ""
+    deaths = sum(r["old_age"] for r in rows)
+    descendants = sum(r["descendants"] for r in rows)
+    highest = max(r["max_generation"] for r in rows)
+    return f"自然死亡 {deaths} 只   现存后代 {descendants} 只   最高世代 {highest}"
+
+
 def summary(data):
     if not data:
         return ""
@@ -21,6 +31,9 @@ def summary(data):
                  f"迁入 {total('in')}   迁出 {total('out')}   随机补充 {total('added')}")
     lines.append(f"自然扩散 {total('spread')} 次   区域调入 {total('arrival')} 次   "
                  f"饿死 {total('starved')} 只   捕食记录 {total('hunted')} 次")
+    lineage = generations(rows)
+    if lineage:
+        lines.append(lineage)
     lines.append("种群明细  ·  幼体归入成年物种")
     for r in rows:
         delta = r["alive"] - (r["initial"] + r["born"] - r["dead"] + r["in"] - r["out"] + r["added"])
@@ -28,10 +41,14 @@ def summary(data):
         lines.append(f"{r['name']}  {r['initial']} → {r['alive']} 只   幼体 {r['young']}   "
                      f"低饱腹 {r['hungry']}   {reserve}")
         lines.append(f"    生 {r['born']}   死 {r['dead']}   入 {r['in']}   出 {r['out']}   补 {r['added']}")
+        if lineage:
+            lines.append("    " + generations([r]))
         if data["local"] and delta:
             lines.append(f"警告  {r['name']} 实点与事件推算相差 {delta:+d} 只，需核对。")
     if not rows:
         lines.append("本次调查尚未记录到参与需求模拟的动物。")
+    if lineage:
+        lines.append("自然死亡已计入死亡总数。后代含已长成个体，世代从首代幼崽记为 1，仅统计现存个体。")
     lines.extend(["生境与资源  ·  仅统计已登记库存",
                   f"草料 {data['stock']}/{data['capacity']} 份（{data['stores']} 区）   "
                   f"越冬 {data['winter']} 份   小型猎物 {data['prey']} 份",
