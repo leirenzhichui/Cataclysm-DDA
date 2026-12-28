@@ -215,11 +215,7 @@ std::optional<tripoint_abs_ms> forage( monster &mon, submap *remote,
     // back on small prey. An empty submap cannot reward a path search.
     if( remote && classify( mon ) == diet::carnivore && !mon.in_species( bird ) &&
         !mon.type->special_attacks.count( "GRAZE" ) ) {
-        bool items = false;
-        for( int i = 0; i < SEEX * SEEY && !items; ++i ) {
-            items = !remote->get_items( point_sm_ms( i % SEEX, i / SEEX ) ).empty();
-        }
-        if( !items ) {
+        if( !animal_habitat::has_loose_items( *remote ) ) {
             return std::nullopt;
         }
     }
@@ -574,8 +570,9 @@ static void lifecycle( monster &mon, time_point when )
     if( juvenile( mon ) ) {
         const int age = read( mon, "__eco_age", 0 ) + 1;
         if( age >= 4 * mon.type->age_grow ) {
-            mon.remove_value( "__eco_age" );
             if( mon.type->upgrade_into && mon.type->upgrade_into.is_valid() ) {
+                automation::ecology::event( mon, "juvenile_matured" );
+                mon.remove_value( "__eco_age" );
                 mon.poly( mon.type->upgrade_into );
                 event( mon, "animal_mature", "幼崽长成", when );
             }
@@ -677,7 +674,7 @@ std::optional<tripoint_abs_ms> nest( monster &mon, time_point when, const submap
     }
     const bool predator = classify( mon ) == diet::carnivore;
     if( !mate || count >= ( replacement ? 4 : 3 ) ||
-        !animal_habitat::supports_family( mon, sm, when, predator, ( count + 1 ) * 28 ) ) {
+        !animal_habitat::supports_family( mon, sm, when, predator, count + 1 ) ) {
         return std::nullopt;
     }
     for( const point &d : { point::east, point::west, point::south, point::north } ) {
@@ -715,6 +712,16 @@ static void local_shift( monster &mon, time_point when )
     if( hungry( mon ) ) {
         submap *sm = MAPBUFFER.lookup_submap( mon.pos_abs_sm() );
         if( !sm || !natural_meal( mon, *sm, when, true ) ) {
+            // A stationary wolf checks only its tile and four neighbors.
+            // Skip the search when all five lie in the same empty submap.
+            if( sm && calendar::turn - when >= 6_hours && mon.type->default_faction.str() == "wolf" &&
+                !mon.type->special_attacks.count( "GRAZE" ) && !mon.in_species( bird ) ) {
+                const auto p = project_remain<coords::sm>( mon.pos_abs().xy() ).remainder;
+                if( p.x() > 0 && p.x() < SEEX - 1 && p.y() > 0 && p.y() < SEEY - 1 &&
+                    !animal_habitat::has_loose_items( *sm ) ) {
+                    return;
+                }
+            }
             forage( mon, nullptr, nullptr, when, false );
         }
     }

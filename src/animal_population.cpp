@@ -251,7 +251,8 @@ void settle( landscape &land, std::set<tile> &occupied, bool remote, time_point 
                 s.checked = now;
             }
             s.former = true;
-            if( !p.unsafe && now - s.checked >= period && ( s.sent < 0 || now - s.sent >= 90 * day ) ) {
+            if( !p.unsafe && s.through < now && now - s.checked >= period &&
+                ( s.sent < 0 || now - s.sent >= 90 * day ) ) {
                 for( monster *mon : p.animals ) {
                     if( donor( *mon ) && animal_habitat::suitable_site( mon->pos_abs(), *p.ground ) ) {
                         sources[key][mon->type->id].push_back( mon );
@@ -333,7 +334,7 @@ void settle( landscape &land, std::set<tile> &occupied, bool remote, time_point 
         site &s = sites.at( key );
         const int first = ( s.checked - s.empty ) / period + 1;
         const int last = ( now - s.empty ) / period;
-        if( last < first && s.former ) {
+        if( s.through >= now || ( last < first && ( s.former || s.through >= s.empty ) ) ) {
             continue;
         }
         s.checked = s.empty + last * period;
@@ -609,6 +610,7 @@ void catch_up( const cell &origin, int width, point_rel_sm shift )
         return;
     }
     std::map<cell, time_point> pending;
+    std::vector<cell> candidates;
     time_point first = calendar::turn;
     for( int x = 0; x < width; ++x ) {
         for( int y = 0; y < width; ++y ) {
@@ -619,6 +621,7 @@ void catch_up( const cell &origin, int width, point_rel_sm shift )
             const cell key( origin.xy() + point( x, y ), 0 );
             const auto it = sites.find( key );
             if( it == sites.end() ) {
+                candidates.push_back( key );
                 continue;
             }
             const site &s = it->second;
@@ -648,8 +651,30 @@ void catch_up( const cell &origin, int width, point_rel_sm shift )
     if( pending.empty() ) {
         return;
     }
+    const auto years = checkpoints( first );
+    if( years.empty() ) {
+        return;
+    }
+    // Only revisits used to expose vacant neighboring ground to dispersal.
+    // Include visited ground in the returning footprint. Never start before
+    // the last local handoff or pull a future resident into the past.
+    for( const cell &key : candidates ) {
+        point_abs_om region;
+        tripoint_om_sm local;
+        std::tie( region, local ) = project_remain<coords::om>( key );
+        const overmap *om = overmap_buffer.get_existing( region );
+        if( !om || om->offscreen_updates.count( local ) || om->monster_map.count( local ) ) {
+            continue;
+        }
+        const submap *ground = MAPBUFFER.lookup_submap( key );
+        if( !ground || !ground->spawns.empty() || ground->field_count ||
+            ground->last_touched <= calendar::turn_zero || ground->last_touched >= years.back() ) {
+            continue;
+        }
+        pending.emplace( key, std::max( first, ground->last_touched ) );
+    }
     offscreen::sync_option();
-    for( time_point at : checkpoints( first ) ) {
+    for( time_point at : years ) {
         std::set<cell> ready;
         for( auto &[key, start] : pending ) {
             if( start < at && offscreen::enabled_elapsed( start, at ) > 0_turns ) {

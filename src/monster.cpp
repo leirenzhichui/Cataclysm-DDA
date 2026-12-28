@@ -498,6 +498,9 @@ void monster::try_upgrade( bool pin_time )
             if( MonsterGroupManager::monster_is_blacklisted( type->upgrade_into ) ) {
                 return;
             }
+            if( type->age_grow > 0 && type->upgrade_into.is_valid() ) {
+                automation::ecology::event( *this, "juvenile_matured" );
+            }
             poly( type->upgrade_into );
         } else {
             mtype_id new_type;

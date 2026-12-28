@@ -715,6 +715,40 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
             CHECK( residents( pos ) == before );
             CHECK( om.monster_map.size() == entities );
         }
+        SECTION( "annual dispersal uses visited vacancies only once on the incoming strip" ) {
+            calendar::turn = calendar::turn_zero + 60_days;
+            setup( 1, 3 );
+            const auto before = residents( next );
+            REQUIRE( before.size() == 3 );
+            other.last_touched = calendar::turn;
+            bool eligible = false;
+            SECTION( "vacant ground at departure" ) {
+                eligible = true;
+            }
+            SECTION( "no history for the destination" ) {
+                other.last_touched = calendar::turn_zero;
+            }
+            SECTION( "destination still local at the boundary" ) {
+                other.last_touched = calendar::turn + 364_days;
+            }
+            SECTION( "active fields at destination" ) {
+                other.get_field( pen ).add_field( fd_fire, 1 );
+                other.field_count = 1;
+            }
+            calendar::turn += 364_days;
+            const auto settle_strip = [&]() {
+                animal_population::catch_up( next, 2, point_rel_sm( 0, -1 ) );
+            };
+            settle_strip();
+            const auto arrived = residents( far );
+            CHECK( arrived.size() == ( eligible ? 1 : 0 ) );
+            CHECK( residents( next ).size() + arrived.size() == 3 );
+            for( const auto &id : arrived ) {
+                CHECK( before.count( id ) == 1 );
+            }
+            settle_strip();
+            CHECK( residents( far ) == arrived );
+        }
         SECTION( "nearby surplus disperses without hunger" ) {
             setup( 1, 3 );
             const auto before = residents( next );
@@ -831,6 +865,47 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
             submap &ground = remote_ground( key );
             ground = submap();
             ground.set_all_ter( key == east || key == pos ? grass.id() : solid.id() );
+        }
+        SECTION( "a pup consumes half a portion locally and across the boundary" ) {
+            monster &pup = place( "mon_wolf_pup", 0 );
+            pup.set_value( "__eco_age", 0 );
+            REQUIRE( animal_needs::juvenile( pup ) );
+            for( int i = 0; i < 2; ++i ) {
+                REQUIRE( animal_habitat::small_prey( pup, sm, began ) );
+                REQUIRE( animal_habitat::range_meal( pup, sm, began ) );
+            }
+            CHECK( animal_habitat::prey_stock( pos ) == 83 );
+            CHECK( animal_habitat::prey_stock( east ) == 83 );
+            std::stringstream saved;
+            JsonOut writer( saved );
+            REQUIRE( animal_habitat::small_prey( pup, sm, began ) );
+            offscreen::save( writer );
+            offscreen::load( json_loader::from_string( saved.str() ).get_object() );
+            REQUIRE( animal_habitat::small_prey( pup, sm, began ) );
+            CHECK( animal_habitat::prey_stock( pos ) == 82 );
+            pup.set_value( "__eco_age", pup.type->age_grow * 4 - 1 );
+            advance( 6_hours );
+            REQUIRE( pup.type->id == mtype_id( "mon_wolf" ) );
+            CHECK_FALSE( animal_needs::juvenile( pup ) );
+            REQUIRE( animal_habitat::small_prey( pup, sm, calendar::turn ) );
+            CHECK( animal_habitat::prey_stock( pos ) == 81 );
+        }
+        SECTION( "a full but isolated patch cannot sustain a new wolf family" ) {
+            e.set_all_ter( solid.id() );
+            monster &wolf = place( "mon_wolf", 0 );
+            REQUIRE( animal_habitat::food_score( pos, began, true ) == 84 );
+            CHECK_FALSE( animal_habitat::supports_family( wolf, sm, began, true, 3 ) );
+            CHECK( animal_habitat::food_score( pos, began, true ) == 84 );
+        }
+        SECTION( "a stranded pup has no free meals or immunity to starvation" ) {
+            sm.set_all_ter( solid.id() );
+            sm.set_ter( pen, dirt.id() );
+            monster &pup = place( "mon_wolf_pup", 0 );
+            pup.set_value( "__eco_age", 0 );
+            advance( 8_days );
+            CHECK( pup.is_dead() );
+            CHECK( animal_needs::history( pup ).small_prey == 0 );
+            CHECK( animal_habitat::prey_stock( east ) == 0 );
         }
         SECTION( "a wolf pair raises a pup on a connected forest range" ) {
             for( const auto &key : { pos, east, west, north, south } ) {

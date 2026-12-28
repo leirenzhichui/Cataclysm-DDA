@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <set>
 #include <tuple>
@@ -1671,8 +1672,23 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
     std::vector<monster *> hunters( batch.units.size() );
     int idle_steps = 0;
     int quiet_steps = 0;
+    int shared_shift = 0;
+    // Reuse the route predicate, not its result. Migration can change the
+    // occupied squares and the set of available areas between two animals.
+    const std::function<bool( const tripoint_abs_ms & )> route_allowed =
+    [&]( const tripoint_abs_ms &to ) {
+        const auto it = batch.areas.find( project_to<coords::sm>( to ) );
+        return ( it == batch.areas.end() || it->second.start <= at ) &&
+               passable( batch, to, edges != nullptr ) && ( quiet_land || !exposed( batch, to, at ) );
+    };
     while( at < 0 ) {
         int dt = -at;
+        // Once idle travel has finished, a single peaceful catch-up patch
+        // has no pending arrivals, transfers or combat. Its only deadlines
+        // are digestion and foraging. Still advance every animal in order,
+        // including on partial shifts, and recheck eligibility each step.
+        const bool grazing = peaceful && !edges && idle_steps >= 32 && batch.areas.size() == 1;
+        bool aligned = grazing && !batch.units.empty();
         // Stop at each join, fire tick, or action deadline. Idle travel is
         // coarsened on long absences, never the time credit for a fight or job.
         for( const auto &entry : batch.areas ) {
@@ -1692,8 +1708,19 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                 dt = std::min( dt, walk_interval - area.clock->walk_seconds % walk_interval );
             }
         }
-        for( size_t i = 0; i < batch.units.size(); ++i ) {
+        // Animals that just completed a common digestion shift start the
+        // next one in phase. Reuse only its length, never a meal or outcome.
+        if( shared_shift ) {
+            dt = std::min( dt, shared_shift );
+        }
+        for( size_t i = 0; !shared_shift && i < batch.units.size(); ++i ) {
             participant &p = batch.units[i];
+            if( grazing ) {
+                const int left = animal_needs::deadline( *p.unit.mon, p.approaching );
+                aligned &= !p.approaching && ( i == 0 || dt == left );
+                dt = std::min( dt, left );
+                continue;
+            }
             plans[i] = peaceful ? intent{} :
                        prepare( p, batch, at, now, edges, quiet_steps >= 64 && idle_steps >= 32 );
             if( p.survival && available( p, at, edges ) ) {
@@ -1722,8 +1749,10 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         // Reserve all hits before changing anyone's health. A mutual lethal
         // hit is independent of map order and unordered monster buckets.
-        std::fill( hunters.begin(), hunters.end(), nullptr );
-        std::fill( noises.begin(), noises.end(), 0 );
+        if( !peaceful ) {
+            std::fill( hunters.begin(), hunters.end(), nullptr );
+            std::fill( noises.begin(), noises.end(), 0 );
+        }
         std::fill( damage.begin(), damage.end(), 0 );
         for( size_t i = 0; !peaceful && i < plans.size(); ++i ) {
             participant &p = batch.units[i];
@@ -1773,21 +1802,18 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
             }
             // Lethal attacks and fire already reserved this death. Do not
             // also register old age or starvation at the same deadline.
-            if( p.animal && damage[i] < p.unit.mon->get_hp() && available( p, at, edges ) ) {
+            if( grazing || ( p.animal && damage[i] < p.unit.mon->get_hp() && available( p, at, edges ) ) ) {
                 monster &mon = *p.unit.mon;
                 const mtype *before = mon.type;
-                const bool danger = damage[i] || plans[i].target || plans[i].action ||
-                                    ( !quiet_land && exposed( batch, mon.pos_abs(), at ) );
+                const bool danger = !peaceful && ( damage[i] || plans[i].target || plans[i].action ||
+                                                   ( !quiet_land && exposed( batch, mon.pos_abs(), at ) ) );
                 tripoint_abs_ms step = mon.pos_abs();
                 const time_point end( now + at + dt );
                 if( !animal_needs::remote_turn( mon, dt, end, *p.area->sm, batch.occupied, danger, step,
-                                                p.approaching, [&]( const tripoint_abs_ms &to ) {
-                    const auto it = batch.areas.find( project_to<coords::sm>( to ) );
-                    return ( it == batch.areas.end() || it->second.start <= at ) &&
-                           passable( batch, to, edges != nullptr ) && !exposed( batch, to, at );
-                } ) ) {
+                                                p.approaching, route_allowed ) ) {
                     damage[i] += mon.get_hp();
                 }
+                aligned &= !p.approaching;
                 matured |= mon.type != before;
                 if( step != mon.pos_abs() && p.unit.mobile() ) {
                     const auto from = mon.pos_abs_sm();
@@ -1810,7 +1836,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         // They have neither an attack to resolve nor an idle walk after the cap.
         for( size_t i = 0; ( !peaceful || idle_steps < 32 ) && i < plans.size(); ++i ) {
             participant &p = batch.units[i];
-            if( hunters[i] && !p.unit.alive() ) {
+            if( !peaceful && hunters[i] && !p.unit.alive() ) {
                 animal_needs::kill( *hunters[i], *p.unit.mon, time_point( now + at + dt ) );
             }
             const intent &plan = plans[i];
@@ -1875,16 +1901,18 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         // Movement by a tracked opponent during this interval is known. A
         // later external relocation still invalidates the pending shot.
-        for( const intent &plan : plans ) {
-            if( plan.action && plan.action->kind == tactic::shoot ) {
-                plan.action->target_pos = plan.target->unit.creature().pos_abs();
+        if( !peaceful ) {
+            for( const intent &plan : plans ) {
+                if( plan.action && plan.action->kind == tactic::shoot ) {
+                    plan.action->target_pos = plan.target->unit.creature().pos_abs();
+                }
             }
-        }
-        // Issue a sound only after this interval's movement. No listener
-        // earns travel time before the shot, even when the shot misses.
-        for( size_t i = 0; i < noises.size(); ++i ) {
-            if( noises[i] > 0 ) {
-                shot_noise( batch, batch.units[i], noises[i], at + dt, now + at + dt, edges );
+            // Issue a sound only after this interval's movement. No listener
+            // earns travel time before the shot, even when the shot misses.
+            for( size_t i = 0; i < noises.size(); ++i ) {
+                if( noises[i] > 0 ) {
+                    shot_noise( batch, batch.units[i], noises[i], at + dt, now + at + dt, edges );
+                }
             }
         }
         bool walked = false;
@@ -1960,6 +1988,12 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         if( births || lost_animal || matured || area_count != batch.areas.size() ) {
             peaceful = long_absence && peaceful_wildlife( batch );
+            aligned = false;
+        }
+        if( !aligned ) {
+            shared_shift = 0;
+        } else if( !shared_shift && at + dt < 0 ) {
+            shared_shift = animal_needs::deadline( *batch.units.front().unit.mon, false );
         }
         if( births || lost_animal ) {
             plans.resize( batch.units.size() );

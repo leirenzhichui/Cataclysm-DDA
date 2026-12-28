@@ -34,6 +34,7 @@ namespace animal_habitat
 struct terrain_cache {
     std::map<std::pair<tripoint_abs_ms, bool>, bool> open;
     std::map<std::pair<tripoint_abs_ms, bool>, std::vector<tripoint_abs_sm>> neighbors;
+    std::map<const submap *, bool> loose_items;
     std::map<tripoint_abs_sm, int> prey_rates;
     std::map<tripoint_abs_sm, int> plant_rates;
 };
@@ -298,6 +299,26 @@ static bool natural_ground( const tripoint_abs_ms &pos, const submap &sm, bool p
            !ter.has_flag( ter_furn_flag::TFLAG_INDOORS ) && clear_surface( sm, p, past );
 }
 
+bool has_loose_items( const submap &sm )
+{
+    // During a quiet survey meals only consume items. Death drops are
+    // materialized after the survey ends. Don't cache across handoffs.
+    if( cache ) {
+        const auto found = cache->loose_items.find( &sm );
+        if( found != cache->loose_items.end() ) {
+            return found->second;
+        }
+    }
+    bool any = false;
+    for( int i = 0; i < SEEX * SEEY && !any; ++i ) {
+        any = !sm.get_items( point_sm_ms( i % SEEX, i / SEEX ) ).empty();
+    }
+    if( cache ) {
+        cache->loose_items.emplace( &sm, any );
+    }
+    return any;
+}
+
 bool natural_step( const tripoint_abs_ms &pos, const submap &sm )
 {
     return natural_ground( pos, sm, false );
@@ -527,10 +548,15 @@ static std::vector<tripoint_abs_sm> feeding_sites( const tripoint_abs_ms &origin
 }
 
 bool supports_family( const monster &mon, const submap &home, time_point when,
-                      bool predator, int needed )
+                      bool predator, int members )
 {
+    // The two-week stock check alone cannot distinguish a full but
+    // isolated field from a feeding range that can support grown pups.
+    const bool wolves = predator && mon.type->id.str() == "mon_wolf";
+    int needed = members * 28;
+    int productivity = wolves ? prey_rate( mon.pos_abs_sm() ) : 0;
     needed -= food_score( mon.pos_abs_sm(), when, predator );
-    if( needed <= 0 ) {
+    if( !wolves && needed <= 0 ) {
         return true;
     }
     if( !predator && mon.get_size() < creature_size::large ) {
@@ -545,15 +571,29 @@ bool supports_family( const monster &mon, const submap &home, time_point when,
             continue;
         }
         const int rate = predator ? prey_rate( key ) : plant_rate( key, *sm );
+        if( wolves && ( past_shift( when ) || !sm->field_count ) ) {
+            productivity += rate;
+        }
         const int winter = predator ? 0 : dormant( rate, when );
         const int spare = food_score( key, when, predator ) -
                           std::max( 0, capacity( rate ) / 4 - winter ) / portion;
         needed -= std::max( 0, spare );
-        if( needed <= 0 ) {
+        if( !wolves && needed <= 0 ) {
             return true;
         }
     }
-    return false;
+    if( !wolves || needed > 0 ) {
+        return false;
+    }
+    // Two meals per adult per day plus a 10% margin for other hunters.
+    // Compare production only, never credit future meals to today's stock.
+    const int year = 4 * to_turns<int>( calendar::season_length() );
+    return growth( 0, year, true ) * productivity >= 22LL * year * members;
+}
+
+static int prey_cost( const monster &mon )
+{
+    return mon.type->id.str() == "mon_wolf_pup" ? portion / 2 : portion;
 }
 
 bool range_meal( monster &mon, const submap &home, time_point when )
@@ -580,7 +620,11 @@ bool range_meal( monster &mon, const submap &home, time_point when )
         scratch = feeding_sites( mon.pos_abs(), home, past );
     }
     const int now = to_turn<int>( when );
-    for( const auto &key : *sites ) {
+    // Vary the first hunting ground by day, independent of visits or
+    // iteration order. Give depleted neighboring patches time to recover.
+    const size_t first = predator && !sites->empty() ? ( now / 86400 ) % sites->size() : 0;
+    for( size_t i = 0; i < sites->size(); ++i ) {
+        const auto &key = ( *sites )[( first + i ) % sites->size()];
         const auto found = ranges.find( key );
         // Independently scheduled patches may already be in the future.
         if( found != ranges.end() && ( predator ? found->second.prey_last : found->second.last ) > now ) {
@@ -594,7 +638,7 @@ bool range_meal( monster &mon, const submap &home, time_point when )
         if( !rate ) {
             continue;
         }
-        const int cost = predator ? portion : 2 * portion;
+        const int cost = predator ? prey_cost( mon ) : 2 * portion;
         const int floor = std::max( capacity( rate ) / 4, predator ? 0 : dormant( rate, when ) );
         range &r = ranges[key];
         int &last = predator ? r.prey_last : r.last;
@@ -660,10 +704,11 @@ bool small_prey( const monster &mon, const submap &sm, time_point when )
         r.prey = std::min<int64_t>( capacity( rate ), r.prey + growth( r.prey_last, now, true ) * rate );
     }
     r.prey_last = std::max( r.prey_last, now );
-    if( r.prey < portion ) {
+    const int cost = prey_cost( mon );
+    if( r.prey < cost ) {
         return false;
     }
-    r.prey -= portion;
+    r.prey -= cost;
     return true;
 }
 

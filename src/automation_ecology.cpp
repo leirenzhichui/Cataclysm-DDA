@@ -52,6 +52,14 @@ struct counts {
     int predator_range = 0;
     int predator_kill = 0;
     int predator_carrion = 0;
+    int juvenile_initial = 0;
+    int juvenile_born = 0;
+    int juvenile_matured = 0;
+    int juvenile_dead = 0;
+    int juvenile_starved = 0;
+    int juvenile_in = 0;
+    int juvenile_out = 0;
+    int pup_meals = 0;
 };
 struct population {
     int alive = 0;
@@ -111,6 +119,12 @@ mtype_id species( const monster &mon )
            mon.type->upgrade_into : mon.type->id;
 }
 
+bool is_juvenile( const monster &mon, const mtype_id &adult )
+{
+    // Naturally spawned juveniles may predate the managed growth clock.
+    return adult != mon.type->id || animal_needs::juvenile( mon );
+}
+
 void sample( bool force )
 {
     const int now = to_turn<int>( calendar::turn );
@@ -141,8 +155,7 @@ void sample( bool force )
         population &p = s.species[id];
         const auto state = animal_needs::inspect( mon );
         ++p.alive;
-        // Naturally spawned juveniles may predate the managed growth clock.
-        p.young += id != mon.type->id || animal_needs::juvenile( mon );
+        p.young += is_juvenile( mon, id );
         const diag_value *generation = mon.maybe_get_value( "__eco_generation" );
         if( generation && generation->is_dbl() && generation->dbl() >= 1 &&
             generation->dbl() <= 2147483647 ) {
@@ -189,6 +202,7 @@ void sample( bool force )
         counts &c = area.events[id];
         if( area.last.turn < 0 ) {
             c.initial = p.alive;
+            c.juvenile_initial = p.young;
         }
     }
     // Coalesce repeated polls and short movements, retaining the baseline.
@@ -284,15 +298,15 @@ void event( const monster &mon, const std::string &type )
     if( area.start < 0 || !inside( mon.pos_abs_sm() ) || !animal_needs::managed( mon ) ) {
         return;
     }
-    counts &c = area.events[species( mon )];
+    const mtype_id id = species( mon );
+    counts &c = area.events[id];
     // Count every meal, even when telemetry only logs a sample. These
     // counters are written directly and need no terrain or population scan.
-    if( type == "predator_local" ) {
-        ++c.predator_local;
-        return;
-    }
-    if( type == "predator_range" ) {
-        ++c.predator_range;
+    if( type == "predator_local" || type == "predator_range" ) {
+        ++( type == "predator_local" ? c.predator_local : c.predator_range );
+        if( id.str() == "mon_wolf" && is_juvenile( mon, id ) ) {
+            ++c.pup_meals;
+        }
         return;
     }
     if( type == "predator_kill" ) {
@@ -306,8 +320,12 @@ void event( const monster &mon, const std::string &type )
     area.dirty = true;
     if( type == "birth" ) {
         ++c.born;
+        c.juvenile_born += is_juvenile( mon, id );
+    } else if( type == "juvenile_matured" ) {
+        ++c.juvenile_matured;
     } else if( type == "death" ) {
         ++c.dead;
+        c.juvenile_dead += is_juvenile( mon, id );
     } else if( type == "animal_restock" ) {
         ++c.added;
     } else if( type == "animal_spread" ) {
@@ -316,6 +334,8 @@ void event( const monster &mon, const std::string &type )
         ++c.arrival;
     } else if( type == "starved" ) {
         ++c.starved;
+        // record_death / die reports the death itself exactly once.
+        c.juvenile_starved += is_juvenile( mon, id );
     } else if( type == "old_age" ) {
         // Total deaths are accounted for separately by record_death / die.
         ++c.old_age;
@@ -332,8 +352,12 @@ void moved( const monster &mon, const tripoint_abs_ms &from )
     const bool before = inside( project_to<coords::sm>( from ) );
     const bool after = inside( mon.pos_abs_sm() );
     if( before != after && animal_needs::managed( mon ) ) {
-        counts &c = area.events[species( mon )];
+        const mtype_id id = species( mon );
+        counts &c = area.events[id];
         ++( after ? c.entered : c.left );
+        if( is_juvenile( mon, id ) ) {
+            ++( after ? c.juvenile_in : c.juvenile_out );
+        }
         area.dirty = true;
     }
 }
@@ -438,6 +462,14 @@ void write( JsonOut &out )
         out.member( "predator_range", c.predator_range );
         out.member( "predator_kill", c.predator_kill );
         out.member( "predator_carrion", c.predator_carrion );
+        out.member( "juvenile_initial", c.juvenile_initial );
+        out.member( "juvenile_born", c.juvenile_born );
+        out.member( "juvenile_matured", c.juvenile_matured );
+        out.member( "juvenile_dead", c.juvenile_dead );
+        out.member( "juvenile_starved", c.juvenile_starved );
+        out.member( "juvenile_in", c.juvenile_in );
+        out.member( "juvenile_out", c.juvenile_out );
+        out.member( "pup_meals", c.pup_meals );
         out.end_object();
     }
     out.end_array();
