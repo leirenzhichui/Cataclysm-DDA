@@ -39,7 +39,30 @@ class ReportTests(unittest.TestCase):
         self.assertEqual([rows[0][k] for k in ("物种", "实点", "死亡", "全区草料")],
                          ["野兔", "0", "3", "34"])
         self.assertEqual(rows[0]["自然死亡"], "")
+        self.assertEqual(rows[0]["本地小猎物餐次"], "")
+        self.assertNotIn("捕食者累计", self.pages()["测试报告"])
         self.assertNotIn("现存后代", self.pages()["测试报告"])
+
+    def test_predator_sources_are_cumulative_and_separate_from_prey_counts(self):
+        self.send("start", "食物供给", checks=[])
+        wolf = dict(name="狼", hunted=0, predator_local=100, predator_range=32,
+                    predator_kill=1, predator_carrion=4)
+        rabbit = dict(name="野兔", hunted=1, predator_local=0, predator_range=0,
+                      predator_kill=0, predator_carrion=0)
+        for age in (1, 2):
+            self.send("census", "实点", ecology=dict(local=True, start=self.turn, year_days=364,
+                      sampled=self.turn + age * 364 * 86400,
+                      species=[dict(wolf, predator_local=age*100), rabbit]))
+        self.send("census", "离场", ecology=dict(local=False, species=[wolf]))
+        self.send("end")
+        self.assertIn("样区最近实点  捕食者累计 237 餐", self.pages()["测试报告"])
+        with (self.rec.case.folder / "生态统计.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([r["本地小猎物餐次"] for r in rows], ["100", "0", "200", "0"])
+        self.assertEqual([rows[2][k] for k in ("样区起始游戏秒", "每年天数", "邻地小猎物餐次",
+                         "实体捕猎餐次", "腐肉餐次", "被捕食记录")], [str(self.turn), "364", "32", "1", "4", "0"])
+        self.assertEqual(rows[3]["被捕食记录"], "1")
 
     def test_lineage_tracks_current_descendants_and_separate_death_causes(self):
         self.send("start", "代际", checks=["animal_old_age=1", "animal_starved=0"])

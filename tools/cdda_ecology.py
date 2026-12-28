@@ -1,5 +1,7 @@
 """Read-only view of a fixed CDDA ecology survey."""
 
+MEAL_SOURCES = ("predator_local", "predator_range", "predator_kill", "predator_carrion")
+
 
 def elapsed(seconds, year):
     days = seconds / 86400
@@ -18,6 +20,15 @@ def generations(rows):
     return f"自然死亡 {deaths} 只   现存后代 {descendants} 只   最高世代 {highest}"
 
 
+def predator_meals(rows):
+    """Meal counts belong to the predator at the time of feeding."""
+    if not rows or not all(k in r for r in rows for k in MEAL_SOURCES):
+        return ""
+    local, nearby, kills, carrion = (sum(r[k] for r in rows) for k in MEAL_SOURCES)
+    return (f"捕食者累计 {local + nearby + kills + carrion} 餐   "
+            f"本地小猎物 {local}   邻地小猎物 {nearby}   实体捕猎 {kills}   腐肉 {carrion}")
+
+
 def summary(data):
     if not data:
         return ""
@@ -30,10 +41,13 @@ def summary(data):
     lines.append(f"期初 {total('initial')}   出生 {total('born')}   死亡 {total('dead')}   "
                  f"迁入 {total('in')}   迁出 {total('out')}   随机补充 {total('added')}")
     lines.append(f"自然扩散 {total('spread')} 次   区域调入 {total('arrival')} 次   "
-                 f"饿死 {total('starved')} 只   捕食记录 {total('hunted')} 次")
+                 f"饿死 {total('starved')} 只   被捕食 {total('hunted')} 只")
     lineage = generations(rows)
     if lineage:
         lines.append(lineage)
+    meals = predator_meals(rows)
+    if meals:
+        lines.append(meals)
     lines.append("种群明细  ·  幼体归入成年物种")
     for r in rows:
         delta = r["alive"] - (r["initial"] + r["born"] - r["dead"] + r["in"] - r["out"] + r["added"])
@@ -43,12 +57,18 @@ def summary(data):
         lines.append(f"    生 {r['born']}   死 {r['dead']}   入 {r['in']}   出 {r['out']}   补 {r['added']}")
         if lineage:
             lines.append("    " + generations([r]))
+        if meals and any(r[k] for k in MEAL_SOURCES):
+            lines.append("    " + predator_meals([r]))
+        if r["hunted"]:
+            lines.append(f"    被捕食 {r['hunted']} 只")
         if data["local"] and delta:
             lines.append(f"警告  {r['name']} 实点与事件推算相差 {delta:+d} 只，需核对。")
     if not rows:
         lines.append("本次调查尚未记录到参与需求模拟的动物。")
     if lineage:
         lines.append("自然死亡已计入死亡总数。后代含已长成个体，世代从首代幼崽记为 1，仅统计现存个体。")
+    if meals:
+        lines.append("餐次按进食时处于样区内的捕食者统计。被捕食数量按猎物统计。")
     lines.extend(["生境与资源  ·  仅统计已登记库存",
                   f"草料 {data['stock']}/{data['capacity']} 份（{data['stores']} 区）   "
                   f"越冬 {data['winter']} 份   小型猎物 {data['prey']} 份",

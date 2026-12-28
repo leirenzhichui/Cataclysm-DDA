@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import shutil
 
-from cdda_ecology import generations
+from cdda_ecology import generations, predator_meals
 
 
 PAGES = ("跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告")
@@ -80,7 +80,10 @@ FILES = {
                  "in": "迁入", "out": "迁出", "added": "随机补充", "spread": "自然扩散", "arrival": "区域调入",
                  "hungry": "低饱腹", "reserve": "平均储能百分比", "stock": "全区草料", "capacity": "全区草料容量",
                  "prey": "全区小型猎物储备", "grass": "草地格数", "grazed": "啃短格数", "fires": "火场格数",
-                 "zombies": "普通丧尸", "micros": "采样微秒"},
+                 "zombies": "普通丧尸", "micros": "采样微秒",
+                 "start": "样区起始游戏秒", "year_days": "每年天数",
+                 "predator_local": "本地小猎物餐次", "predator_range": "邻地小猎物餐次",
+                 "predator_kill": "实体捕猎餐次", "predator_carrion": "腐肉餐次"},
     "地点历史.csv": HISTORY_FIELDS,
     "异常影响.csv": {"pos": "大地图格", "origin": "影响来源", "effect": "处理结果",
                    "count": "真菌边缘格数", "minute": "灾变起有效分钟"},
@@ -177,6 +180,7 @@ class _Case:
         self.totals = Counter()
         self.perf = {}
         self.lineage = ""
+        self.meals = ""
         self.values = {"turns": 0, "errors": 0, "timeouts": 0, "anomalies": 0}
         self.values.update(teleports=0, redirects=0, teleport_blocked=0, mismatches=0)
         self.values.update(safety_stops=0, safety_cleared=0, warnings=0, attacks=0, shots=0, spent=0, retreats=0)
@@ -306,6 +310,7 @@ class _Case:
             data = row["ecology"]
             if data["local"]:
                 self.lineage = generations(data["species"])
+                self.meals = predator_meals(data["species"])
                 for species in data["species"] or [{}]:
                     fields = {**data, **species}
                     self.pending["生态统计.csv"].append(
@@ -501,6 +506,8 @@ class _Case:
             history += "全场动物自然死亡 {animal_old_age} 只\n".format(**self.values)
         if self.lineage:
             history += f"样区最近实点  {self.lineage}\n"
+        if self.meals:
+            history += f"样区最近实点  {self.meals}\n"
         if any(self.values[k] for k in ("animal_hungry", "animal_fed", "grazed", "animal_food",
                                         "scavenged", "hunted", "animal_starved")):
             history += ("动物觅食 {animal_hungry} 次  ·  吃草 {grazed} 次  ·  投喂或采食 {animal_fed} 次"
