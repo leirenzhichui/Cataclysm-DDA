@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstring>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <functional>
@@ -24,6 +26,7 @@
 #include "json.h"
 #include "json_loader.h"
 #include "map.h"
+#include "mmap_file.h"
 #include "output.h"
 #include "offscreen_save.h"
 #include "overmapbuffer.h"
@@ -62,6 +65,212 @@ static cata_path find_dirname( const tripoint_abs_omt &om_addr )
             segment_addr.y(), segment_addr.z() );
 }
 
+namespace
+{
+// Plans are disposable and belong to the active world only. Keeping the
+// parsed data outside submaps is important: an early deserialize would
+// register vehicles, advance actors and change the order of RNG calls.
+struct prepared_quad {
+    std::filesystem::path source;
+    std::filesystem::file_time_type modified;
+    JsonValue data;
+};
+
+struct prefetch_state {
+    map_prefetch_stats stats;
+    std::deque<tripoint_abs_omt> queue;
+    std::map<tripoint_abs_omt, prepared_quad> ready;
+};
+
+prefetch_state &read_ahead()
+{
+    static prefetch_state state;
+    return state;
+}
+
+std::filesystem::path quad_source( const tripoint_abs_omt &key, bool compressed )
+{
+    const cata_path dir = find_dirname( key );
+    return ( compressed ? dir + zzip_suffix : dir / quad_file_name( key ) ).get_unrelative_path();
+}
+
+std::optional<prepared_quad> prepare_existing_quad( const tripoint_abs_omt &key )
+{
+    // Limit each idle opportunity by bytes as well as by number of quads.
+    // Expensive outliers retain the usual synchronous fallback.
+    constexpr size_t max_segment = 2 * 1024 * 1024;
+    constexpr size_t max_quad = 128 * 1024;
+    const bool compressed = world_generator->active_world->has_compression_enabled();
+    const std::filesystem::path path = quad_source( key, compressed );
+    std::error_code ec;
+    const auto modified = std::filesystem::last_write_time( path, ec );
+    if( ec ) {
+        return std::nullopt;
+    }
+    const auto len = std::filesystem::file_size( path, ec );
+    if( ec || len == 0 || len > ( compressed ? max_segment : max_quad ) ) {
+        return std::nullopt;
+    }
+    const auto raw = mmap_file::map_file( path );
+    if( !raw || !raw->base() || raw->len() != len ) {
+        return std::nullopt;
+    }
+    std::string contents;
+    if( compressed ) {
+        const auto dict = ( PATH_INFO::world_base_save_path() / "maps.dict" ).get_unrelative_path();
+        if( !file_exist( dict ) ) {
+            return std::nullopt;
+        }
+        // The normal zzip path may create a missing archive, wait for a
+        // writer or repair a damaged footer. Only open a private copy here.
+        auto memory = mmap_file::map_writeable_memory( raw->len() );
+        if( !memory || !memory->base() ) {
+            return std::nullopt;
+        }
+        std::memcpy( memory->base(), raw->base(), raw->len() );
+        auto archive = zzip::load( std::move( memory ), dict );
+        const auto name = std::filesystem::u8path( quad_file_name( key ) );
+        if( !archive ) {
+            return std::nullopt;
+        }
+        const size_t size = archive->get_file_size( name );
+        if( size == 0 || size > max_quad ) {
+            return std::nullopt;
+        }
+        const auto data = archive->get_file( name );
+        if( data.empty() ) {
+            return std::nullopt;
+        }
+        contents.assign( reinterpret_cast<const char *>( data.data() ), data.size() );
+    } else {
+        contents.assign( static_cast<const char *>( raw->base() ), raw->len() );
+    }
+    JsonValue data = json_loader::from_string( std::move( contents ) );
+    if( !data.test_array() ) {
+        return std::nullopt;
+    }
+    return prepared_quad{ path, modified, std::move( data ) };
+}
+
+std::optional<JsonValue> take_prepared_quad( const tripoint_abs_omt &key )
+{
+    prefetch_state &state = read_ahead();
+    auto it = state.ready.find( key );
+    if( it == state.ready.end() ) {
+        return std::nullopt;
+    }
+    prepared_quad item = std::move( it->second );
+    state.ready.erase( it );
+    std::error_code ec;
+    const bool compressed = world_generator->active_world->has_compression_enabled();
+    if( quad_source( key, compressed ) == item.source &&
+        std::filesystem::last_write_time( item.source, ec ) == item.modified && !ec ) {
+        ++state.stats.hits;
+        return std::move( item.data );
+    }
+    ++state.stats.discarded;
+    return std::nullopt;
+}
+} // namespace
+
+void mapbuffer::cancel_prefetch()
+{
+    if( this == &MAPBUFFER ) {
+        prefetch_state &state = read_ahead();
+        state.stats.discarded += state.ready.size();
+        state.ready.clear();
+        state.queue.clear();
+    }
+}
+
+map_prefetch_stats mapbuffer::prefetch_stats() const
+{
+    if( this != &MAPBUFFER ) {
+        return {};
+    }
+    map_prefetch_stats result = read_ahead().stats;
+    result.pending = static_cast<int>( read_ahead().queue.size() );
+    return result;
+}
+
+void mapbuffer::plan_prefetch( const tripoint_abs_sm &origin, int width, point_rel_sm shift,
+                               int speed_kmh )
+{
+    if( this != &MAPBUFFER ) {
+        return;
+    }
+    if( width < 1 || shift == point_rel_sm::zero ) {
+        cancel_prefetch();
+        return;
+    }
+    const int dx = ( shift.x() > 0 ) - ( shift.x() < 0 );
+    const int dy = ( shift.y() > 0 ) - ( shift.y() < 0 );
+    const int depth = speed_kmh >= 180 ? 14 : speed_kmh >= 120 ? 10 :
+                      speed_kmh >= 60 ? 6 : speed_kmh > 0 ? 4 : 2;
+    prefetch_state &state = read_ahead();
+    state.queue.clear();
+    std::set<tripoint_abs_omt> wanted;
+    const auto add = [&]( int x, int y ) {
+        const tripoint_abs_sm pos = origin + point( x, y );
+        if( submaps.count( pos ) ) {
+            return;
+        }
+        const tripoint_abs_omt key = project_to<coords::omt>( pos );
+        if( wanted.insert( key ).second && !state.ready.count( key ) ) {
+            state.queue.push_back( key );
+            ++state.stats.queued;
+        }
+    };
+    // Visit near strips first and each strip from the middle out. Use the
+    // coordinate library for correct quad boundaries west/south of zero.
+    for( int step = 1; step <= depth; ++step ) {
+        for( int i = 0; i < width; ++i ) {
+            const int side = width / 2 + ( i % 2 ? -( i + 1 ) / 2 : i / 2 );
+            if( dx ) {
+                add( dx * step + ( dx > 0 ? width - 1 : 0 ), dy * step + side );
+            }
+            if( dy ) {
+                add( dx * step + side, dy * step + ( dy > 0 ? width - 1 : 0 ) );
+            }
+        }
+    }
+    for( auto it = state.ready.begin(); it != state.ready.end(); ) {
+        if( !wanted.count( it->first ) ) {
+            it = state.ready.erase( it );
+            ++state.stats.discarded;
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool mapbuffer::prefetch_idle()
+{
+    if( this != &MAPBUFFER || !world_generator || !world_generator->active_world ) {
+        return false;
+    }
+    prefetch_state &state = read_ahead();
+    constexpr size_t max_ready = 16;
+    if( state.queue.empty() || state.ready.size() >= max_ready ) {
+        return false;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const tripoint_abs_omt key = state.queue.front();
+    state.queue.pop_front();
+    ++state.stats.probes;
+    try {
+        if( auto item = prepare_existing_quad( key ) ) {
+            state.ready.emplace( key, std::move( *item ) );
+            ++state.stats.prepared;
+        }
+    } catch( const std::exception & ) {
+        // The demand path owns error reporting and recovery.
+    }
+    state.stats.elapsed_ms += std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - start ).count();
+    return true;
+}
+
 mapbuffer MAPBUFFER;
 
 mapbuffer::mapbuffer() = default;
@@ -69,11 +278,15 @@ mapbuffer::~mapbuffer() = default;
 
 void mapbuffer::clear()
 {
+    if( this == &MAPBUFFER ) {
+        read_ahead() = prefetch_state{};
+    }
     submaps.clear();
 }
 
 void mapbuffer::clear_outside_reality_bubble()
 {
+    cancel_prefetch();
     map &here = get_map();
     auto it = submaps.begin();
     while( it != submaps.end() ) {
@@ -186,6 +399,7 @@ bool mapbuffer::submap_exists_approx( const tripoint_abs_sm &p )
 
 void mapbuffer::save( bool delete_after_save )
 {
+    cancel_prefetch();
     assure_dir_exist( PATH_INFO::world_base_save_path() / "maps" );
 
     int num_saved_submaps = 0;
@@ -391,6 +605,12 @@ submap *mapbuffer::unserialize_submaps( const tripoint_abs_sm &p )
     cata_path quad_path = dirname / file_name;
 
     bool read = [&] {
+        if( this == &MAPBUFFER ) {
+            if( auto data = take_prepared_quad( om_addr ) ) {
+                deserialize( *data );
+                return true;
+            }
+        }
         if( world_generator->active_world->has_compression_enabled() )
         {
             cata_path zzip_name = dirname;

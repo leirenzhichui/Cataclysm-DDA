@@ -92,12 +92,15 @@ class ReportTests(unittest.TestCase):
         self.send("timing", action="drive", total_ms=100, sim_ms=4, monster_ms=3, npc_ms=1,
                   map_ms=6, shifts=2, loads=1, io_ms=40, gen_ms=8, cache_ms=6, vision_ms=4,
                   spawn_ms=3, vehicle_ms=7, ai_ms=9, render_ms=11, rest_ms=2,
-                  io_reads=7, io_hits=180, generations=1, build="MSVC /O2")
+                  io_reads=7, io_hits=180, generations=1, build="MSVC /O2",
+                  prefetch_queued=9, prefetch_probes=8, prefetch_prepared=4,
+                  prefetch_hits=2, prefetch_discarded=1, prefetch_pending=1, prefetch_ms=12.5)
         pages = self.pages()
         body = pages["性能监控"]
         for label in ("驾驶跨界  ·  慢样本", "编译版本  MSVC /O2",
                       "最大分项  子地图读取与解析  40.000 毫秒  ·  40.0%",
                       "驾驶未跨界  ·  1 次", "驾驶跨界  ·  1 次", "跨地图边界  ·  1 次",
+                      "就绪 4  ·  命中 2  ·  丢弃 1", "空闲耗时 12.500 毫秒",
                       "子地图读取 7 次  ·  缓存命中 180 次", "地图生成 1 次",
                       "地图加载与偏移  6.000", "未分类  2.000", "其中世界模拟", "怪物  3.000"):
             self.assertIn(label, body)
@@ -111,6 +114,8 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(second["整次动作最大分项"], "子地图读取与解析")
         self.assertEqual(second["最大分项毫秒"], "40")
         self.assertEqual(second["地图生成次数"], "1")
+        self.assertEqual(second["预读累计命中"], "2")
+        self.assertEqual(second["空闲预读累计毫秒"], "12.5")
         self.assertEqual(second["缓存命中次数"], "180")
         fields = ("模拟阻塞", "地图", "子地图读取与解析", "地图生成", "地图缓存",
                   "大地图视野", "实体加载", "车辆移动", "泡内 AI", "绘制刷新", "未分类")

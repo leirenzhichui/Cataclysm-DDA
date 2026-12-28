@@ -2,8 +2,11 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
+#include <memory>
 #include <numeric>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "avatar.h"
@@ -12,15 +15,18 @@
 #include "cata_catch.h"
 #include "cata_scope_helpers.h"
 #include "coordinates.h"
+#include "level_cache.h"
 #include "map.h"
 #include "map_helpers.h"
 #include "map_scale_constants.h"
+#include "mapbuffer.h"
 #include "offscreen_events.h"
 #include "options_helpers.h"
 #include "overmapbuffer.h"
 #include "player_helpers.h"
 #include "point.h"
 #include "simulation_performance.h"
+#include "submap.h"
 #include "type_id.h"
 #include "units.h"
 #include "vehicle.h"
@@ -174,6 +180,41 @@ void drive_track( avatar &driver, map &here, bool enabled, int kmh )
 }
 } // namespace
 
+TEST_CASE( "directional_prefetch_stays_speculative", "[offscreen][performance]" )
+{
+    on_out_of_scope cleanup( []() {
+        MAPBUFFER.cancel_prefetch();
+    } );
+    MAPBUFFER.cancel_prefetch();
+    const auto before = MAPBUFFER.prefetch_stats();
+    const auto count = std::distance( MAPBUFFER.begin(), MAPBUFFER.end() );
+    const auto overmaps = overmap_buffer.loaded_overmaps().size();
+    const time_point now = calendar::turn;
+    // An isolated even origin and four-submap side give two quads per
+    // two rows, including west of the origin. No corresponding world exists.
+    const tripoint_abs_sm origin( -400000, -400000, 0 );
+    const std::array<int, 5> speeds = { 0, 20, 60, 120, 180 };
+    const std::array<int, 5> depths = { 2, 4, 6, 10, 14 };
+    for( size_t n = 0; n < speeds.size(); ++n ) {
+        CAPTURE( speeds[n] );
+        MAPBUFFER.plan_prefetch( origin, 4, point_rel_sm( -1, 0 ), speeds[n] );
+        CHECK( MAPBUFFER.prefetch_stats().pending == depths[n] );
+    }
+    // Turning replaces the old queue. An idle slice may inspect one quad
+    // but must not deserialize, materialize a submap or touch the clock.
+    MAPBUFFER.plan_prefetch( origin, 4, point_rel_sm( 1, 0 ), 0 );
+    CHECK( MAPBUFFER.prefetch_stats().pending == 2 );
+    REQUIRE( MAPBUFFER.prefetch_idle() );
+    CHECK( MAPBUFFER.prefetch_stats().pending == 1 );
+    CHECK( MAPBUFFER.prefetch_stats().probes == before.probes + 1 );
+    CHECK( MAPBUFFER.prefetch_stats().prepared == before.prepared );
+    MAPBUFFER.cancel_prefetch();
+    CHECK_FALSE( MAPBUFFER.prefetch_idle() );
+    CHECK( calendar::turn == now );
+    CHECK( std::distance( MAPBUFFER.begin(), MAPBUFFER.end() ) == count );
+    CHECK( overmap_buffer.loaded_overmaps().size() == overmaps );
+}
+
 TEST_CASE( "nested_action_timings_account_for_each_interval_once", "[offscreen][performance][nogame]" )
 {
     using namespace simulation_performance;
@@ -265,4 +306,116 @@ TEST_CASE( "offscreen_travel_performance", "[.][travel_perf]" )
     }
     clear_map();
     clear_avatar();
+}
+
+TEST_CASE( "directional_prefetch_consumes_saved_terrain_on_demand", "[offscreen][performance]" )
+{
+    mapbuffer writer;
+    const tripoint_abs_sm target( -64, -64, 0 );
+    const ter_id pavement( "t_pavement" );
+    for( int x = 0; x < 2; ++x ) {
+        for( int y = 0; y < 2; ++y ) {
+            auto sm = std::make_unique<submap>();
+            sm->set_all_ter( pavement );
+            REQUIRE( writer.add_submap( target + point( x, y ), sm ) );
+        }
+    }
+    writer.save( true );
+    on_out_of_scope cleanup( []() {
+        MAPBUFFER.cancel_prefetch();
+        MAPBUFFER.clear_outside_reality_bubble();
+    } );
+    MAPBUFFER.cancel_prefetch();
+    const auto before = MAPBUFFER.prefetch_stats();
+    const auto size = std::distance( MAPBUFFER.begin(), MAPBUFFER.end() );
+    MAPBUFFER.plan_prefetch( target - point( 2, 0 ), 2, point_rel_sm::east, 0 );
+    REQUIRE( MAPBUFFER.prefetch_idle() );
+    REQUIRE( MAPBUFFER.prefetch_stats().prepared == before.prepared + 1 );
+    CHECK( std::distance( MAPBUFFER.begin(), MAPBUFFER.end() ) == size );
+    CHECK( MAPBUFFER.prefetch_stats().hits == before.hits );
+    const submap *loaded = MAPBUFFER.lookup_submap( target );
+    REQUIRE( loaded != nullptr );
+    CHECK( loaded->get_ter( point_sm_ms::zero ) == pavement );
+    CHECK( MAPBUFFER.prefetch_stats().hits == before.hits + 1 );
+}
+
+TEST_CASE( "travel_visibility_matches_per_tile_light", "[offscreen][performance]" )
+{
+    clear_map();
+    clear_avatar();
+    map &here = get_map();
+    avatar &u = get_avatar();
+    u.setpos( here, tripoint_bub_ms( HALF_MAPSIZE_X, HALF_MAPSIZE_Y, 0 ) );
+    build_test_map( ter_id( "t_pavement" ) );
+    for( int y = 1; y < MAPSIZE_Y - 1; ++y ) {
+        here.ter_set( tripoint_bub_ms( HALF_MAPSIZE_X + 3, y, 0 ), ter_id( "t_wall" ) );
+    }
+    for( int z : { -1, 0, 1 } ) {
+        CAPTURE( z );
+        here.invalidate_map_cache( z );
+        here.build_map_cache( z );
+        here.invalidate_visibility_cache();
+        here.update_visibility_cache( z );
+        const level_cache &level = here.get_cache_ref( z );
+        const auto &variables = here.get_visibility_variables_cache();
+        int differences = 0;
+        for( int x = 0; x < MAPSIZE_X; ++x ) {
+            for( int y = 0; y < MAPSIZE_Y; ++y ) {
+                const tripoint_bub_ms pos( x, y, z );
+                differences += level.visibility_cache[x][y] != here.apparent_light_at( pos, variables );
+            }
+        }
+        CHECK( differences == 0 );
+    }
+    clear_map();
+}
+
+TEST_CASE( "uniform_travel_caches_match_materialized_tiles", "[offscreen][performance]" )
+{
+    clear_map();
+    map &here = get_map();
+    const tripoint_abs_sm pos = here.get_abs_sub() + point( 2, 2 );
+    submap *ground = MAPBUFFER.lookup_submap( pos );
+    submap *above = MAPBUFFER.lookup_submap( pos + tripoint( 0, 0, 1 ) );
+    REQUIRE( ground );
+    REQUIRE( above );
+    submap floor;
+    submap sky;
+    floor.set_all_ter( ter_id( "t_floor" ), true );
+    sky.set_all_ter( ter_id( "t_open_air" ), true );
+    std::swap( *ground, floor );
+    std::swap( *above, sky );
+    on_out_of_scope restore( [&]() {
+        std::swap( *ground, floor );
+        std::swap( *above, sky );
+        here.invalidate_map_cache( 0 );
+        here.invalidate_map_cache( 1 );
+    } );
+    REQUIRE( ground->is_uniform() );
+    REQUIRE( above->is_uniform() );
+    const auto snapshot = [&]() {
+        here.invalidate_map_cache( 0 );
+        here.invalidate_map_cache( 1 );
+        here.build_map_cache( 0 );
+        std::vector<float> values;
+        for( int z : { -1, 0, 1 } ) {
+            const level_cache &level = here.get_cache_ref( z );
+            values.push_back( level.no_floor_gaps );
+            // Include the indoor halo in the neighboring submaps.
+            for( int x = 2 * SEEX - 1; x <= 3 * SEEX; ++x ) {
+                for( int y = 2 * SEEY - 1; y <= 3 * SEEY; ++y ) {
+                    values.push_back( level.outside_cache[x][y] );
+                    values.push_back( level.floor_cache[x][y] );
+                    values.push_back( level.vision_transparency_cache[x][y] );
+                    values.push_back( level.lm[x][y].max() );
+                }
+            }
+        }
+        return values;
+    };
+    const auto uniform = snapshot();
+    ground->ensure_nonuniform();
+    above->ensure_nonuniform();
+    const auto expanded = snapshot();
+    CHECK( std::equal( uniform.begin(), uniform.end(), expanded.begin(), expanded.end() ) );
 }

@@ -6,6 +6,7 @@
 #include "animal_region.h"
 #include "automation_telemetry.h"
 #include "json.h"
+#include "mapbuffer.h"
 
 namespace simulation_performance
 {
@@ -108,6 +109,16 @@ result sample::finish()
         automation::telemetry::emit( "timing", "主线程性能采样", [&]( JsonOut &out ) {
             out.member( "action", action );
             out.member( "build", build_mode() );
+            // Idle work occurs between samples. Report cumulative counters
+            // separately, never charge its time to the following action.
+            const map_prefetch_stats ahead = MAPBUFFER.prefetch_stats();
+            out.member( "prefetch_queued", ahead.queued );
+            out.member( "prefetch_probes", ahead.probes );
+            out.member( "prefetch_prepared", ahead.prepared );
+            out.member( "prefetch_hits", ahead.hits );
+            out.member( "prefetch_discarded", ahead.discarded );
+            out.member( "prefetch_pending", ahead.pending );
+            out.member( "prefetch_ms", ahead.elapsed_ms );
             out.member( "io_ms", stats.io_ms );
             out.member( "gen_ms", stats.gen_ms );
             out.member( "cache_ms", stats.cache_ms );

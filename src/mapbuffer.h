@@ -2,6 +2,7 @@
 #ifndef CATA_SRC_MAPBUFFER_H
 #define CATA_SRC_MAPBUFFER_H
 
+#include <cstdint>
 #include <list>
 #include <map>
 #include <memory>
@@ -11,6 +12,16 @@
 class JsonArray;
 class cata_path;
 class submap;
+
+struct map_prefetch_stats {
+    std::int64_t queued = 0;
+    std::int64_t probes = 0;
+    std::int64_t prepared = 0;
+    std::int64_t hits = 0;
+    std::int64_t discarded = 0;
+    int pending = 0;
+    double elapsed_ms = 0;
+};
 
 /**
  * Store, buffer, save and load the entire world map.
@@ -36,6 +47,13 @@ class mapbuffer
          * consumption; it's probably not sane to use in general gameplay.
          */
         void clear_outside_reality_bubble();
+
+        // Only the world MAPBUFFER prefetches. No speculative entities or terrain.
+        void plan_prefetch( const tripoint_abs_sm &origin, int width, point_rel_sm shift,
+                            int speed_kmh );
+        bool prefetch_idle();
+        map_prefetch_stats prefetch_stats() const;
+        void cancel_prefetch();
 
         /** Add a new submap to the buffer.
          *

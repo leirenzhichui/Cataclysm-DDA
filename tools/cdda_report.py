@@ -43,6 +43,11 @@ DETAIL_TIMES = {"io_ms": "子地图读取与解析", "gen_ms": "地图生成", "
 # These phases partition the action. The SIM_TIMES breakdown is nested in sim_ms.
 ACTION_TIMES = {"sim_ms": "世界模拟", "map_ms": "地图加载与偏移", **DETAIL_TIMES}
 ACTION_COUNTS = {"io_reads": "子地图读取次数", "io_hits": "缓存命中次数", "generations": "地图生成次数"}
+PREFETCH_COUNTS = {
+    "prefetch_queued": "预读累计入队", "prefetch_probes": "预读累计探测",
+    "prefetch_prepared": "预读累计就绪", "prefetch_hits": "预读累计命中",
+    "prefetch_discarded": "预读累计丢弃", "prefetch_pending": "预读待处理",
+}
 TIMING_FIELDS = {
     "action": "场景编号", "total_ms": "总耗时毫秒", "sim_ms": "模拟阻塞毫秒", "map_ms": "地图毫秒",
     **{key: label + "毫秒" for key, label in SIM_TIMES.items()},
@@ -52,6 +57,7 @@ TIMING_FIELDS = {
     "activity": "场景", "slow": "慢样本", "dominant": "最耗时模拟分项",
     "build": "编译版本", "bottleneck": "整次动作最大分项", "bottleneck_ms": "最大分项毫秒",
     **{key: label + "毫秒" for key, label in DETAIL_TIMES.items()}, **ACTION_COUNTS,
+    **PREFETCH_COUNTS, "prefetch_ms": "空闲预读累计毫秒",
 }
 PHASE = {"background": "后台", "catch_up": "补算", "register": "登记", "resume": "载入"}
 HISTORY_FIELDS = {
@@ -199,10 +205,10 @@ class _Timings:
         # Unknown actions still count, but cannot create unbounded categories.
         activity = ACTIVITIES.get(row["action"], "其他")
         total, sim = row["total_ms"], row["sim_ms"]
-        for key in ("total_ms", *ACTION_TIMES, *SIM_TIMES):
+        for key in ("total_ms", "prefetch_ms", *ACTION_TIMES, *SIM_TIMES):
             if key in row and (not isfinite(row[key]) or row[key] < 0):
                 raise ValueError("无效的耗时")
-        for key in ("shifts", "loads", *ACTION_COUNTS):
+        for key in ("shifts", "loads", *ACTION_COUNTS, *PREFETCH_COUNTS):
             if key in row and (type(row[key]) is not int or row[key] < 0):
                 raise ValueError("无效的工作量")
         slow = sim >= 16 or total >= 100
@@ -292,6 +298,11 @@ class _Timings:
                       f"地块月步 {row.get('steps', '—')}  ·  区域记录 {row.get('records', '—')}",
                       f"抽象地块 {row.get('remote', '—')}  ·  远程暂缓 {row.get('pending', '—')}",
                       f"短期记忆待移交 {row.get('departures', '—')} 块"]
+            if "prefetch_ms" in row:
+                lines += ["空闲预读  ·  本次地图会话累计，另计耗时",
+                          f"入队 {row.get('prefetch_queued', '—')}  ·  探测 {row.get('prefetch_probes', '—')}  ·  待处理 {row.get('prefetch_pending', '—')}",
+                          f"就绪 {row.get('prefetch_prepared', '—')}  ·  命中 {row.get('prefetch_hits', '—')}  ·  丢弃 {row.get('prefetch_discarded', '—')}",
+                          f"空闲耗时 {row['prefetch_ms']:.3f} 毫秒"]
         lines.append("场景统计  ·  每组最近 100 次，平均 / P95 / 峰值")
         for label, samples in self.groups.items():
             lines += [f"{label}  ·  {len(samples)} 次",

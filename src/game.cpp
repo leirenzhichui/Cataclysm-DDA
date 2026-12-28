@@ -2628,7 +2628,11 @@ bool game::handle_mouseview( input_context &ctxt, std::string &action )
         return false;
     }
 
-    // Mouse movement or un-handled key
+    // Only spend an otherwise unused input timeout. Timed turns must not
+    // wait for speculative disk I/O.
+    if( uquit != QUIT_WATCH && get_option<float>( "TURN_DURATION" ) <= 0.0f ) {
+        MAPBUFFER.prefetch_idle();
+    }
     return true;
 }
 
@@ -13261,6 +13265,14 @@ point_rel_sm game::update_map( int &x, int &y, bool z_level_changed )
     // Update what parts of the world map we can see
     update_overmap_seen();
 
+    int speed_kmh = 0;
+    if( u.in_vehicle ) {
+        if( const optional_vpart_position vp = here.veh_at( u.pos_bub() ) ) {
+            // Vehicle velocity is in hundredths of a mile per hour.
+            speed_kmh = static_cast<int>( std::round( std::abs( vp->vehicle().velocity ) * 0.01609344 ) );
+        }
+    }
+    MAPBUFFER.plan_prefetch( here.get_abs_sub(), here.getmapsize(), shift, speed_kmh );
     return shift;
 }
 
