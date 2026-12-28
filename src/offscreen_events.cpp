@@ -1,5 +1,6 @@
 #include "offscreen_events.h"
 #include "animal_habitat.h"
+#include "animal_population.h"
 #include "offscreen_history.h"
 #include "offscreen_settlement.h"
 
@@ -34,6 +35,9 @@ const std::string death_key = "__offscreen_death_turn";
 
 void record_death( Creature &who, time_point when )
 {
+    if( const monster *mon = who.as_monster() ) {
+        animal_population::loss( *mon, when );
+    }
     who.set_value( death_key, std::to_string( to_turn<int>( when ) ) );
 }
 
@@ -69,6 +73,7 @@ void clear()
     history::clear();
     settlement::clear();
     animal_habitat::clear();
+    animal_population::clear();
 }
 
 std::string identity( monster &mon )
@@ -195,6 +200,7 @@ void save( JsonOut &out )
     history::save( out );
     settlement::save( out );
     animal_habitat::save( out );
+    animal_population::save( out );
     out.member( "clocks" );
     out.start_array();
     for( const auto &[pos, c] : world.clocks ) {
@@ -245,6 +251,9 @@ void load( const JsonObject &obj )
     settlement::load( obj );
     if( obj.has_array( "animal_ranges" ) ) {
         animal_habitat::load( obj );
+    }
+    if( obj.has_array( "wildlife_sites" ) ) {
+        animal_population::load( obj );
     }
     world.serial = obj.get_int( "serial" );
     world.paused_at = obj.get_int( "paused" );

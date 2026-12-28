@@ -12,6 +12,7 @@
 
 #include "animal_needs.h"
 #include "animal_habitat.h"
+#include "animal_population.h"
 #include "automation_telemetry.h"
 #include "automation_watch.h"
 #include "bodypart.h"
@@ -2076,6 +2077,7 @@ void overmapbuffer::track_offscreen_fire( const tripoint_abs_sm &pos, const subm
 
 void overmapbuffer::resume_submap( const tripoint_abs_sm &pos, submap &sm )
 {
+    animal_population::resumed( pos );
     point_abs_om region;
     tripoint_om_sm key;
     std::tie( region, key ) = project_remain<coords::om>( pos );
@@ -2253,6 +2255,9 @@ void overmapbuffer::process_offscreen( const tripoint_abs_ms &player )
         if( sm && ignite( *sm, offset( to ), to, left ) ) {
             track_offscreen( pos );
         }
+    }
+    if( enabled ) {
+        animal_population::background( player );
     }
     if( automation::telemetry::recording() ) {
         const auto elapsed = std::chrono::steady_clock::now() - started;

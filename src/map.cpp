@@ -1,5 +1,6 @@
 #include "map.h"
 #include "animal_habitat.h"
+#include "animal_population.h"
 
 #include <algorithm>
 #include <array>
@@ -9007,6 +9008,9 @@ void map::spawn_monsters_submap( const tripoint_rel_sm &gp, bool ignore_sight, b
 
 void map::spawn_monsters( bool ignore_sight, bool spawn_nonlocal )
 {
+    if( this == &reality_bubble() ) {
+        animal_population::revisit();
+    }
     const int zmin = zlevels ? -OVERMAP_DEPTH : abs_sub.z();
     const int zmax = zlevels ? OVERMAP_HEIGHT : abs_sub.z();
     tripoint_rel_sm gp;

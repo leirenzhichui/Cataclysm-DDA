@@ -1,5 +1,7 @@
 #include "monster.h"
 #include "animal_needs.h"
+#include "animal_population.h"
+#include "offscreen_events.h"
 
 #include <algorithm>
 #include <cmath>
@@ -3010,6 +3012,7 @@ void monster::die( map *here, Creature *nkiller )
     if( nkiller && nkiller->as_monster() && is_adjacent( nkiller, true ) ) {
         animal_needs::kill( *nkiller->as_monster(), *this, calendar::turn );
     }
+    animal_population::loss( *this, offscreen::death_time( *this ) );
     automation::tracking::death( *this );
     set_killer( nkiller );
     if( get_killer() != nullptr ) {

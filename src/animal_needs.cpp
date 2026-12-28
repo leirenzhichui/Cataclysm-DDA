@@ -1,5 +1,6 @@
 #include "animal_needs.h"
 #include "animal_habitat.h"
+#include "animal_population.h"
 
 #include <algorithm>
 #include <array>
@@ -436,9 +437,15 @@ void remains( const monster &mon, item &corpse )
     }
 }
 
+bool free_wildlife( const monster &mon )
+{
+    return managed( mon ) && wild( mon );
+}
+
 void arrive( monster &mon )
 {
     if( managed( mon ) ) {
+        animal_population::observe( mon );
         mon.set_value( stamp, to_turn<int>( calendar::turn ) );
     }
 }

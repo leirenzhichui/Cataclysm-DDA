@@ -30,6 +30,7 @@ struct totals {
 };
 totals history( const monster &mon );
 int natural_meals( const monster &mon );
+bool free_wildlife( const monster &mon );
 bool managed( const monster &mon );
 bool hunting( const monster &hunter, const monster &prey );
 bool potential_prey( const monster &hunter, const monster &prey );
