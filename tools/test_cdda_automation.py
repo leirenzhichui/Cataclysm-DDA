@@ -313,7 +313,7 @@ class LocalController(unittest.TestCase):
     def test_fixture_requires_active_case(self):
         state = self.send("events")
         self.assertEqual(self.send("teleport", position=[0, 0, 0], session=state["session"])["status"], "wrong_context")
-        for mode in ("fire", "gunfire", "duel", "monsters", "home", "survival", "resupply", "settlement", "pasture", "feed", "hunt", "fasting", "wild", "penned", "migration", "colony", "predator"):
+        for mode in ("fire", "gunfire", "duel", "monsters", "home", "survival", "resupply", "settlement", "pasture", "feed", "hunt", "fasting", "wild", "penned", "migration", "colony", "predator", "spread", "immigrate", "reseed"):
             reply = self.send("encounter", mode=mode, session=state["session"])
             self.assertEqual(reply["status"], "wrong_context")
         for mode in ("portal", "fungal", "clear"):

@@ -31,7 +31,7 @@ class SurvivalDisplayTests(unittest.TestCase):
         self.assertIn("越冬 45 份", info)
         target.update(migrations=3, births=1, small_prey=15)
         info = target_lines(target, True)[1]
-        self.assertIn("迁徙 3 次 · 产仔 1 只", info)
+        self.assertIn("缺粮迁徙 3 次 · 产仔 1 只", info)
         self.assertIn("小型猎物 15 份", info)
 
 

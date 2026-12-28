@@ -828,7 +828,8 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
               mode != "home" && mode != "survival" && mode != "resupply" &&
               mode != "settlement" && mode != "pasture" && mode != "hunt" &&
               mode != "feed" && mode != "fasting" && mode != "wild" && mode != "penned" &&
-              mode != "migration" && mode != "colony" && mode != "predator" ) || get_avatar().posz() != 0 ) {
+              mode != "migration" && mode != "colony" && mode != "predator" &&
+              mode != "spread" && mode != "immigrate" && mode != "reseed" ) || get_avatar().posz() != 0 ) {
             respond( id, paused ? "paused" : "wrong_context", &ctxt );
             return nullptr;
         }
@@ -836,6 +837,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         const bool duel = mode == "duel";
         const bool monsters = mode == "monsters";
         const bool hunt = mode == "hunt";
+        const bool recovery = mode == "spread" || mode == "immigrate" || mode == "reseed";
         const bool crossing = mode == "migration";
         const bool colony = mode == "colony";
         const bool wild = mode == "wild" || crossing || colony || mode == "predator";
@@ -850,7 +852,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         map &here = get_map();
         const auto center = get_avatar().pos_abs();
         const auto free_ground = [&]( const tripoint_abs_ms &pos ) {
-            if( !here.inbounds( pos ) || !get_avatar().sees( here, here.get_bub( pos ) ) ||
+            if( !here.inbounds( pos ) || ( !recovery && !get_avatar().sees( here, here.get_bub( pos ) ) ) ||
                 get_creature_tracker().creature_at<Creature>( pos ) ) {
                 return false;
             }
@@ -865,6 +867,85 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             return t == "t_grass" || t == "t_grass_long" || t == "t_dirt" || t == "t_grass_dead";
         };
         tripoint_abs_ms site = center;
+        if( recovery ) {
+            // Use only unoccupied ground and kill only the two animals just
+            // placed by this isolated case. Leave the real corpses in the map.
+            const int count = mode == "spread" ? 3 : mode == "immigrate" ? 2 : 0;
+            const int offset = mode == "immigrate" ? 2 * SEEX : SEEX;
+            std::set<tripoint_abs_sm> busy;
+            for( const monster &mon : g->all_monsters() ) {
+                busy.insert( mon.pos_abs_sm() );
+            }
+            for( int dy = -45; dy <= 45 && site == center; ++dy ) {
+                for( int dx = -37; dx <= 23; ++dx ) {
+                    const auto pos = center + point( dx, dy );
+                    const auto key = project_to<coords::sm>( pos );
+                    const auto p = project_remain<coords::sm>( pos.xy() ).remainder;
+                    if( p.x() != 4 || p.y() != 5 || busy.count( key ) ||
+                        std::max( std::abs( dx ), std::abs( dy ) ) < 24 ) {
+                        continue;
+                    }
+                    const int end = count ? offset + count - 1 : 1;
+                    bool clear = true;
+                    for( int i = 0; clear && i <= end; ++i ) {
+                        const auto at = pos + point( i, 0 );
+                        const auto k = project_to<coords::sm>( at );
+                        if( busy.count( k ) || !free_ground( at ) ) {
+                            clear = false;
+                        } else if( i == 0 || i == offset ) {
+                            clear = animal_habitat::suitable_site( at, *MAPBUFFER.lookup_submap( k ) );
+                        }
+                    }
+                    if( clear ) {
+                        site = pos;
+                        break;
+                    }
+                }
+            }
+            std::vector<monster *> placed;
+            std::vector<std::string> ids;
+            const auto source = site + point( offset, 0 );
+            if( site != center ) {
+                for( int i = 0; i < 2 + count; ++i ) {
+                    const auto at = i < 2 ? site + point( i, 0 ) : source + point( i - 2, 0 );
+                    monster *mon = g->place_critter_at( mtype_id( i >= 2 && mode == "immigrate" ?
+                                   "mon_squirrel" : "mon_wild_rabbit" ), here.get_bub( at ) );
+                    if( !mon ) {
+                        break;
+                    }
+                    placed.push_back( mon );
+                    ids.push_back( offscreen::identity( *mon ) );
+                }
+            }
+            if( static_cast<int>( placed.size() ) != 2 + count ) {
+                for( monster *mon : placed ) {
+                    g->remove_zombie( *mon );
+                }
+                respond( id, "unavailable", &ctxt );
+                return nullptr;
+            }
+            for( monster *mon : placed ) {
+                animal_needs::arrive( *mon );
+            }
+            for( int i = 0; i < 2; ++i ) {
+                placed[i]->set_hp( 0 );
+                placed[i]->die( &here, nullptr );
+            }
+            g->cleanup_dead();
+            g->invalidate_main_ui_adaptor();
+            record( "command", "encounter:" + mode + ":" + site.to_string(), "ok", ++serial );
+            std::ostringstream data;
+            JsonOut out( data );
+            out.start_object();
+            out.member( "status", "ok" );
+            out.member( "target", site );
+            out.member( "source", source );
+            out.member( "donors", count );
+            out.member( "ids", ids );
+            out.end_object();
+            server::reply( id, data.str() );
+            return nullptr;
+        }
         for( int r = 5; r <= 22 && site == center; ++r ) {
             for( int dy : { r, -r } ) {
                 for( int n = 0; n <= 24; ++n ) {

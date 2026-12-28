@@ -78,7 +78,7 @@ def target_lines(target, connected):
             if "wild_meals" in t:
                 detail += f" · 野采 {t['wild_meals']} 次"
                 if "migrations" in t:
-                    detail += f" · 迁徙 {t['migrations']} 次 · 产仔 {t.get('births', 0)} 只"
+                    detail += f" · 缺粮迁徙 {t['migrations']} 次 · 产仔 {t.get('births', 0)} 只"
                     if t.get("small_prey"):
                         detail += f" · 小型猎物 {t['small_prey']} 份"
                 if t.get("forage_limit") or t.get("regrowing") or t.get("regrown"):
@@ -273,6 +273,9 @@ def describe(label):
                 "wild": "在开放草地放置野兔",
                 "migration": "设置无草通道，观察野兔跨区寻找草场",
                 "colony": "在同一片草地放置两只成年野兔",
+                "spread": "让测试样地两只野兔死亡，在邻区布置三只成年野兔",
+                "immigrate": "让测试样地两只野兔死亡，在隔区布置两只松鼠",
+                "reseed": "让测试样地两只野兔死亡，不额外布置迁入来源",
                 "predator": "放置一只自由觅食的野狼",
                 "penned": "围栏内放置无食物的野兔",
                 "settlement": "布置两名幸存者、待净化的水、药片和封窗材料",

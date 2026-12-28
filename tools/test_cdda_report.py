@@ -70,6 +70,14 @@ class ReportTests(unittest.TestCase):
         self.assertIn("通过 4 项", self.pages()["测试报告"])
         self.assertIn("缺粮迁徙 2 次  ·  出生 1 只  ·  长成 1 只", self.pages()["后台模拟"])
 
+    def test_repopulation_sources(self):
+        self.send("start", "恢复", checks=["animal_spread=1", "animal_arrival=1", "animal_restock=2"])
+        for effect in ("animal_spread", "animal_arrival", "animal_restock", "animal_restock"):
+            self.send("linked", "恢复", effect=effect, occurred=self.turn)
+        self.send("end")
+        self.assertIn("通过 3 项", self.pages()["测试报告"])
+        self.assertIn("自然扩散 1 只  ·  区域迁入 1 只  ·  随机补充 2 只", self.pages()["后台模拟"])
+
     def test_settlement_costs(self):
         self.send("start", "据点", checks=["founded=1", "water_made=4", "boarded=1", "raid=1",
                                          "population=1", "abandoned=1", "camp_kcal=690"])

@@ -44,6 +44,7 @@ LINKED = {"npc_conflicts": "幸存者接敌", "monster_conflicts": "怪物接敌
           "supply_trips": "补给迁徙", "resettling": "迁徙步数", "supply_arrivals": "抵达补给点",
           "animal_hungry": "开始觅食", "animal_fed": "投喂或采食", "grazed": "吃草",
           "animal_food": "取食份数", "scavenged": "啃食残骸", "hunted": "捕食成功",
+          "animal_spread": "自然扩散", "animal_arrival": "区域迁入", "animal_restock": "随机补充",
           "animal_migration": "缺粮迁徙", "animal_birth": "产仔", "animal_mature": "长成",
           "small_prey": "小型猎物采样", "animal_starved": "动物饿死",
           "founded": "建立据点", "population": "驻留变更", "abandoned": "据点空置",
@@ -469,6 +470,9 @@ class _Case:
             history += ("迁居 {departures} 次  ·  移动 {migrating} 步  ·  迁入 {arrivals} 次"
                         "  ·  受阻 {migration_blocked} 次\n"
                         "实际带走食品 {collected} 件  ·  搜寻未得 {empty_search} 次\n").format(**self.values)
+        if any(self.values[k] for k in ("animal_spread", "animal_arrival", "animal_restock")):
+            history += ("自然扩散 {animal_spread} 只  ·  区域迁入 {animal_arrival} 只"
+                        "  ·  随机补充 {animal_restock} 只\n").format(**self.values)
         if any(self.values[k] for k in ("animal_migration", "animal_birth", "animal_mature")):
             history += ("缺粮迁徙 {animal_migration} 次  ·  出生 {animal_birth} 只"
                         "  ·  长成 {animal_mature} 只\n").format(**self.values)
