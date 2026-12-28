@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "animal_population.h"
 #include "avatar.h"
 #include "calendar.h"
 #include "cata_catch.h"
@@ -97,10 +98,21 @@ TEST_CASE( "offscreen_archive_scale", "[.][offscreen_scale]" )
         hist::load( v.get_object() );
     };
     const std::string original = dump();
+    // This benchmark owns exactly eight scheduled regions. Don't import
+    // vacant wildlife sites from an earlier world into its 20-year jump.
+    std::ostringstream wildlife;
+    JsonOut writer( wildlife );
+    writer.start_object();
+    animal_population::save( writer );
+    writer.end_object();
     on_out_of_scope reset( [&]() {
         load( original );
+        animal_population::clear();
+        const JsonValue saved = json_loader::from_string( wildlife.str() );
+        animal_population::load( saved.get_object() );
     } );
     clear_map();
+    animal_population::clear();
     avatar &u = get_avatar();
     u.setpos( get_map(), tripoint_bub_ms( MAPSIZE * SEEX / 2, MAPSIZE * SEEY / 2, 0 ), false );
     const auto a = u.pos_bub();

@@ -8,6 +8,7 @@
 #include "activity_actor_definitions.h"
 #include "animal_needs.h"
 #include "animal_habitat.h"
+#include "animal_population.h"
 #include "avatar.h"
 #include "basecamp.h"
 #include "faction.h"
@@ -552,6 +553,112 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
         CHECK( wild.is_dead() );
         CHECK( offscreen::death_time( wild ) == began + 4_days );
         CHECK( animal_needs::natural_meals( wild ) == 0 );
+    }
+    SECTION( "empty habitat recovery preserves provenance and respects isolation" ) {
+        const auto next = pos + point::east;
+        const auto far = next + point::east;
+        const std::set<tripoint_abs_sm> region{ pos, next, far };
+        submap &east = remote_ground( next );
+        submap &other = remote_ground( far );
+        restore_on_out_of_scope restore_east( std::move( east ) );
+        restore_on_out_of_scope restore_far( std::move( other ) );
+        east = submap();
+        other = submap();
+        const auto first = project_to<coords::omt>( pos );
+        const auto second = project_to<coords::omt>( far );
+        const auto old1 = overmap_buffer.ter( first );
+        const auto old2 = overmap_buffer.ter( second );
+        on_out_of_scope restore_tile( [&]() {
+            overmap_buffer.ter_set( first, old1 );
+            overmap_buffer.ter_set( second, old2 );
+        } );
+        overmap_buffer.ter_set( first, oter_str_id( "field" ).id() );
+        overmap_buffer.ter_set( second, oter_str_id( "field" ).id() );
+        for( submap *ground : { &sm, &east, &other } ) {
+            ground->set_all_ter( grass.id() );
+        }
+        monster &dead = place( "mon_wild_rabbit", 0 );
+        const std::string previous = offscreen::identity( dead );
+        dead.set_hp( 0 );
+        offscreen::record_death( dead, began );
+        const auto residents = [&]( const tripoint_abs_sm &where ) {
+            std::set<std::string> result;
+            for( auto &entry : om.monster_map ) {
+                monster &m = entry.second;
+                if( !m.is_dead() && m.pos_abs_sm() == where ) {
+                    result.insert( offscreen::identity( m ) );
+                }
+            }
+            return result;
+        };
+        const auto setup = [&]( int offset, int num ) {
+            for( int i = 0; i < num; ++i ) {
+                monster &mon = place( "mon_squirrel", offset * SEEX + i );
+                animal_needs::arrive( mon );
+            }
+        };
+        const auto resolve = [&]( time_duration elapsed ) {
+            calendar::turn += elapsed;
+            // This unit test isolates the region pass after all three clocks
+            // are synchronized. The live fixtures use the full meal scheduler.
+            for( auto &entry : om.offscreen_updates ) {
+                entry.second = calendar::turn;
+            }
+            animal_population::regional( region );
+        };
+        REQUIRE( residents( pos ).empty() );
+        SECTION( "nearby surplus disperses without hunger" ) {
+            setup( 1, 3 );
+            const auto before = residents( next );
+            REQUIRE( before.size() == 3 );
+            resolve( 13_days );
+            CHECK( residents( pos ).empty() );
+            resolve( 1_days );
+            REQUIRE( residents( pos ).size() == 1 );
+            CHECK( before.count( *residents( pos ).begin() ) == 1 );
+            CHECK( residents( next ).size() == 2 );
+            CHECK( om.monster_map.size() == 4 );
+            resolve( 0_seconds );
+            CHECK( residents( next ).size() == 2 );
+        }
+        SECTION( "regional transfers require a connected route and keep the original id" ) {
+            setup( 2, 2 );
+            const auto before = residents( far );
+            east.set_all_ter( solid.id() );
+            resolve( 84_days );
+            CHECK( residents( pos ).empty() );
+            CHECK( residents( far ) == before );
+            east.set_all_ter( grass.id() );
+            resolve( 7300_days );
+            REQUIRE( residents( pos ).size() == 1 );
+            CHECK( before.count( *residents( pos ).begin() ) == 1 );
+            CHECK( residents( far ).size() == 1 );
+        }
+        SECTION( "new wildlife after isolation never restores the dead individual" ) {
+            resolve( 89_days );
+            CHECK( residents( pos ).empty() );
+            std::stringstream saved;
+            JsonOut writer( saved );
+            offscreen::save( writer );
+            offscreen::load( json_loader::from_string( saved.str() ).get_object() );
+            resolve( 7300_days );
+            const auto after = residents( pos );
+            REQUIRE( after.size() == 1 );
+            CHECK( !after.count( previous ) );
+            CHECK( dead.is_dead() );
+            resolve( 0_seconds );
+            resolve( 365_days );
+            CHECK( residents( pos ) == after );
+        }
+        SECTION( "closed ground and the feature switch prohibit introductions" ) {
+            sm.set_all_ter( solid.id() );
+            resolve( 7300_days );
+            CHECK( residents( pos ).empty() );
+            sm.set_all_ter( grass.id() );
+            override_option off( "OFFSCREEN_ANIMAL_NEEDS", "false" );
+            resolve( 730_days );
+            CHECK( residents( pos ).empty() );
+        }
     }
     SECTION( "hungering animals cross once on foot and keep their identity" ) {
         const auto dest = pos + point::east;
