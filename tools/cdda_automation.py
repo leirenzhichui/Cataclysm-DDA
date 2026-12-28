@@ -75,6 +75,8 @@ def main():
     teleport = sub.add_parser("teleport", help="限测试中，传送至绝对大地图格并核对实际落点")
     teleport.add_argument("position", type=int, nargs=3, metavar=("X", "Y", "Z"))
     teleport.add_argument("--timeout", type=float, default=180)
+    ecology = sub.add_parser("ecology", help="仅限测试案例，固定样区、布置种群或复查生态统计")
+    ecology.add_argument("mode", choices=("start", "sample", "populate", "hunt", "ignite", "invade"))
     encounter = sub.add_parser("encounter", help="仅限测试副本，布置交战、火场或迁居搜刮场景")
     encounter.add_argument("mode", choices=("gunfire", "fire", "duel", "monsters", "home", "survival", "resupply", "settlement", "pasture", "feed", "hunt", "fasting", "wild", "penned", "migration", "colony", "predator", "spread", "immigrate", "reseed"))
     wildfire = sub.add_parser("wildfire", help="测试用例内选择草地、点火或扑灭单格明火")
@@ -101,7 +103,7 @@ def main():
         if args["action"] == "wildfire":
             if len(args["position"]) != (0 if args["mode"] == "inspect" else 3):
                 parser.error("inspect 无需坐标，点火和扑灭需要三个绝对坐标")
-        if args["action"] in ("wildfire", "hazard", "encounter", "teleport"):
+        if args["action"] in ("wildfire", "hazard", "encounter", "ecology", "teleport"):
             args["session"] = request(args["port"], "events")["session"]
         if args["action"] == "debug":
             state = request(args["port"], "events")

@@ -26,6 +26,19 @@ class ReportTests(unittest.TestCase):
     def pages(self):
         return self.rec.update(self.reply)
 
+    def test_census_exports_only_observed_populations(self):
+        self.send("start", "离场", checks=[])
+        data = dict(center=[4, 7, 0], stock=34, species=[dict(name="野兔", alive=0, dead=3)])
+        self.send("census", "固定样区", ecology=dict(data, local=True))
+        self.send("census", "离场", ecology=dict(data, local=False))
+        self.send("end")
+        self.pages()
+        with (self.rec.case.folder / "生态统计.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual([rows[0][k] for k in ("物种", "实点", "死亡", "全区草料")],
+                         ["野兔", "0", "3", "34"])
+
     def test_verified_teleports(self):
         self.send("start", "落点", checks=["teleports=2", "redirects=1", "teleport_blocked=1", "blocked=0"])
         self.send("note", "原定位置", status="arrived")

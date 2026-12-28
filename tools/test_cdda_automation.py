@@ -316,6 +316,8 @@ class LocalController(unittest.TestCase):
         for mode in ("fire", "gunfire", "duel", "monsters", "home", "survival", "resupply", "settlement", "pasture", "feed", "hunt", "fasting", "wild", "penned", "migration", "colony", "predator", "spread", "immigrate", "reseed"):
             reply = self.send("encounter", mode=mode, session=state["session"])
             self.assertEqual(reply["status"], "wrong_context")
+        for mode in ("start", "sample", "populate", "hunt", "ignite", "invade"):
+            self.assertEqual(self.send("ecology", mode=mode, session=state["session"])["status"], "wrong_context")
         for mode in ("portal", "fungal", "clear"):
             self.assertEqual(self.send("hazard", mode=mode, session=state["session"])["status"], "wrong_context")
 

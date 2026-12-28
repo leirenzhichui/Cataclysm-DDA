@@ -45,8 +45,8 @@ def _log_control(port, operation, values):
         raise RuntimeError(f"{operation} 需要 {count} 个整数参数，范围为 -32767 到 32767。")
     if operation == "resize" and (values[0] < 380 or values[1] < 320):
         raise RuntimeError("日志窗口最小尺寸为 380 × 320。")
-    if operation == "tab" and not 1 <= values[0] <= 7:
-        raise RuntimeError("页签编号应为 1 到 7。")
+    if operation == "tab" and not 1 <= values[0] <= 8:
+        raise RuntimeError("页签编号应为 1 到 8。")
     if not _log(port):
         raise RuntimeError("日志尚未打开。")
     # One writer per log. No executable strings or arbitrary window handles.

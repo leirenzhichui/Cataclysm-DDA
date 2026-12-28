@@ -8,6 +8,7 @@ from math import lcm
 
 from cdda_automation import request
 from cdda_report import Recorder
+import cdda_ecology
 
 
 DIRECTIONS = dict(north="北", south="南", east="东", west="西",
@@ -32,9 +33,10 @@ CONTROL = dict(pause="已暂停指令，仍可手动操作", resume="已恢复�
 BG, CARD, LINE = "#12181c", "#1c282e", "#2b393e"
 TEXT, MUTED, MINT, GOLD = "#e3ebe9", "#a1b1b5", "#79d7b8", "#eac78a"
 FONT = "Microsoft YaHei UI"
-PAGES = ("操作日志", "跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告", "地区信息")
+PAGES = ("操作日志", "跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告", "地区信息", "生态统计")
 EMPTY = ("等待游戏指令", "标记对象后，这里会显示状态变化。", "等待区域离开泡泡或进行补算。",
-         "等待下一次后台模拟采样。", "暂无异常记录", "开始测试后，这里会显示检查结果。", "等待地区信息。")
+         "等待下一次后台模拟采样。", "暂无异常记录", "开始测试后，这里会显示检查结果。", "等待地区信息。",
+         "等待生态调查。测试案例中执行 ecology start 固定当前样区。")
 RED, SELECTED = "#ff9985", "#22413f"
 
 
@@ -416,7 +418,9 @@ class LogWindow:
                            font=(FONT, 11), highlightthickness=0, spacing1=5, spacing3=5,
                            yscrollcommand=scroll.set, selectbackground=LINE, cursor="arrow")
         self.log.pack(side="left", fill="both", expand=True)
-        self.log.bind("<Configure>", lambda e: self.root.after_idle(self.follow_tail))
+        self.chart = None
+        self.survey = None
+        self.log.bind("<Configure>", self.resize_log)
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>", "<KeyRelease>"):
             self.log.bind(event, lambda e: self.root.after_idle(self.check_scroll))
         scroll.configure(command=self.scroll)
@@ -647,6 +651,9 @@ class LogWindow:
             self.cursor = 0
         self.pages = reply.get("pages", self.pages)
         self.pages["地区信息"] = region_text(reply.get("region"))
+        if reset or reply.get("playing"):
+            self.survey = reply.get("ecology")
+        self.pages["生态统计"] = cdda_ecology.summary(self.survey)
         self.archive_error = reply.get("archive_error", "")
         self.paused = reply["paused"]
         self.toggle.configure(text="恢复指令" if self.paused else "暂停指令", state="normal")
@@ -684,19 +691,28 @@ class LogWindow:
         self.rows = self.rows[-256:]
         self.render_page()
 
+    def resize_log(self, event):
+        if self.chart is not None:
+            self.chart.configure(width=max(230, event.width - 12))
+        self.root.after_idle(self.follow_tail)
+
     def render_page(self, top=None):
         log = self.log
         body = self.pages.get(self.page_name) or EMPTY[self.page]
         key = (self.session, self.page, self.plan.cget("text"), self.archive_error,
                self.status.cget("text"), self.game_time.cget("text"),
                self.error_label.cget("text") if self.alert.winfo_manager() else "",
-               self.cursor if self.page == 0 else body)
+               self.cursor if self.page == 0 else body,
+               self.survey if self.page_name == "生态统计" else None)
         if self.content == key:
             return
         self.content = key
         if top is None:
             top = log.yview()[0]
         log.configure(state="normal")
+        if self.chart is not None:
+            self.chart.destroy()
+            self.chart = None
         log.delete("1.0", "end")
         if self.archive_error and not body.startswith(self.archive_error):
             log.insert("end", self.archive_error + "\n", "error")
@@ -714,7 +730,7 @@ class LogWindow:
                 tag = "normal"
                 if line.startswith(("无法读写", "警告", "✗")):
                     tag = "error"
-                elif i == 0:
+                elif i == 0 or line.startswith(("种群明细", "生境与资源")):
                     tag = "heading"
                 elif line.startswith("✓"):
                     tag = "plan"
@@ -723,6 +739,12 @@ class LogWindow:
                 elif line == "归档位置":
                     tag = "number"
                 log.insert("end", line + "\n", tag)
+                if i == 1 and self.page_name == "生态统计" and self.survey:
+                    self.chart = tk.Canvas(log, bg=CARD, highlightthickness=0, height=174,
+                                           width=max(230, log.winfo_width() - 12))
+                    self.chart.bind("<Configure>", lambda e: cdda_ecology.draw(e.widget, self.survey))
+                    log.window_create("end", window=self.chart)
+                    log.insert("end", "\n")
         log.configure(state="disabled")
         from cdda_session import publish_log
         publish_log(self.port, self)

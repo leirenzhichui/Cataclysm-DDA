@@ -37,6 +37,45 @@ class SurvivalDisplayTests(unittest.TestCase):
 
 @unittest.skipIf(tk is None, "Tk is not installed")
 class LogLayoutTests(unittest.TestCase):
+    def test_fixed_ecology_tab_and_chart(self):
+        import cdda_ecology
+        from cdda_log import LogWindow, PAGES
+
+        row = dict(id="rabbit", name="野兔", initial=5, alive=4, young=0, hungry=0,
+                   reserve=90, born=1, dead=2, out=1, added=0, spread=1, arrival=1,
+                   starved=1, hunted=1)
+        row["in"] = 1
+        data = dict(start=0, sampled=86400, year_days=364, season="春", local=True,
+                    center=[40, 60, 0], grass=9100, grazed=3, stores=1, stock=80,
+                    capacity=95, winter=10, prey=0, growing=3, restored=1, fires=0,
+                    zombies=0, micros=355, species=[row],
+                    history=[[0, {"rabbit": 5}], [86400, {"rabbit": 4}]])
+        body = cdda_ecology.summary(data)
+        self.assertIn("野兔  5 → 4", body)
+        self.assertNotIn("警告", body)
+        row["added"] = 1
+        self.assertIn("相差 -1", cdda_ecology.summary(data))
+        self.assertNotIn("警告", cdda_ecology.summary(dict(data, local=False)))
+        row["added"] = 0
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(root.destroy)
+        root.attributes("-alpha", 0)
+        with patch.object(LogWindow, "poll"), patch.object(LogWindow, "drain"):
+            window = LogWindow(root, 0)
+            window.survey = data
+            window.pages["生态统计"] = body
+            window.select_page(PAGES.index("生态统计"))
+            for width in (590, 380, 820):
+                root.geometry(f"{width}x700")
+                root.update()
+                self.assertLess(window.chart.winfo_width(), window.log.winfo_width())
+                self.assertGreater(len(window.chart.find_all()), 10)
+            window.select_page(0)
+            self.assertIsNone(window.chart)
+
     def test_tab_labels_fit_after_narrowing_and_widening(self):
         from cdda_log import LogWindow, PAGES
 

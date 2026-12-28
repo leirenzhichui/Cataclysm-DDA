@@ -71,6 +71,13 @@ FILES = {
                  "fullness": "饱腹百分比", "reserve": "储能百分比",
                  "site": "据点子地图", "population": "驻留人数", "kcal": "领粮千卡",
                  "used": "水量份数", "left": "剩余净水份数"},
+    "生态统计.csv": {"center": "中心子地图", "sampled": "采样游戏秒", "season": "季节",
+                 "id": "物种编号", "name": "物种", "initial": "期初", "alive": "实点", "young": "幼体",
+                 "born": "出生", "dead": "死亡", "starved": "饿死", "hunted": "被捕食记录",
+                 "in": "迁入", "out": "迁出", "added": "随机补充", "spread": "自然扩散", "arrival": "区域调入",
+                 "hungry": "低饱腹", "reserve": "平均储能百分比", "stock": "全区草料", "capacity": "全区草料容量",
+                 "prey": "全区小型猎物储备", "grass": "草地格数", "grazed": "啃短格数", "fires": "火场格数",
+                 "zombies": "普通丧尸", "micros": "采样微秒"},
     "地点历史.csv": HISTORY_FIELDS,
     "异常影响.csv": {"pos": "大地图格", "origin": "影响来源", "effect": "处理结果",
                    "count": "真菌边缘格数", "minute": "灾变起有效分钟"},
@@ -291,6 +298,15 @@ class _Case:
         stamp = f"[{game}]  "
         line = f"{wall}  {stamp}{row.get('text', '')}"
         self.dirty = True
+        if kind == "census":
+            data = row["ecology"]
+            if data["local"]:
+                for species in data["species"] or [{}]:
+                    fields = {**data, **species}
+                    self.pending["生态统计.csv"].append(
+                        [wall, self.turn, game, row.get("text", ""),
+                         *(fields.get(k, "") for k in FILES["生态统计.csv"])])
+            return
         if kind in ("linked", "target", "environment", "combat", "travel", "remains", "history", "wilderness", "hazard", "simulation", "performance"):
             if kind == "target":
                 self._target(row)
