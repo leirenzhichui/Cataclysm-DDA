@@ -54,6 +54,7 @@ class LogLayoutTests(unittest.TestCase):
         self.assertIn("野兔  5 → 4", body)
         self.assertNotIn("现存后代", body)
         self.assertNotIn("捕食者累计", body)
+        self.assertNotIn("幼体期初", body)
         self.assertIn("被捕食 1 只", body)
         prey = dict(row, predator_local=0, predator_range=0, predator_kill=0, predator_carrion=0)
         wolf = dict(prey, id="wolf", name="狼", hunted=0, predator_local=1200,
@@ -63,6 +64,18 @@ class LogLayoutTests(unittest.TestCase):
         self.assertIn("被捕食 1 只", diet.split("野兔  5 → 4")[1].split("狼  5 → 4")[0])
         self.assertIn("捕食者累计 1511 餐", diet.split("狼  5 → 4")[1])
         self.assertNotIn("捕食者累计", cdda_ecology.summary(dict(data, species=[row, wolf])))
+        wolf.update(id="mon_wolf", young=1, juvenile_initial=1, juvenile_born=1,
+                    juvenile_matured=1, juvenile_dead=1, juvenile_starved=1,
+                    juvenile_in=1, juvenile_out=0, pup_meals=57)
+        pups = cdda_ecology.summary(dict(data, species=[wolf]))
+        self.assertIn("幼体期初 1   出生 1   长成 1   死亡 1（其中饿死 1）", pups)
+        self.assertIn("幼狼小猎物 57 餐", pups)
+        self.assertIn("捕食者累计 1511 餐", pups)
+        self.assertNotIn("警告", pups)
+        wolf.update(juvenile_out=1)
+        self.assertIn("狼幼体实点与事件推算相差 +1", cdda_ecology.summary(dict(data, species=[wolf])))
+        self.assertNotIn("警告", cdda_ecology.summary(dict(data, species=[wolf], local=False)))
+        self.assertNotIn("幼体期初", cdda_ecology.summary(dict(data, species=[row, wolf])))
         row.update(old_age=1, descendants=2, max_generation=2, hunted=0)
         body = cdda_ecology.summary(data)
         self.assertIn("自然死亡 1 只   现存后代 2 只   最高世代 2", body)

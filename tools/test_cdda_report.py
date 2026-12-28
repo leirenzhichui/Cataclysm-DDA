@@ -40,6 +40,9 @@ class ReportTests(unittest.TestCase):
                          ["野兔", "0", "3", "34"])
         self.assertEqual(rows[0]["自然死亡"], "")
         self.assertEqual(rows[0]["本地小猎物餐次"], "")
+        self.assertEqual(rows[0]["幼体死亡"], "")
+        self.assertEqual(rows[0]["幼狼小猎物餐次"], "")
+        self.assertNotIn("幼体期初", self.pages()["测试报告"])
         self.assertNotIn("捕食者累计", self.pages()["测试报告"])
         self.assertNotIn("现存后代", self.pages()["测试报告"])
 
@@ -63,6 +66,24 @@ class ReportTests(unittest.TestCase):
         self.assertEqual([rows[2][k] for k in ("样区起始游戏秒", "每年天数", "邻地小猎物餐次",
                          "实体捕猎餐次", "腐肉餐次", "被捕食记录")], [str(self.turn), "364", "32", "1", "4", "0"])
         self.assertEqual(rows[3]["被捕食记录"], "1")
+
+    def test_juvenile_counts_include_only_latest_local_sample_in_summary(self):
+        self.send("start", "幼狼", checks=[])
+        wolf = dict(id="mon_wolf", name="狼", juvenile_initial=1, juvenile_born=5,
+                    juvenile_matured=2, juvenile_dead=3, juvenile_starved=2,
+                    juvenile_in=2, juvenile_out=1, pup_meals=114)
+        self.send("census", "实点", ecology=dict(local=True, species=[dict(wolf, pup_meals=88)]))
+        self.send("census", "实点", ecology=dict(local=True, species=[wolf]))
+        self.send("census", "离场", ecology=dict(local=False, species=[dict(wolf, pup_meals=115)]))
+        self.send("end")
+        report = self.pages()["测试报告"]
+        self.assertIn("样区最近实点  幼体期初 1   出生 5   长成 2   死亡 3（其中饿死 2）", report)
+        self.assertIn("幼狼小猎物 114 餐", report)
+        with (self.rec.case.folder / "生态统计.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual([r["幼狼小猎物餐次"] for r in rows], ["88", "114"])
+        self.assertEqual([rows[1][k] for k in ("期初幼体", "幼体出生", "幼体长成", "幼体死亡",
+                         "幼体饿死", "幼体迁入", "幼体迁出")], ["1", "5", "2", "3", "2", "2", "1"])
 
     def test_lineage_tracks_current_descendants_and_separate_death_causes(self):
         self.send("start", "代际", checks=["animal_old_age=1", "animal_starved=0"])

@@ -1,6 +1,8 @@
 """Read-only view of a fixed CDDA ecology survey."""
 
 MEAL_SOURCES = ("predator_local", "predator_range", "predator_kill", "predator_carrion")
+JUVENILE_FIELDS = ("juvenile_initial", "juvenile_born", "juvenile_matured", "juvenile_dead",
+                   "juvenile_starved", "juvenile_in", "juvenile_out", "pup_meals")
 
 
 def elapsed(seconds, year):
@@ -29,6 +31,19 @@ def predator_meals(rows):
             f"本地小猎物 {local}   邻地小猎物 {nearby}   实体捕猎 {kills}   腐肉 {carrion}")
 
 
+def juveniles(rows):
+    """Use the latest cumulative counts. A pup's meal is already a predator meal."""
+    if not rows or not all(k in r for r in rows for k in JUVENILE_FIELDS):
+        return ""
+    initial, born, matured, dead, starved, entered, left, meals = (
+        sum(r[k] for r in rows) for k in JUVENILE_FIELDS)
+    line = (f"幼体期初 {initial}   出生 {born}   长成 {matured}   死亡 {dead}（其中饿死 {starved}）"
+            f"   迁入 {entered}   迁出 {left}")
+    if any(r.get("id") == "mon_wolf" for r in rows):
+        line += f"   幼狼小猎物 {meals} 餐"
+    return line
+
+
 def summary(data):
     if not data:
         return ""
@@ -48,6 +63,9 @@ def summary(data):
     meals = predator_meals(rows)
     if meals:
         lines.append(meals)
+    young = juveniles(rows)
+    if young:
+        lines.append(young)
     lines.append("种群明细  ·  幼体归入成年物种")
     for r in rows:
         delta = r["alive"] - (r["initial"] + r["born"] - r["dead"] + r["in"] - r["out"] + r["added"])
@@ -59,6 +77,12 @@ def summary(data):
             lines.append("    " + generations([r]))
         if meals and any(r[k] for k in MEAL_SOURCES):
             lines.append("    " + predator_meals([r]))
+        if young and (r["young"] or r["id"] == "mon_wolf" or any(r[k] for k in JUVENILE_FIELDS)):
+            lines.append("    " + juveniles([r]))
+            expected = (r["juvenile_initial"] + r["juvenile_born"] + r["juvenile_in"]
+                        - r["juvenile_out"] - r["juvenile_dead"] - r["juvenile_matured"])
+            if data["local"] and r["young"] != expected:
+                lines.append(f"警告  {r['name']}幼体实点与事件推算相差 {r['young'] - expected:+d} 只，需核对。")
         if r["hunted"]:
             lines.append(f"    被捕食 {r['hunted']} 只")
         if data["local"] and delta:
@@ -69,6 +93,8 @@ def summary(data):
         lines.append("自然死亡已计入死亡总数。后代含已长成个体，世代从首代幼崽记为 1，仅统计现存个体。")
     if meals:
         lines.append("餐次按进食时处于样区内的捕食者统计。被捕食数量按猎物统计。")
+    if young:
+        lines.append("幼体长成后仍计入种群。幼狼小猎物餐次已计入本地和邻地小猎物。")
     lines.extend(["生境与资源  ·  仅统计已登记库存",
                   f"草料 {data['stock']}/{data['capacity']} 份（{data['stores']} 区）   "
                   f"越冬 {data['winter']} 份   小型猎物 {data['prey']} 份",
