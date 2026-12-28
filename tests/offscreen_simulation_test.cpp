@@ -30,6 +30,7 @@
 #include "map_helpers.h"
 #include "map_scale_constants.h"
 #include "mapbuffer.h"
+#include "math_parser_diag_value.h"
 #include "memory_fast.h"
 #include "mongroup.h"
 #include "monster.h"
@@ -783,6 +784,28 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
             ground = submap();
             ground.set_all_ter( key == east || key == pos ? grass.id() : solid.id() );
         }
+        SECTION( "a wolf pair raises a pup on a connected forest range" ) {
+            for( const auto &key : { pos, east, west, north, south } ) {
+                overmap_buffer.ter_set( project_to<coords::omt>( key ), oter_str_id( "forest" ).id() );
+                remote_ground( key ).set_all_ter( grass.id() );
+            }
+            monster &a = place( "mon_wolf", 0 );
+            monster &b = place( "mon_wolf", 1 );
+            advance( 365_days );
+            REQUIRE( animal_needs::history( a ).births + animal_needs::history( b ).births == 1 );
+            REQUIRE( om.monster_map.size() == 3 );
+            advance( 42_days );
+            int grown = 0;
+            for( const auto &entry : om.monster_map ) {
+                const monster &wolf = entry.second;
+                if( wolf.maybe_get_value( "__eco_parent" ) ) {
+                    CHECK_FALSE( animal_needs::juvenile( wolf ) );
+                    CHECK( wolf.type->id == mtype_id( "mon_wolf" ) );
+                    ++grown;
+                }
+            }
+            CHECK( grown == 1 );
+        }
         SECTION( "one trip debits the neighbor and cannot cross a wall or exhaust its reserve" ) {
             monster &deer = place( "mon_deer", 0 );
             const int before = animal_habitat::food_score( east, began, false );
@@ -899,6 +922,8 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
                         ground->set_all_ter( grass.id() );
                     }
                     monster &animal = place( id, 0 );
+                    // Isolate food supply from the finite wildlife clock.
+                    animal.set_value( "__eco_life", 100000 );
                     const auto length = calendar::season_length() * 4;
                     advance( length * 10 );
                     CHECK_FALSE( animal.is_dead() );
@@ -966,6 +991,11 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
                     } );
                 };
                 CHECK( babies() == 1 );
+                // On damaged terrain the first juvenile can be the only
+                // survivor. Keep its lifetime outside this food-only test too.
+                for( auto &entry : om.monster_map ) {
+                    entry.second.set_value( "__eco_life", 100000 );
+                }
                 advance( 23_days );
                 CHECK( babies() == 0 );
                 REQUIRE( om.monster_map.size() == 3 );
@@ -1052,6 +1082,7 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
         overmap_buffer.ter_set( tile, oter_str_id( "field" ).id() );
         sm.set_all_ter( grass.id() );
         monster &wild = place( "mon_wild_rabbit", 0 );
+        wild.set_value( "__eco_life", 100000 );
         advance( 7300_days );
         REQUIRE_FALSE( wild.is_dead() );
         CHECK( animal_needs::natural_meals( wild ) == 14600 );
@@ -1060,6 +1091,92 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
         CHECK( area.recovering <= 4 );
         CHECK( area.restored > 0 );
         CHECK( area.portions > 0 );
+    }
+    SECTION( "a lifetime is not reset at handoff or by saving" ) {
+        monster &adult = place( "mon_deer", 0 );
+        adult.set_value( "__eco_life", 2 );
+        advance( 6_hours );
+        REQUIRE_FALSE( adult.is_dead() );
+        std::stringstream serialized;
+        JsonOut out( serialized );
+        adult.serialize( out );
+        monster loaded;
+        const JsonValue data = json_loader::from_string( serialized.str() );
+        loaded.deserialize( data.get_object() );
+        animal_needs::arrive( loaded );
+        calendar::turn += 6_hours - 1_seconds;
+        animal_needs::local_turn( loaded );
+        CHECK_FALSE( loaded.is_dead() );
+        calendar::turn += 1_seconds;
+        animal_needs::local_turn( loaded );
+        CHECK( loaded.is_dead() );
+        CHECK( offscreen::death_time( loaded ) == began + 12_hours );
+        animal_needs::local_turn( loaded );
+        CHECK( offscreen::death_time( loaded ) == began + 12_hours );
+    }
+    SECTION( "a pet is exempt from the wildlife clock" ) {
+        monster &animal = place( "mon_wolf", 0 );
+        animal.set_value( "__eco_life", 1 );
+        animal.friendly = -1;
+        advance( 6_hours );
+        CHECK_FALSE( animal.is_dead() );
+        animal.friendly = 0;
+        advance( 6_hours );
+        CHECK( animal.is_dead() );
+        CHECK( offscreen::death_time( animal ) == began + 12_hours );
+    }
+    SECTION( "old age precedes a pending birth and only fires once" ) {
+        monster &animal = place( "mon_wild_rabbit", 0 );
+        animal.set_value( "__eco_life", 1 );
+        animal.set_value( "__eco_due", to_turn<int>( began ) );
+        advance( 12_hours );
+        CHECK( animal.is_dead() );
+        CHECK_FALSE( animal.maybe_get_value( "__eco_due" ) );
+        CHECK( offscreen::death_time( animal ) == began + 6_hours );
+        advance( 1_days );
+        CHECK( offscreen::death_time( animal ) == began + 6_hours );
+        CHECK( om.monster_map.size() == 1 );
+    }
+    SECTION( "descendants keep their own identity and generation at maturity" ) {
+        const auto tile = project_to<coords::omt>( pos );
+        const auto old = overmap_buffer.ter( tile );
+        on_out_of_scope restore_tile( [&]() {
+            overmap_buffer.ter_set( tile, old );
+        } );
+        overmap_buffer.ter_set( tile, oter_str_id( "field" ).id() );
+        sm.set_all_ter( grass.id() );
+        monster &a = place( "mon_wild_rabbit", 0 );
+        monster &b = place( "mon_wild_rabbit", 3 );
+        a.set_value( "__eco_generation", 1 );
+        b.set_value( "__eco_generation", 1 );
+        SECTION( "a closed barrier prevents a pairing" ) {
+            for( int y = 0; y < SEEY; ++y ) {
+                sm.set_ter( point_sm_ms( 5, y ), solid.id() );
+            }
+            advance( 28_days );
+            CHECK( om.monster_map.size() == 2 );
+        }
+        SECTION( "one successful pairing creates a single generation two animal" ) {
+            advance( 28_days );
+            REQUIRE( om.monster_map.size() == 3 );
+            for( auto &entry : om.monster_map ) {
+                monster &child = entry.second;
+                if( &child == &a || &child == &b ) {
+                    continue;
+                }
+                const std::string id = offscreen::identity( child );
+                REQUIRE( animal_needs::juvenile( child ) );
+                CHECK( id != offscreen::identity( a ) );
+                CHECK( id != offscreen::identity( b ) );
+                REQUIRE( child.maybe_get_value( "__eco_parent" ) );
+                advance( 23_days );
+                CHECK_FALSE( animal_needs::juvenile( child ) );
+                CHECK( id == offscreen::identity( child ) );
+                REQUIRE( child.maybe_get_value( "__eco_generation" ) );
+                CHECK( child.maybe_get_value( "__eco_generation" )->dbl() == 2 );
+                break;
+            }
+        }
     }
     SECTION( "typed animals only and no simulation when disabled" ) {
         monster &rabbit = place( "mon_rabbit", 0 );
@@ -2083,6 +2200,42 @@ TEST_CASE( "offscreen_wolf_revives_only_once", "[offscreen][overmap][animal]" )
     here.process_items();
     CHECK( get_creature_tracker().creature_at<monster>( square ) == revived );
     CHECK( g->num_creatures() == 2 );
+}
+
+TEST_CASE( "returning_survivor_keeps_its_square_before_a_wolf_revives",
+           "[offscreen][overmap][animal]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option revive( "ZOMBIFY_INTO_ENABLED", "true" );
+    clear_map();
+    restore_on_out_of_scope restore_startup( g->new_game );
+    g->new_game = false;
+    map &here = get_map();
+    const tripoint_bub_ms square( 64, 64, 0 );
+    const auto pos = here.get_abs( square );
+    here.ter_set( square, dirt.id() );
+    overmap &om = overmap_buffer.get( project_to<coords::om>( pos.xy() ) );
+    restore_on_out_of_scope restore_monsters( std::move( om.monster_map ) );
+    restore_on_out_of_scope restore_schedule( std::move( om.offscreen_updates ) );
+    on_out_of_scope cleanup( [&]() {
+        here.i_clear( square );
+        clear_creatures();
+    } );
+    monster deer( mtype_id( "mon_deer" ) );
+    deer.spawn( pos );
+    const std::string id = offscreen::identity( deer );
+    monster wolf( mtype_id( "mon_wolf" ) );
+    wolf.spawn( pos );
+    wolf.set_hp( 0 );
+    offscreen::record_death( wolf, calendar::turn );
+    calendar::turn += 30_days;
+    overmap_buffer.despawn_monster( deer );
+    overmap_buffer.despawn_monster( wolf );
+    overmap_buffer.spawn_monster( deer.pos_abs_sm(), false );
+    monster *survivor = get_creature_tracker().creature_at<monster>( square );
+    REQUIRE( survivor );
+    CHECK( offscreen::identity( *survivor ) == id );
+    CHECK( om.monster_map.empty() );
 }
 
 TEST_CASE( "offscreen_next_day_handoff", "[offscreen][overmap][survival]" )
