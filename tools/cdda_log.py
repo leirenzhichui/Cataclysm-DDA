@@ -730,7 +730,7 @@ class LogWindow:
                 tag = "normal"
                 if line.startswith(("无法读写", "警告", "✗")):
                     tag = "error"
-                elif i == 0 or line.startswith(("种群明细", "生境与资源")):
+                elif i == 0 or line.startswith(("种群明细", "生境与资源", "区域生态", "实体收支")):
                     tag = "heading"
                 elif line.startswith("✓"):
                     tag = "plan"

@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import shutil
 
-from cdda_ecology import generations, juveniles, predator_meals
+from cdda_ecology import generations, juveniles, predator_meals, regional_snapshot, transfers
 
 
 PAGES = ("跟踪对象", "后台模拟", "性能监测", "异常记录", "测试报告")
@@ -87,7 +87,14 @@ FILES = {
                  "juvenile_initial": "期初幼体", "juvenile_born": "幼体出生",
                  "juvenile_matured": "幼体长成", "juvenile_dead": "幼体死亡",
                  "juvenile_starved": "幼体饿死", "juvenile_in": "幼体迁入",
-                 "juvenile_out": "幼体迁出", "pup_meals": "幼狼小猎物餐次"},
+                 "juvenile_out": "幼体迁出", "pup_meals": "幼狼小猎物餐次",
+                 "abstracted": "转入区域", "realized": "恢复实体",
+                 "juvenile_abstracted": "幼体转入区域", "juvenile_realized": "幼体恢复实体"},
+    "区域生态.csv": {"center": "中心子地图", "local": "泡泡内", "sampled": "最近实点游戏秒",
+                 "cells": "记录地块", "active": "抽象地块", "through": "最近结算游戏秒",
+                 "months": "累计地块月步数", "vegetation": "植被指数", "prey": "小猎物指数",
+                 "deer": "鹿群丰度", "wolves": "狼群丰度", "rabbits": "兔群丰度",
+                 "squirrels": "松鼠丰度", "pressure": "食物压力", "threat": "危险指数"},
     "地点历史.csv": HISTORY_FIELDS,
     "异常影响.csv": {"pos": "大地图格", "origin": "影响来源", "effect": "处理结果",
                    "count": "真菌边缘格数", "minute": "灾变起有效分钟"},
@@ -186,6 +193,8 @@ class _Case:
         self.lineage = ""
         self.meals = ""
         self.juveniles = ""
+        self.region = ""
+        self.transfers = ""
         self.values = {"turns": 0, "errors": 0, "timeouts": 0, "anomalies": 0}
         self.values.update(teleports=0, redirects=0, teleport_blocked=0, mismatches=0)
         self.values.update(safety_stops=0, safety_cleared=0, warnings=0, attacks=0, shots=0, spent=0, retreats=0)
@@ -313,10 +322,19 @@ class _Case:
         self.dirty = True
         if kind == "census":
             data = row["ecology"]
+            self.region = regional_snapshot(data)
+            if self.region:
+                # The regional prey index and the live food inventory share the key "prey".
+                fields = dict(data["region"], center=data.get("center", ""), local=data["local"],
+                              sampled=data.get("sampled", ""))
+                self.pending["区域生态.csv"].append(
+                    [wall, self.turn, game, row.get("text", ""),
+                     *(fields.get(k, "") for k in FILES["区域生态.csv"])])
             if data["local"]:
                 self.lineage = generations(data["species"])
                 self.meals = predator_meals(data["species"])
                 self.juveniles = juveniles(data["species"])
+                self.transfers = transfers(data["species"])
                 for species in data["species"] or [{}]:
                     fields = {**data, **species}
                     self.pending["生态统计.csv"].append(
@@ -516,6 +534,10 @@ class _Case:
             history += f"样区最近实点  {self.meals}\n"
         if self.juveniles:
             history += f"样区最近实点  {self.juveniles}\n"
+        if self.transfers:
+            history += f"样区最近实点  {self.transfers}\n"
+        if self.region:
+            history += self.region + "\n"
         if any(self.values[k] for k in ("animal_hungry", "animal_fed", "grazed", "animal_food",
                                         "scavenged", "hunted", "animal_starved")):
             history += ("动物觅食 {animal_hungry} 次  ·  吃草 {grazed} 次  ·  投喂或采食 {animal_fed} 次"

@@ -8,6 +8,45 @@ except ImportError:
     tk = None
 
 
+class RegionalEcologyTests(unittest.TestCase):
+    def test_regional_transfers_and_two_snapshot_times(self):
+        from cdda_ecology import summary
+
+        wolf = dict(id="mon_wolf", name="狼", initial=5, alive=4, young=1, hungry=0,
+                    reserve=90, born=0, dead=0, out=0, added=1, spread=0, arrival=0,
+                    starved=0, hunted=0, abstracted=5, realized=2,
+                    juvenile_initial=2, juvenile_born=0, juvenile_matured=0, juvenile_dead=0,
+                    juvenile_starved=0, juvenile_in=0, juvenile_out=0, pup_meals=0,
+                    juvenile_abstracted=2, juvenile_realized=1)
+        wolf["in"] = 1
+        data = dict(start=0, sampled=86400, year_days=364, season="春", local=True,
+                    center=[40, 60, 0], grass=9100, grazed=0, stores=1, stock=80,
+                    capacity=95, winter=10, prey=15, growing=0, restored=0, fires=0,
+                    zombies=0, micros=355, species=[wolf], history=[])
+        self.assertNotIn("区域生态", summary(data))
+        data.update(region=dict(cells=0, through=-1))
+        self.assertIn("暂无地块记录", summary(data))
+        data.update(region=dict(cells=2, active=1, through=86400*45+3661, months=3,
+                                vegetation=50, prey=80, deer=67, wolves=27, rabbits=23,
+                                squirrels=52, pressure=45, threat=12))
+        body = summary(data)
+        self.assertIn("泡泡内实点 4 只", body)
+        self.assertIn("转入区域 5 只（幼体 2）   恢复实体 2 只（幼体 1）", body)
+        self.assertIn("狼群 27", body)
+        self.assertIn("小猎物 80", body)
+        self.assertIn("小型猎物 15 份", body)
+        self.assertNotIn("警告", body)
+        wolf.update(realized=3, juvenile_abstracted=1)
+        body = summary(data)
+        self.assertIn("狼 实点与事件推算相差 -1", body)
+        self.assertIn("狼幼体实点与事件推算相差 -1", body)
+        remote = summary(dict(data, local=False))
+        self.assertNotIn("警告", remote)
+        self.assertIn("上次实点 4 只", remote)
+        self.assertIn("游戏第 2 天 00:00:00", remote)
+        self.assertIn("最近结算 游戏第 46 天 01:01:01", remote)
+
+
 @unittest.skipIf(tk is None, "Tk is not installed")
 class SurvivalDisplayTests(unittest.TestCase):
     def test_needs_and_legacy_watch(self):
@@ -84,6 +123,10 @@ class LogLayoutTests(unittest.TestCase):
         self.assertIn("相差 -1", cdda_ecology.summary(data))
         self.assertNotIn("警告", cdda_ecology.summary(dict(data, local=False)))
         row["added"] = 0
+        data.update(region=dict(cells=2, active=0, through=86400, months=12,
+                                vegetation=50, prey=80, deer=67, wolves=27, rabbits=23,
+                                squirrels=52, pressure=45, threat=12))
+        body = cdda_ecology.summary(data)
         try:
             root = tk.Tk()
         except tk.TclError as exc:

@@ -12,6 +12,7 @@
 
 #include "animal_habitat.h"
 #include "animal_needs.h"
+#include "animal_population.h"
 #include "avatar.h"
 #include "calendar.h"
 #include "creature_tracker.h"
@@ -43,6 +44,10 @@ struct counts {
     int entered = 0;
     int left = 0;
     int added = 0;
+    int abstracted = 0;
+    int realized = 0;
+    int juvenile_abstracted = 0;
+    int juvenile_realized = 0;
     int spread = 0;
     int arrival = 0;
     int starved = 0;
@@ -321,6 +326,12 @@ void event( const monster &mon, const std::string &type )
     if( type == "birth" ) {
         ++c.born;
         c.juvenile_born += is_juvenile( mon, id );
+    } else if( type == "abstracted" ) {
+        ++c.abstracted;
+        c.juvenile_abstracted += is_juvenile( mon, id );
+    } else if( type == "realized" ) {
+        ++c.realized;
+        c.juvenile_realized += is_juvenile( mon, id );
     } else if( type == "juvenile_matured" ) {
         ++c.juvenile_matured;
     } else if( type == "death" ) {
@@ -433,6 +444,7 @@ void write( JsonOut &out )
     out.member( "zombies", s.zombies );
     out.member( "micros", s.micros );
     out.member( "history", area.history );
+    animal_population::write_region( out, area.center, radius );
     out.member( "species" );
     out.start_array();
     for( const auto &[id, c] : area.events ) {
@@ -453,6 +465,10 @@ void write( JsonOut &out )
         out.member( "in", c.entered );
         out.member( "out", c.left );
         out.member( "added", c.added );
+        out.member( "abstracted", c.abstracted );
+        out.member( "realized", c.realized );
+        out.member( "juvenile_abstracted", c.juvenile_abstracted );
+        out.member( "juvenile_realized", c.juvenile_realized );
         out.member( "spread", c.spread );
         out.member( "arrival", c.arrival );
         out.member( "starved", c.starved );

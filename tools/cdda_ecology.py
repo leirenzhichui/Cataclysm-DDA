@@ -3,6 +3,7 @@
 MEAL_SOURCES = ("predator_local", "predator_range", "predator_kill", "predator_carrion")
 JUVENILE_FIELDS = ("juvenile_initial", "juvenile_born", "juvenile_matured", "juvenile_dead",
                    "juvenile_starved", "juvenile_in", "juvenile_out", "pup_meals")
+TRANSFER_FIELDS = ("abstracted", "realized", "juvenile_abstracted", "juvenile_realized")
 
 
 def elapsed(seconds, year):
@@ -10,6 +11,38 @@ def elapsed(seconds, year):
     if days >= year:
         return f"{days/year:.2f} 年"
     return f"{days:.1f} 天" if days >= 1 else f"{seconds/3600:.1f} 小时"
+
+
+def snapshot_time(turn):
+    if turn < 0:
+        return "暂无"
+    days, seconds = divmod(turn, 86400)
+    return f"游戏第 {days + 1} 天 {seconds//3600:02}:{seconds//60%60:02}:{seconds%60:02}"
+
+
+def regional_snapshot(data):
+    """Regional indices describe the last settlement, independently of the live census."""
+    region = data.get("region")
+    if not region:
+        return ""
+    title = "区域生态  ·  离场后按月估算"
+    if not region["cells"]:
+        return title + "  ·  暂无地块记录"
+    return "\n".join([
+        f"{title}  ·  最近结算 {snapshot_time(region['through'])}",
+        f"记录 {region['cells']} 块   仍在按月模拟 {region['active']} 块   各地块累计推进 {region['months']} 个月",
+        "地块平均指数（0–100）",
+        f"鹿群 {region['deer']}   狼群 {region['wolves']}   野兔 {region['rabbits']}   松鼠 {region['squirrels']}",
+        f"植被 {region['vegetation']}   小猎物 {region['prey']}   食物压力 {region['pressure']}   危险 {region['threat']}",
+    ])
+
+
+def transfers(rows):
+    if not rows or not all(k in r for r in rows for k in TRANSFER_FIELDS):
+        return ""
+    removed, created, young_removed, young_created = (sum(r[k] for r in rows) for k in TRANSFER_FIELDS)
+    return (f"转入区域 {removed} 只（幼体 {young_removed}）   "
+            f"恢复实体 {created} 只（幼体 {young_created}）")
 
 
 def generations(rows):
@@ -50,9 +83,15 @@ def summary(data):
     rows = sorted(data["species"], key=lambda r: (-r["alive"], r["name"]))
     total = lambda key: sum(r[key] for r in rows)
     age = elapsed(data["sampled"] - data["start"], data["year_days"])
-    lines = [f"生态样区  ·  {age}  ·  {data['season']}  ·  现存 {total('alive')} 只",
-             f"中心 {tuple(data['center'])}  ·  108×108 格  ·  " +
-             ("泡泡内实点" if data["local"] else "离场，保留上次实点，等待回访")]
+    label = "泡泡内实点" if data["local"] else "离场，上次实点"
+    lines = [f"生态样区  ·  {age}  ·  {data['season']}  ·  {label} {total('alive')} 只",
+             f"中心 {tuple(data['center'])}  ·  108×108 格  ·  {snapshot_time(data['sampled'])}"]
+    region = regional_snapshot(data)
+    if region:
+        lines.extend([region, "实体收支  ·  图表仅含泡泡内实点"])
+    changes = transfers(rows)
+    if changes:
+        lines.extend([changes, "转入和恢复不计入出生、死亡、迁徙或随机补充。"])
     lines.append(f"期初 {total('initial')}   出生 {total('born')}   死亡 {total('dead')}   "
                  f"迁入 {total('in')}   迁出 {total('out')}   随机补充 {total('added')}")
     lines.append(f"自然扩散 {total('spread')} 次   区域调入 {total('arrival')} 次   "
@@ -68,19 +107,25 @@ def summary(data):
         lines.append(young)
     lines.append("种群明细  ·  幼体归入成年物种")
     for r in rows:
-        delta = r["alive"] - (r["initial"] + r["born"] - r["dead"] + r["in"] - r["out"] + r["added"])
+        expected = (r["initial"] + r["born"] - r["dead"] + r["in"] - r["out"] + r["added"]
+                    - r.get("abstracted", 0) + r.get("realized", 0))
+        delta = r["alive"] - expected
         reserve = f"储能 {r['reserve']}%" if r["alive"] else "暂无个体"
         lines.append(f"{r['name']}  {r['initial']} → {r['alive']} 只   幼体 {r['young']}   "
                      f"低饱腹 {r['hungry']}   {reserve}")
         lines.append(f"    生 {r['born']}   死 {r['dead']}   入 {r['in']}   出 {r['out']}   补 {r['added']}")
+        if changes and any(r[k] for k in TRANSFER_FIELDS):
+            lines.append("    " + transfers([r]))
         if lineage:
             lines.append("    " + generations([r]))
         if meals and any(r[k] for k in MEAL_SOURCES):
             lines.append("    " + predator_meals([r]))
-        if young and (r["young"] or r["id"] == "mon_wolf" or any(r[k] for k in JUVENILE_FIELDS)):
+        if young and (r["young"] or r["id"] == "mon_wolf" or any(r[k] for k in JUVENILE_FIELDS)
+                      or r.get("juvenile_abstracted") or r.get("juvenile_realized")):
             lines.append("    " + juveniles([r]))
             expected = (r["juvenile_initial"] + r["juvenile_born"] + r["juvenile_in"]
-                        - r["juvenile_out"] - r["juvenile_dead"] - r["juvenile_matured"])
+                        - r["juvenile_out"] - r["juvenile_dead"] - r["juvenile_matured"]
+                        - r.get("juvenile_abstracted", 0) + r.get("juvenile_realized", 0))
             if data["local"] and r["young"] != expected:
                 lines.append(f"警告  {r['name']}幼体实点与事件推算相差 {r['young'] - expected:+d} 只，需核对。")
         if r["hunted"]:

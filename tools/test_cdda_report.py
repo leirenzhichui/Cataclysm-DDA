@@ -42,9 +42,42 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(rows[0]["本地小猎物餐次"], "")
         self.assertEqual(rows[0]["幼体死亡"], "")
         self.assertEqual(rows[0]["幼狼小猎物餐次"], "")
+        self.assertEqual(rows[0]["转入区域"], "")
+        self.assertNotIn("区域生态", self.pages()["测试报告"])
         self.assertNotIn("幼体期初", self.pages()["测试报告"])
         self.assertNotIn("捕食者累计", self.pages()["测试报告"])
         self.assertNotIn("现存后代", self.pages()["测试报告"])
+
+    def test_regional_snapshot_is_exported_once_per_census_even_when_away(self):
+        self.send("start", "区域变化", checks=[])
+        wolf = dict(name="狼", abstracted=7, realized=4, juvenile_abstracted=2,
+                    juvenile_realized=1, added=2)
+        deer = dict(name="鹿", abstracted=5, realized=3, juvenile_abstracted=1,
+                    juvenile_realized=0, added=0)
+        data = dict(center=[4, 7, 0], prey=345, sampled=self.turn, species=[wolf, deer])
+        region = dict(cells=4, active=0, through=self.turn, months=36, vegetation=51,
+                      prey=80, deer=67, wolves=28, rabbits=64, squirrels=52, pressure=45, threat=12)
+        self.send("census", "实点", ecology=dict(data, local=True, region=region))
+        self.turn += 86400 * 62
+        self.send("census", "离场", ecology=dict(data, local=False, species=[wolf],
+                  region=dict(region, active=4, through=self.turn, months=44, wolves=21)))
+        self.send("end")
+        report = self.pages()["测试报告"]
+        self.assertIn("样区最近实点  转入区域 12 只（幼体 3）   恢复实体 7 只（幼体 1）", report)
+        self.assertIn("狼群 21", report)
+        with (self.rec.case.folder / "生态统计.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([rows[0][k] for k in ("转入区域", "恢复实体", "幼体转入区域", "幼体恢复实体",
+                         "全区小型猎物储备", "随机补充")], ["7", "4", "2", "1", "345", "2"])
+        with (self.rec.case.folder / "区域生态.csv").open(encoding="utf-8-sig") as f:
+            regions = list(csv.DictReader(f))
+        self.assertEqual([r["泡泡内"] for r in regions], ["1", "0"])
+        self.assertEqual([regions[1][k] for k in ("记录地块", "抽象地块", "最近实点游戏秒",
+                         "最近结算游戏秒", "累计地块月步数", "植被指数", "小猎物指数", "鹿群丰度",
+                         "狼群丰度", "兔群丰度", "松鼠丰度", "食物压力", "危险指数")],
+                         ["4", "4", str(data["sampled"]), str(self.turn), "44", "51", "80",
+                          "67", "21", "64", "52", "45", "12"])
 
     def test_predator_sources_are_cumulative_and_separate_from_prey_counts(self):
         self.send("start", "食物供给", checks=[])
