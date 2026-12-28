@@ -261,6 +261,10 @@ bool map::build_vision_transparency_cache( int zlev )
             if( !map_cache.transparency_cache_dirty[smx * MAPSIZE + smy] ) {
                 continue;
             }
+            if( cur_submap->is_uniform() &&
+                !cur_submap->get_ter( point_sm_ms::zero ).obj().has_flag( ter_furn_flag::TFLAG_TRANSLUCENT ) ) {
+                continue;
+            }
             for( int smi = 0; smi < SEEX; smi++ ) {
                 for( int smj = 0; smj < SEEY; smj++ ) {
                     if( cur_submap->get_ter( point_sm_ms{smi, smj} ).obj().has_flag(
@@ -352,6 +356,11 @@ void map::build_sunlight_cache( int pzlev )
             //fill with full light
             std::fill_n( &lm[0][0], MAPSIZE_X * MAPSIZE_Y, four_quadrants( outside_light_level ) );
 
+            if( map_cache.no_floor_gaps ) {
+                fully_inside = true;
+                fully_outside = false;
+                continue;
+            }
             const auto &this_floor_cache = map_cache.floor_cache;
             const auto &this_transparency_cache = map_cache.transparency_cache;
             fully_inside = true; // recalculate
@@ -375,6 +384,12 @@ void map::build_sunlight_cache( int pzlev )
         // At first compress the angle such that it takes no more than one tile of shift per level.
         // To exceed that, we'll have to handle casting light from the side instead of the top.
         const level_cache &prev_map_cache = get_cache_ref( zlev + 1 );
+        if( prev_map_cache.no_floor_gaps ) {
+            // Every ray from the level above intersects a floor.
+            std::fill_n( &lm[0][0], MAPSIZE_X * MAPSIZE_Y, four_quadrants( inside_light_level ) );
+            fully_inside = true;
+            continue;
+        }
         const auto &prev_lm = prev_map_cache.lm;
         const auto &prev_transparency_cache = prev_map_cache.transparency_cache;
         const auto &prev_floor_cache = prev_map_cache.floor_cache;

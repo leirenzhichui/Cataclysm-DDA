@@ -6767,7 +6767,9 @@ void map::update_visibility_cache( const int zlev )
 
     cata::mdarray<int, point_bub_sm> sm_squares_seen = {};
 
-    auto &visibility_cache = get_cache( zlev ).visibility_cache;
+    level_cache &level = get_cache( zlev );
+    auto &visibility_cache = level.visibility_cache;
+    const bool clairvoyant = visibility_variables_cache.u_clairvoyance > 0;
 
     tripoint_bub_ms p;
     p.z() = zlev;
@@ -6775,6 +6777,15 @@ void map::update_visibility_cache( const int zlev )
     int &y = p.y();
     for( x = 0; x < MAPSIZE_X; x++ ) {
         for( y = 0; y < MAPSIZE_Y; y++ ) {
+            // With zero transmission, even a light source is invisible.
+            // Clairvoyance (including fields) bypasses obstruction.
+            if( !clairvoyant && level.seen_cache[x][y] == 0.0f &&
+                level.camera_cache[x][y] == 0.0f &&
+                ( !visibility_variables_cache.clairvoyance_field ||
+                  !level.field_cache[x / SEEX + y / SEEY * MAPSIZE] ) ) {
+                visibility_cache[x][y] = lit_level::BLANK;
+                continue;
+            }
             lit_level ll = apparent_light_at( p, visibility_variables_cache );
             visibility_cache[x][y] = ll;
             sm_squares_seen[ x / SEEX ][ y / SEEY ] += ( ll == lit_level::BRIGHT || ll == lit_level::LIT );
@@ -8698,12 +8709,23 @@ void map::actualize( const tripoint_rel_sm &grid )
     process_items_in_vehicles( *tmpsub );
     process_items_in_submap( *tmpsub, grid );
     explosion_handler::process_explosions();
+    // Uniform submaps have no furniture, placed traps, radiation or fields.
+    // Recheck after items and explosions, which can change that invariant.
+    if( tmpsub->is_uniform() ) {
+        const ter_id id = tmpsub->get_ter( point_sm_ms::zero );
+        const ter_t &terrain = id.obj();
+        if( terrain.emissions.empty() && terrain.trap == tr_null &&
+            !terrain.has_flag( ter_furn_flag::TFLAG_HARVESTED ) && id != ter_t_tree_maple_tapped ) {
+            tmpsub->last_touched = calendar::turn;
+            return;
+        }
+    }
     for( int x = 0; x < SEEX; x++ ) {
         for( int y = 0; y < SEEY; y++ ) {
             const tripoint_bub_ms pnt =  rebase_bub( coords::project_to<coords::ms>( grid ) + point( x, y ) );
             const point_sm_ms p( x, y );
-            const furn_t &furn = *this->furn( pnt );
-            const ter_t &terr = *this->ter( pnt );
+            const furn_t &furn = tmpsub->get_furn( p ).obj();
+            const ter_t &terr = tmpsub->get_ter( p ).obj();
             if( !furn.emissions.empty() ) {
                 field_furn_locs.push_back( pnt );
             }
@@ -8715,24 +8737,29 @@ void map::actualize( const tripoint_rel_sm &grid )
             if( trap_here != tr_null ) {
                 traplocs[trap_here.to_i()].push_back( pnt );
             }
-            const ter_t &ter = tmpsub->get_ter( p ).obj();
-            if( ter.trap != tr_null ) {
-                traplocs[ter.trap.to_i()].push_back( pnt );
+            if( terr.trap != tr_null ) {
+                traplocs[terr.trap.to_i()].push_back( pnt );
             }
 
-            if( do_funnels ) {
+            if( do_funnels && ( trap_here != tr_null || terr.trap != tr_null ) ) {
                 fill_funnels( pnt, tmpsub->last_touched );
             }
-
-            grow_plant( pnt );
-
-            restock_fruits( pnt, time_since_last_actualize );
-
-            produce_sap( pnt, time_since_last_actualize );
-
-            rad_scorch( pnt, time_since_last_actualize );
-
-            decay_cosmetic_fields( pnt, time_since_last_actualize );
+            if( furn.has_flag( ter_furn_flag::TFLAG_PLANT ) ) {
+                grow_plant( pnt );
+            }
+            if( terr.has_flag( ter_furn_flag::TFLAG_HARVESTED ) ) {
+                restock_fruits( pnt, time_since_last_actualize );
+            }
+            // Restocking can change the terrain. Inspect the current tile.
+            if( tmpsub->get_ter( p ) == ter_t_tree_maple_tapped ) {
+                produce_sap( pnt, time_since_last_actualize );
+            }
+            if( tmpsub->get_radiation( p ) != 0 ) {
+                rad_scorch( pnt, time_since_last_actualize );
+            }
+            if( tmpsub->get_field( p ).field_count() != 0 ) {
+                decay_cosmetic_fields( pnt, time_since_last_actualize );
+            }
         }
     }
 
@@ -9331,6 +9358,7 @@ void map::build_outside_cache( const int zlev )
     if( zlev < 0 ) {
         std::uninitialized_fill_n(
             &outside_cache[0][0], MAPSIZE_X * MAPSIZE_Y, false );
+        ch.outside_cache_dirty = false;
         return;
     }
 
@@ -9345,6 +9373,15 @@ void map::build_outside_cache( const int zlev )
                 continue;
             }
 
+            if( cur_submap->is_uniform() ) {
+                // A uniform submap has no furniture. Include the one-tile halo.
+                if( cur_submap->get_ter( point_sm_ms::zero ).obj().has_flag( ter_furn_flag::TFLAG_INDOORS ) ) {
+                    for( int x = smx * SEEX; x < ( smx + 1 ) * SEEX + 2; ++x ) {
+                        std::fill_n( &padded_cache[x][smy * SEEY], SEEY + 2, false );
+                    }
+                }
+                continue;
+            }
             for( int sx = 0; sx < SEEX; ++sx ) {
                 for( int sy = 0; sy < SEEY; ++sy ) {
                     point_sm_ms sp( sx, sy );
@@ -9502,14 +9539,29 @@ bool map::build_floor_cache( const int zlev )
                 continue;
             }
 
+            const auto is_gap = []( const ter_t & terrain ) {
+                return terrain.has_flag( ter_furn_flag::TFLAG_NO_FLOOR ) ||
+                       terrain.has_flag( ter_furn_flag::TFLAG_NO_FLOOR_WATER ) ||
+                       terrain.has_flag( ter_furn_flag::TFLAG_GOES_DOWN ) ||
+                       terrain.has_flag( ter_furn_flag::TFLAG_TRANSPARENT_FLOOR );
+            };
+            if( cur_submap->is_uniform() ) {
+                if( !is_gap( cur_submap->get_ter( point_sm_ms::zero ).obj() ) ) {
+                    continue;
+                }
+                // Furniture one level below can cover individual gaps.
+                if( !below_submap || below_submap->is_uniform() ) {
+                    for( int x = smx * SEEX; x < ( smx + 1 ) * SEEX; ++x ) {
+                        std::fill_n( &floor_cache[x][smy * SEEY], SEEY, false );
+                    }
+                    no_floor_gaps = false;
+                    continue;
+                }
+            }
             for( int sx = 0; sx < SEEX; ++sx ) {
                 for( int sy = 0; sy < SEEY; ++sy ) {
                     point_sm_ms sp( sx, sy );
-                    const ter_t &terrain = cur_submap->get_ter( sp ).obj();
-                    if( terrain.has_flag( ter_furn_flag::TFLAG_NO_FLOOR ) ||
-                        terrain.has_flag( ter_furn_flag::TFLAG_NO_FLOOR_WATER ) ||
-                        terrain.has_flag( ter_furn_flag::TFLAG_GOES_DOWN ) ||
-                        terrain.has_flag( ter_furn_flag::TFLAG_TRANSPARENT_FLOOR ) ) {
+                    if( is_gap( cur_submap->get_ter( sp ).obj() ) ) {
                         if( below_submap &&
                             below_submap->get_furn( sp ).obj().has_flag( ter_furn_flag::TFLAG_SUN_ROOF_ABOVE ) ) {
                             continue;
