@@ -15,6 +15,22 @@ namespace
 // sample directly without enabling automation or writing telemetry.
 thread_local sample *active = nullptr;
 std::optional<sample> action_sample;
+
+// Only advertise an exact MSVC switch when the build explicitly supplied it.
+constexpr const char *build_mode()
+{
+#if defined(_MSC_VER) && defined(CDDA_PERF_O2)
+    return "MSVC /O2";
+#elif defined(_MSC_VER) && defined(CDDA_PERF_OD)
+    return "MSVC /Od";
+#elif defined(_MSC_VER)
+    return "MSVC";
+#elif defined(__OPTIMIZE__)
+    return "optimized";
+#else
+    return "unoptimized";
+#endif
+}
 } // namespace
 
 sample::sample( const std::string &name ) : action( name )
@@ -51,6 +67,8 @@ scope::scope( phase next ) : owner( active )
         owner->change( next );
         owner->stats.shifts += next == phase::map_shift;
         owner->stats.loads += next == phase::map_load;
+        owner->stats.io_reads += next == phase::io;
+        owner->stats.generations += next == phase::generation;
     }
 }
 
@@ -72,14 +90,36 @@ result sample::finish()
         return std::chrono::duration<double, std::milli>( elapsed[static_cast<int>( p )] ).count();
     };
     stats.total_ms = std::chrono::duration<double, std::milli>( last - started ).count();
-    stats.map_ms = ms( phase::map_load ) + ms( phase::map_shift );
+    stats.map_ms = ms( phase::map_load ) + ms( phase::map_shift ) + ms( phase::map_update );
     stats.sim_ms = ms( phase::region ) + ms( phase::animal ) + ms( phase::npc ) +
                    ms( phase::monster ) + ms( phase::fire ) + ms( phase::history ) +
                    ms( phase::restore ) + ms( phase::other );
+    stats.io_ms = ms( phase::io );
+    stats.gen_ms = ms( phase::generation );
+    stats.cache_ms = ms( phase::cache );
+    stats.vision_ms = ms( phase::vision );
+    stats.spawn_ms = ms( phase::spawn );
+    stats.vehicle_ms = ms( phase::vehicle );
+    stats.ai_ms = ms( phase::ai );
+    stats.render_ms = ms( phase::render );
+    stats.rest_ms = ms( phase::outside );
     if( automation::telemetry::recording() ) {
         const auto work = animal_region::performance();
         automation::telemetry::emit( "timing", "主线程性能采样", [&]( JsonOut &out ) {
             out.member( "action", action );
+            out.member( "build", build_mode() );
+            out.member( "io_ms", stats.io_ms );
+            out.member( "gen_ms", stats.gen_ms );
+            out.member( "cache_ms", stats.cache_ms );
+            out.member( "vision_ms", stats.vision_ms );
+            out.member( "spawn_ms", stats.spawn_ms );
+            out.member( "vehicle_ms", stats.vehicle_ms );
+            out.member( "ai_ms", stats.ai_ms );
+            out.member( "render_ms", stats.render_ms );
+            out.member( "rest_ms", stats.rest_ms );
+            out.member( "io_reads", stats.io_reads );
+            out.member( "io_hits", stats.io_hits );
+            out.member( "generations", stats.generations );
             out.member( "total_ms", stats.total_ms );
             out.member( "sim_ms", stats.sim_ms );
             out.member( "map_ms", stats.map_ms );
@@ -103,6 +143,13 @@ result sample::finish()
         } );
     }
     return stats;
+}
+
+void submap_hit()
+{
+    if( active ) {
+        ++active->stats.io_hits;
+    }
 }
 
 bool measuring()

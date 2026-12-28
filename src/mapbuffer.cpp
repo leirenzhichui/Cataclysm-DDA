@@ -30,6 +30,7 @@
 #include "path_info.h"
 #include "point.h"
 #include "popup.h"
+#include "simulation_performance.h"
 #include "std_hash_fs_path.h"
 #include "string_formatter.h"
 #include "submap.h"
@@ -132,6 +133,7 @@ submap *mapbuffer::lookup_submap( const tripoint_abs_sm &p )
         return nullptr;
     }
 
+    simulation_performance::submap_hit();
     return iter->second.get();
 }
 
@@ -148,6 +150,7 @@ bool mapbuffer::submap_exists( const tripoint_abs_sm &p )
         return false;
     }
 
+    simulation_performance::submap_hit();
     return true;
 }
 
@@ -379,6 +382,7 @@ void mapbuffer::save_quad(
 // seeking around in them, so we're using the json streaming API.
 submap *mapbuffer::unserialize_submaps( const tripoint_abs_sm &p )
 {
+    const simulation_performance::scope perf_io( simulation_performance::phase::io );
     // Map the tripoint to the submap quad that stores it.
     const tripoint_abs_omt om_addr = project_to<coords::omt>( p );
     const cata_path dirname = find_dirname( om_addr );

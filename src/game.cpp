@@ -189,6 +189,7 @@
 #include "scent_map.h"
 #include "scores_ui.h"
 #include "sdltiles.h" // IWYU pragma: keep
+#include "simulation_performance.h"
 #include "sounds.h"
 #include "start_location.h"
 #include "stats_tracker.h"
@@ -1264,6 +1265,7 @@ vehicle *game::place_vehicle_nearby(
 //Make any nearby overmap npcs active, and put them in the right location.
 void game::load_npcs()
 {
+    const simulation_performance::scope perf_spawn( simulation_performance::phase::spawn );
     map &here = get_map();
     const int radius = HALF_MAPSIZE - 1;
     const tripoint_abs_sm abs_sub( here.get_abs_sub() );
@@ -1326,6 +1328,7 @@ void game::load_npcs()
 
 void game::load_npcs( map *here )
 {
+    const simulation_performance::scope perf_spawn( simulation_performance::phase::spawn );
     const int mapsize = here->getmapsize();
     // Cover the entire destination bubble, including its outer submaps.
     // Temporary maps used for explosions keep their existing search bounds.
@@ -13199,6 +13202,7 @@ point_rel_sm game::update_map( int &x, int &y, bool z_level_changed )
         return point_rel_sm::zero;
     }
 
+    const simulation_performance::scope perf_update( simulation_performance::phase::map_update );
     // this handles loading/unloading submaps that have scrolled on or off the viewport
     // NOLINTNEXTLINE(cata-use-named-point-constants)
     inclusive_rectangle<point_rel_sm> size_1( {-1, -1}, { 1, 1 } );
@@ -13262,6 +13266,7 @@ point_rel_sm game::update_map( int &x, int &y, bool z_level_changed )
 
 void game::update_overmap_seen()
 {
+    const simulation_performance::scope perf_vision( simulation_performance::phase::vision );
     const tripoint_abs_omt ompos = u.pos_abs_omt();
     const int dist = u.overmap_modified_sight_range( light_level( u.posz() ) );
     const int dist_squared = dist * dist;

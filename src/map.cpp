@@ -659,6 +659,7 @@ void map::on_vehicle_moved( const int smz )
 
 void map::vehmove()
 {
+    const simulation_performance::scope perf_vehicle( simulation_performance::phase::vehicle );
     // give vehicles movement points
     VehicleList vehicle_list;
     int minz = zlevels ? -OVERMAP_DEPTH : abs_sub.z();
@@ -6738,6 +6739,7 @@ void map::update_submaps_with_active_items()
 
 void map::update_visibility_cache( const int zlev )
 {
+    const simulation_performance::scope perf_cache( simulation_performance::phase::cache );
     Character &player_character = get_player_character();
     const tripoint_bub_ms pos = player_character.pos_bub( *this );
 
@@ -9029,6 +9031,7 @@ void map::spawn_monsters_submap( const tripoint_rel_sm &gp, bool ignore_sight, b
 
 void map::spawn_monsters( bool ignore_sight, bool spawn_nonlocal )
 {
+    const simulation_performance::scope perf_spawn( simulation_performance::phase::spawn );
     offscreen::casualty_batch casualties;
     if( this == &reality_bubble() ) {
         const simulation_performance::scope timing( simulation_performance::phase::animal );
@@ -9526,6 +9529,7 @@ bool map::build_floor_cache( const int zlev )
 
 void map::build_floor_caches()
 {
+    const simulation_performance::scope perf_cache( simulation_performance::phase::cache );
     const int minz = zlevels ? -OVERMAP_DEPTH : abs_sub.z();
     const int maxz = zlevels ? OVERMAP_HEIGHT : abs_sub.z();
     for( int z = minz; z <= maxz; z++ ) {
@@ -9601,6 +9605,7 @@ void map::do_vehicle_caching( int z )
 
 void map::build_map_cache( const int zlev, bool skip_lightmap )
 {
+    const simulation_performance::scope perf_cache( simulation_performance::phase::cache );
     const int minz = zlevels ? -OVERMAP_DEPTH : zlev;
     const int maxz = zlevels ? OVERMAP_HEIGHT : zlev;
     bool seen_cache_dirty = false;

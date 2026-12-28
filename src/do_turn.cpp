@@ -281,6 +281,7 @@ namespace
 {
 void monmove()
 {
+    const simulation_performance::scope perf_ai( simulation_performance::phase::ai );
     g->cleanup_dead();
     map &m = get_map();
     avatar &u = get_avatar();

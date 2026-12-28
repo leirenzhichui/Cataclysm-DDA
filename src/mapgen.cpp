@@ -85,6 +85,7 @@
 #include "regional_settings.h"
 #include "ret_val.h"
 #include "rng.h"
+#include "simulation_performance.h"
 #include "string_formatter.h"
 #include "submap.h"
 #include "talker.h"
@@ -806,6 +807,7 @@ static void GENERATOR_aftershock_ruin( map &md, const tripoint_abs_omt &p )
 void map::generate( const tripoint_abs_omt &p, const time_point &when, bool save_results,
                     bool run_post_process )
 {
+    const simulation_performance::scope perf_generation( simulation_performance::phase::generation );
     dbg( D_INFO ) << "map::generate( g[" << g.get() << "], p[" << p << "], "
                   "when[" << to_string( when ) << "] )";
 

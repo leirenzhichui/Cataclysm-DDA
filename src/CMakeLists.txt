@@ -79,6 +79,23 @@ if (TILES)
 
     target_link_libraries(cataclysm-tiles PRIVATE cataclysm-tiles-common)
     target_compile_definitions(cataclysm-tiles-common PUBLIC TILES )
+    if(MSVC)
+        set(CDDA_MSVC_PERF_MODE "AUTO" CACHE STRING
+            "Tiles profiling build: AUTO keeps the toolchain flags, Od disables optimization, O2 optimizes for speed")
+        set_property(CACHE CDDA_MSVC_PERF_MODE PROPERTY STRINGS AUTO Od O2)
+        if(CDDA_MSVC_PERF_MODE MATCHES "^(Od|O2)$")
+            string(TOUPPER "${CDDA_MSVC_PERF_MODE}" perf_mode)
+            # Retain debug runtime checks, which conflict with /O2.
+            foreach(target cataclysm-tiles-common cataclysm-tiles)
+                target_compile_options(${target} PRIVATE
+                    "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CONFIG:Debug>>>:/${CDDA_MSVC_PERF_MODE}>")
+                target_compile_definitions(${target} PRIVATE
+                    "$<$<NOT:$<CONFIG:Debug>>:CDDA_PERF_${perf_mode}>")
+            endforeach()
+        elseif(NOT CDDA_MSVC_PERF_MODE STREQUAL "AUTO")
+            message(FATAL_ERROR "CDDA_MSVC_PERF_MODE must be AUTO, Od or O2")
+        endif()
+    endif()
     if(NOT "${CMAKE_EXPORT_COMPILE_COMMANDS}")
         target_precompile_headers(cataclysm-tiles-common PUBLIC
             ${CMAKE_SOURCE_DIR}/pch/main-pch.hpp)

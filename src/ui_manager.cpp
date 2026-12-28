@@ -11,6 +11,7 @@
 #include "cata_scope_helpers.h"
 #include "cursesdef.h"
 #include "point.h"
+#include "simulation_performance.h"
 
 #if defined(EMSCRIPTEN)
 #include <emscripten.h>
@@ -357,6 +358,7 @@ void ui_adaptor::redraw()
 
 void ui_adaptor::redraw_invalidated( )
 {
+    const simulation_performance::scope perf_render( simulation_performance::phase::render );
     if( test_mode || ui_stack.empty() ) {
         return;
     }

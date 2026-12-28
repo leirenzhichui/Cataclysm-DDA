@@ -71,6 +71,7 @@
 #include "sdl_font.h"
 #include "sdl_gamepad.h"
 #include "sdlsound.h"
+#include "simulation_performance.h"
 #include "string_formatter.h"
 #include "uistate.h"
 #include "ui_manager.h"
@@ -539,6 +540,7 @@ SDL_Rect get_android_render_rect( float DisplayBufferWidth, float DisplayBufferH
 
 void refresh_display()
 {
+    const simulation_performance::scope perf_render( simulation_performance::phase::render );
     needupdate = false;
     lastupdate = SDL_GetTicks();
 
