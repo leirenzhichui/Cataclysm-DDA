@@ -756,6 +756,164 @@ TEST_CASE( "animal_hunger_and_foraging", "[offscreen][overmap][animal]" )
             CHECK( offscreen::identity( rabbit ) == id );
         }
     }
+    SECTION( "wildlife shares finite adjacent resources over connected terrain" ) {
+        const auto east = pos + point::east;
+        const auto west = pos + point::west;
+        const auto north = pos + point::north;
+        const auto south = pos + point::south;
+        submap &e = remote_ground( east );
+        submap &w = remote_ground( west );
+        submap &n = remote_ground( north );
+        submap &s = remote_ground( south );
+        restore_on_out_of_scope restore_e( std::move( e ) );
+        restore_on_out_of_scope restore_w( std::move( w ) );
+        restore_on_out_of_scope restore_n( std::move( n ) );
+        restore_on_out_of_scope restore_s( std::move( s ) );
+        std::map<tripoint_abs_omt, oter_id> original_tiles;
+        on_out_of_scope restore_tiles( [&]() {
+            for( const auto &entry : original_tiles ) {
+                overmap_buffer.ter_set( entry.first, entry.second );
+            }
+        } );
+        for( const auto &key : { pos, east, west, north, south } ) {
+            const auto tile = project_to<coords::omt>( key );
+            original_tiles.emplace( tile, overmap_buffer.ter( tile ) );
+            overmap_buffer.ter_set( tile, oter_str_id( "field" ).id() );
+            submap &ground = remote_ground( key );
+            ground = submap();
+            ground.set_all_ter( key == east || key == pos ? grass.id() : solid.id() );
+        }
+        SECTION( "one trip debits the neighbor and cannot cross a wall or exhaust its reserve" ) {
+            monster &deer = place( "mon_deer", 0 );
+            const int before = animal_habitat::food_score( east, began, false );
+            REQUIRE( animal_habitat::range_meal( deer, sm, began ) );
+            CHECK( animal_habitat::food_score( east, began, false ) == before - 2 );
+            CHECK( animal_habitat::inspect( pos ).meals == 0 );
+            CHECK( deer.pos_abs() == start );
+            for( int y = 0; y < SEEY; ++y ) {
+                e.set_ter( point_sm_ms( 0, y ), solid.id() );
+            }
+            CHECK_FALSE( animal_habitat::range_meal( deer, sm, began ) );
+            e.set_all_ter( grass.id() );
+            deer.friendly = -1;
+            CHECK_FALSE( animal_habitat::range_meal( deer, sm, began ) );
+            deer.friendly = 0;
+            monster &rabbit = place( "mon_wild_rabbit", 1 );
+            CHECK_FALSE( animal_habitat::range_meal( rabbit, sm, began ) );
+            animal_habitat::scoped_survey survey( true );
+            int meals = 1;
+            while( meals < 200 && animal_habitat::range_meal( deer, sm, began ) ) {
+                ++meals;
+            }
+            const auto r = animal_habitat::inspect( east );
+            CHECK( meals < 200 );
+            CHECK( r.meals == meals );
+            CHECK( r.portions == r.limit - meals * 2 );
+            CHECK( r.portions >= r.limit / 4 );
+            CHECK( r.portions >= r.winter_store );
+        }
+        SECTION( "a wolf cannot spend tomorrow's prey and consumes no grass" ) {
+            monster &wolf = place( "mon_wolf", 0 );
+            REQUIRE( animal_habitat::range_meal( wolf, sm, began + 1_days ) );
+            CHECK_FALSE( animal_habitat::range_meal( wolf, sm, began ) );
+            CHECK( animal_habitat::prey_stock( east ) == 83 );
+            CHECK( animal_habitat::inspect( east ).meals == 0 );
+        }
+        SECTION( "one smoke snapshot cannot starve the whole region retroactively" ) {
+            monster &deer = place( "mon_deer", 0 );
+            for( int y = 0; y < SEEY; ++y ) {
+                for( int x = 0; x < SEEX; ++x ) {
+                    sm.get_field( point_sm_ms( x, y ) ).add_field( fd_smoke, 1 );
+                }
+            }
+            calendar::turn += 365_days;
+            const animal_habitat::scoped_survey survey( true );
+            CHECK_FALSE( animal_habitat::natural_step( start, sm ) );
+            CHECK_FALSE( animal_habitat::feed( deer, sm, calendar::turn, false ) );
+            CHECK( animal_habitat::feed( deer, sm, began, false ) );
+            CHECK( animal_habitat::range_meal( deer, sm, began ) );
+            CHECK_FALSE( animal_habitat::range_meal( deer, sm, calendar::turn ) );
+            CHECK_FALSE( animal_habitat::feed( deer, sm, calendar::turn - 6_hours + 1_seconds, false ) );
+            CHECK( sm.get_field( pen ).find_field( fd_smoke ) != nullptr );
+        }
+        SECTION( "fire blocks access even during a long catch-up" ) {
+            monster &deer = place( "mon_deer", 0 );
+            sm.get_field( pen ).add_field( fd_fire, 2 );
+            calendar::turn += 365_days;
+            CHECK_FALSE( animal_habitat::feed( deer, sm, began, false ) );
+            CHECK_FALSE( animal_habitat::range_meal( deer, sm, began ) );
+        }
+        SECTION( "a sealed deer still consumes its reserves" ) {
+            sm.set_all_ter( solid.id() );
+            sm.set_ter( pen, dirt.id() );
+            monster &deer = place( "mon_deer", 0 );
+            advance( 9_days );
+            CHECK_FALSE( deer.is_dead() );
+            advance( 1_days );
+            CHECK( deer.is_dead() );
+            CHECK( offscreen::death_time( deer ) == began + 10_days );
+            CHECK( animal_habitat::inspect( east ).meals == 0 );
+        }
+        SECTION( "one year in hourly and six hour steps gives the same food ledger" ) {
+            for( submap *ground : { &w, &n, &s } ) {
+                ground->set_all_ter( grass.id() );
+            }
+            const auto simulate_diet = [&]( int seconds ) {
+                animal_habitat::clear();
+                sm.set_all_ter( grass.id() );
+                monster deer( mtype_id( "mon_deer" ) );
+                deer.spawn( start );
+                bool approaching = false;
+                auto step = start;
+                const int year = to_turns<int>( calendar::season_length() * 4 );
+                int elapsed = 0;
+                animal_habitat::scoped_survey survey( seconds == 21600 );
+                while( elapsed < year ) {
+                    const int dt = std::min( seconds, year - elapsed );
+                    elapsed += dt;
+                    const bool alive = animal_needs::remote_turn( deer, dt,
+                                       began + time_duration::from_seconds( elapsed ), sm, {}, false, step,
+                                       approaching, []( const tripoint_abs_ms & ) { return false; } );
+                    if( !alive || step != start ) {
+                        break;
+                    }
+                }
+                std::vector<int> result{ elapsed, animal_needs::natural_meals( deer ),
+                                         inspect( deer ).fullness, inspect( deer ).reserve };
+                for( const auto &key : { pos, east, west, north, south } ) {
+                    const auto r = animal_habitat::inspect( key );
+                    result.push_back( r.meals );
+                    result.push_back( r.portions );
+                }
+                return result;
+            };
+            const auto slow = simulate_diet( 3600 );
+            const auto fast = simulate_diet( 21600 );
+            CHECK( slow == fast );
+            CHECK( fast[1] == to_days<int>( calendar::season_length() ) * 8 );
+        }
+        SECTION( "several years of shifts do not require the animal to leave its range" ) {
+            for( const std::string &id : { std::string( "mon_deer" ), std::string( "mon_wolf" ) } ) {
+                DYNAMIC_SECTION( id ) {
+                    for( submap *ground : { &w, &n, &s } ) {
+                        ground->set_all_ter( grass.id() );
+                    }
+                    monster &animal = place( id, 0 );
+                    const auto length = calendar::season_length() * 4;
+                    advance( length * 10 );
+                    CHECK_FALSE( animal.is_dead() );
+                    CHECK( animal_needs::history( animal ).crossings == 0 );
+                    CHECK( animal.pos_abs() == start );
+                    const auto meals = animal_needs::natural_meals( animal ) +
+                                       animal_needs::history( animal ).small_prey;
+                    CHECK( meals >= to_days<int>( length ) * 20 - 1 );
+                    advance( 0_seconds );
+                    CHECK( animal_needs::natural_meals( animal ) +
+                           animal_needs::history( animal ).small_prey == meals );
+                }
+            }
+        }
+    }
     SECTION( "small prey are finite and independent of plant stock" ) {
         const auto tile = project_to<coords::omt>( pos );
         const auto old = overmap_buffer.ter( tile );
