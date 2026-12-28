@@ -217,23 +217,36 @@ void update_pressure( habitat &h )
 // Adjacent occupied habitats exchange a small fraction of their abundance.
 // Read the previous month for every cell before publishing the next one.
 struct connected_site {
-    cell key;
-    habitat *state;
-    std::array<const habitat *, 4> neighbors{};
+    const cell *key = nullptr;
+    habitat *state = nullptr;
+    int since = 0;
+    levels reception{};
+    std::array<const connected_site *, 4> neighbors{};
 };
 
-habitat evolve( const connected_site &site, int m )
+// A component shares one calendar. Only a new site's first partial month
+// may cover a different set of disabled intervals.
+struct month_summary {
+    int m;
+    int from = boundary( m - 1 );
+    int at = boundary( m );
+    bool enabled = offscreen::enabled_elapsed( time_point( from ), time_point( at ) ) > 0_turns;
+    season_type season = season_of_year( time_point( at - 1 ) );
+};
+
+habitat evolve( const connected_site &site, const month_summary &period )
 {
-    const cell &key = site.key;
+    const cell &key = *site.key;
     const habitat &old = *site.state;
     habitat next = old;
-    const int at = boundary( m );
-    next.through = at;
-    if( offscreen::enabled_elapsed( time_point( old.through ), time_point( at ) ) <= 0_turns ) {
+    const int m = period.m;
+    next.through = period.at;
+    if( old.through == period.from ? !period.enabled :
+        offscreen::enabled_elapsed( time_point( old.through ), time_point( period.at ) ) <= 0_turns ) {
         return next;
     }
     ++next.months;
-    const auto season = season_of_year( time_point( at - 1 ) );
+    const auto season = period.season;
     const bool winter = season == WINTER;
     const double growth = winter ? 0.05 : season == SPRING ? 0.46 : season == SUMMER ? 0.32 : 0.18;
     const levels counts = population( old );
@@ -250,17 +263,19 @@ habitat evolve( const connected_site &site, int m )
     next.threat = old.threat * 0.92;
     levels net{};
     double hunters = old.abundance[wolves];
-    for( const habitat *other : site.neighbors ) {
-        if( !other || month( other->through ) != m - 1 ) {
+    for( const connected_site *other : site.neighbors ) {
+        // All sites advance in lockstep after their initial month, even
+        // across disabled intervals. Later arrivals cannot exchange yet.
+        if( !other || other->since >= m ) {
             continue;
         }
-        const habitat &neighbor = *other;
+        const habitat &neighbor = *other->state;
         hunters += neighbor.abundance[wolves] * 0.20;
         // Each directed flow depends on the receiving habitat. The neighbor
         // computes the opposite net flow using the same two snapshots.
         for( size_t k = 0; k < kinds; ++k ) {
-            net[k] += neighbor.abundance[k] * clip( old.slots[k] / abundance_units[k] ) -
-                      old.abundance[k] * clip( neighbor.slots[k] / abundance_units[k] );
+            net[k] += neighbor.abundance[k] * site.reception[k] -
+                      old.abundance[k] * other->reception[k];
         }
     }
     // Large temporary packs should not wipe out all prey in one update.
@@ -307,24 +322,36 @@ bool absorb( const cell &key, time_point since )
     tripoint_om_sm local;
     std::tie( region, local ) = project_remain<coords::om>( key );
     overmap *om = overmap_buffer.get_existing( region );
-    submap *sm = om ? MAPBUFFER.lookup_submap( key ) : nullptr;
-    if( !sm || !safe( *om, key, *sm ) ) {
+    if( !om ) {
         return false;
     }
     const auto clock = om->offscreen_updates.find( local );
     const auto bucket = om->monster_map.equal_range( local );
+    // Reject ineligible handoffs using resident overmap data before a
+    // lookup can load an entire quad from disk.
+    const bool empty = bucket.first == bucket.second;
+    if( empty ? !records.count( key ) : clock == om->offscreen_updates.end() ) {
+        return false;
+    }
     levels counts{};
     int total = 0;
     for( auto it = bucket.first; it != bucket.second; ++it ) {
         monster &mon = it->second;
-        if( mon.is_dead() || !ordinary( mon ) || !animal_habitat::suitable_site( mon.pos_abs(), *sm ) ) {
+        if( mon.is_dead() || !ordinary( mon ) ) {
             return false;
         }
         ++counts[species( mon )];
         ++total;
     }
-    if( ( total && clock == om->offscreen_updates.end() ) || ( !total && !records.count( key ) ) ) {
+    submap *sm = MAPBUFFER.lookup_submap( key );
+    if( !sm || !safe( *om, key, *sm ) ) {
         return false;
+    }
+    const animal_habitat::scoped_survey survey( true );
+    for( auto it = bucket.first; it != bucket.second; ++it ) {
+        if( !animal_habitat::suitable_site( it->second.pos_abs(), *sm ) ) {
+            return false;
+        }
     }
     if( clock != om->offscreen_updates.end() ) {
         if( !offscreen::progress( key, clock->second ).actions.empty() ) {
@@ -394,61 +421,70 @@ void advance( const std::set<cell> &roots )
     // Links are cardinal and exchange both ways. Advancing an arbitrary
     // rectangle would consume a neighbor's past without applying its side
     // of the transfer. Discover the due connected components exactly once.
-    std::set<cell> seen;
-    std::vector<connected_site> sites;
-    const auto discover = [&]( const cell &key ) -> const habitat * {
+    // Node addresses survive discovery and sorting. Cache both missing
+    // neighbors and static habitat weights only for this settlement.
+    std::map<cell, connected_site> seen;
+    std::vector<connected_site *> sites;
+    const auto discover = [&]( const cell &key ) -> const connected_site * {
         ++work.scanned;
-        const bool first = seen.insert( key ).second;
-        if( first && !departures.empty() && !active( key ) ) {
+        auto [entry, first] = seen.try_emplace( key );
+        connected_site &site = entry->second;
+        if( !first ) {
+            return site.state ? &site : nullptr;
+        }
+        if( !departures.empty() && !active( key ) ) {
             handoff_if_due( key );
         }
         const auto it = records.find( key );
         if( it == records.end() || !it->second.remote || month( it->second.through ) >= last ) {
             return nullptr;
         }
-        if( first ) {
-            sites.push_back( { key, &it->second } );
+        site.key = &entry->first;
+        site.state = &it->second;
+        site.since = month( site.state->through );
+        for( size_t k = 0; k < kinds; ++k ) {
+            site.reception[k] = clip( site.state->slots[k] / abundance_units[k] );
         }
-        return &it->second;
+        sites.push_back( &site );
+        return &site;
     };
     for( const cell &key : roots ) {
         discover( key );
     }
     for( size_t i = 0; i < sites.size(); ++i ) {
+        connected_site &site = *sites[i];
         size_t n = 0;
         for( const point &d : { point::north, point::south, point::east, point::west } ) {
-            // Discovery can reallocate sites. Only retain pointers into
-            // records, whose nodes are stable until the world is cleared.
-            const habitat *neighbor = discover( sites[i].key + d );
-            sites[i].neighbors[n++] = neighbor;
+            site.neighbors[n++] = discover( *site.key + d );
         }
     }
     if( sites.empty() ) {
         return;
     }
-    std::sort( sites.begin(), sites.end(), []( const connected_site &a, const connected_site &b ) {
-        return a.state->through < b.state->through;
+    std::sort( sites.begin(), sites.end(), []( const connected_site *a, const connected_site *b ) {
+        return a->since < b->since;
     } );
     std::vector<habitat> updates( sites.size() );
-    for( const connected_site &site : sites ) {
-        account( *site.state, -1 );
+    for( const connected_site *site : sites ) {
+        account( *site->state, -1 );
     }
     size_t ready = 0;
-    for( int m = month( sites.front().state->through ) + 1; m <= last; ++m ) {
-        while( ready < sites.size() && month( sites[ready].state->through ) < m ) {
+    for( int m = sites.front()->since + 1; m <= last; ++m ) {
+        const month_summary period{ m };
+        while( ready < sites.size() && sites[ready]->since < m ) {
             ++ready;
         }
         for( size_t i = 0; i < ready; ++i ) {
-            updates[i] = evolve( sites[i], m );
+            updates[i] = evolve( *sites[i], period );
         }
         for( size_t i = 0; i < ready; ++i ) {
-            *sites[i].state = updates[i];
+            *sites[i]->state = updates[i];
         }
         work.steps += ready;
     }
     work.processed += sites.size();
-    for( const connected_site &site : sites ) {
-        account( *site.state, 1 );
+    for( const connected_site *site : sites ) {
+        account( *site->state, 1 );
     }
 }
 
@@ -507,6 +543,7 @@ void wander( const cell &key, overmap &om, const tripoint_om_sm &local, const su
 
 void realize( const cell &key, habitat &h, overmap &om, const tripoint_om_sm &local, submap &sm )
 {
+    const animal_habitat::scoped_survey survey( true );
     const auto bucket = om.monster_map.equal_range( local );
     std::set<tile> occupied;
     for( auto it = bucket.first; it != bucket.second; ++it ) {
@@ -678,6 +715,12 @@ void return_to_map( const std::set<cell> &keys )
         if( !remote && it == departures.end() ) {
             continue;
         }
+        const time_duration away = remote ? 0_turns :
+                                   offscreen::enabled_elapsed( it->second, calendar::turn );
+        if( !remote && ( !enabled() || away < 1_minutes || away >= memory ) ) {
+            forget( key );
+            continue;
+        }
         point_abs_om region;
         tripoint_om_sm local;
         std::tie( region, local ) = project_remain<coords::om>( key );
@@ -685,8 +728,8 @@ void return_to_map( const std::set<cell> &keys )
         submap *sm = om ? MAPBUFFER.lookup_submap( key ) : nullptr;
         if( sm && remote ) {
             realize( key, records.at( key ), *om, local, *sm );
-        } else if( sm && enabled() ) {
-            wander( key, *om, local, *sm, offscreen::enabled_elapsed( it->second, calendar::turn ) );
+        } else if( sm ) {
+            wander( key, *om, local, *sm, away );
         }
         forget( key );
     }

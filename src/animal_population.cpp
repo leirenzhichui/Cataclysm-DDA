@@ -239,6 +239,9 @@ bool slow_breeder( const mtype_id &id )
 
 void settle( landscape &land, std::set<tile> &occupied, bool remote, time_point when )
 {
+    // Transfers change occupancy, not the ground or biome. Keep checking
+    // occupants for each candidate, but share terrain across this pass.
+    const animal_habitat::scoped_survey survey( true );
     const int now = to_turn<int>( when );
     if( !salt ) {
         salt = g->get_seed() | 1U;

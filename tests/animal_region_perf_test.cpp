@@ -6,6 +6,7 @@
 #include <sstream>
 #include <string>
 
+#include "animal_habitat.h"
 #include "animal_region.h"
 #include "calendar.h"
 #include "cata_catch.h"
@@ -15,10 +16,13 @@
 #include "json_loader.h"
 #include "map.h"
 #include "offscreen_events.h"
+#include "offscreen_region.h"
+#include "omdata.h"
 #include "options_helpers.h"
 #include "overmapbuffer.h"
 #include "point.h"
 #include "simulation_performance.h"
+#include "type_id.h"
 
 namespace
 {
@@ -103,7 +107,7 @@ cell block_origin( int i )
     return origin + point( 100 * i, 0 );
 }
 
-void populate( int count, int width, int blocks, bool stagger = false )
+void populate( int count, int width, int blocks, time_duration stagger = 0_turns )
 {
     std::ostringstream text;
     text << R"({"regional_seed":17,"regional_departures":[],"regional_ecology":[)";
@@ -117,7 +121,7 @@ void populate( int count, int width, int blocks, bool stagger = false )
             text << ',';
         }
         text << R"({"key":[)" << at.x() << ',' << at.y() << R"(,0],"remote":true,"through":)"
-             << ( stagger && i == 3 ? to_turns<int>( calendar::season_length() ) : 0 )
+             << ( i == 3 ? to_turns<int>( stagger ) : 0 )
              << R"(,"months":0,"abundance":[)" << ( i % 2 ? "0.0,0.6" : "0.7,0.0" )
              << R"(,0.3,0.4],"residual":[0,0,0,0],"vegetation":1,"prey":1,)"
              << R"("pressure":0,"threat":0,"quality":1})";
@@ -181,7 +185,7 @@ TEST_CASE( "regional_demand_driven_settlement", "[offscreen][animal]" )
     region_fixture world;
     const auto year = calendar::season_length() * 4;
     SECTION( "cross-boundary migration is independent of entry side, polling and reload" ) {
-        populate( 50, 4, 2, true );
+        populate( 50, 4, 2, calendar::season_length() );
         const auto start = snapshot();
         calendar::turn += year;
         background();
@@ -267,6 +271,75 @@ TEST_CASE( "regional_demand_driven_settlement", "[offscreen][animal]" )
         CHECK( performance().departures == 1 );
         CHECK( overmap_buffer.loaded_overmaps().size() == loaded );
     }
+}
+
+TEST_CASE( "regional_summary_partial_month_pause", "[offscreen][animal]" )
+{
+    region_fixture world;
+    populate( 4, 2, 1, 20_days );
+    calendar::turn += 10_days;
+    {
+        override_option pause( "OFFSCREEN_SIMULATION", "false" );
+        offscreen::sync_option();
+        calendar::turn += 60_days;
+    }
+    offscreen::sync_option();
+    calendar::turn += 21_days;
+    animal_region::prepare( origin, 1 );
+    CHECK( animal_region::performance().steps == 12 );
+    const JsonObject saved = json_loader::from_string( snapshot() ).get_object();
+    saved.allow_omitted_members();
+    int total = 0;
+    for( JsonObject row : saved.get_array( "regional_ecology" ) ) {
+        row.allow_omitted_members();
+        cell key;
+        row.read( "key", key );
+        // The late arrival misses the first month entirely. All four
+        // miss the second and resume together during the third.
+        const int expected = key == origin + point( 1, 1 ) ? 1 : 2;
+        CHECK( row.get_int( "months" ) == expected );
+        CHECK( row.get_int( "through" ) == to_turns<int>( 91_days ) );
+        ++total;
+    }
+    CHECK( total == 4 );
+}
+
+TEST_CASE( "habitat_summary_refreshes_without_submap_io", "[offscreen][animal][overmap]" )
+{
+    region_fixture world;
+    const auto base = project_to<coords::omt>( get_map().get_abs_sub().xy() );
+    overmap_buffer.get( project_to<coords::om>( base ) );
+    for( int i = 0; i < 1024; ++i ) {
+        const tripoint_abs_omt pos( base + point( i % 32 - 16, i / 32 - 16 ), 0 );
+        const auto loc = offscreen::region::inspect( pos );
+        if( !loc.extra.empty() || !loc.special.empty() || loc.type.guard == "unloaded" ) {
+            continue;
+        }
+        const oter_id original = overmap_buffer.ter( pos );
+        on_out_of_scope restore_terrain( [&]() {
+            overmap_buffer.ter_set( pos, original );
+        } );
+        const cell key = project_to<coords::sm>( pos );
+        const auto prey = [&]( const char *name ) {
+            overmap_buffer.ter_set( pos, oter_str_id( name ).id() );
+            const animal_habitat::scoped_survey survey( true );
+            simulation_performance::sample sample( "biome_survey" );
+            const int first = animal_habitat::food_score( key, calendar::turn, true );
+            const int second = animal_habitat::food_score( key + point::east, calendar::turn, true );
+            const auto timing = sample.finish();
+            CHECK( first == second );
+            CHECK( timing.io_hits == 0 );
+            CHECK( timing.io_reads == 0 );
+            CHECK( timing.generations == 0 );
+            return first;
+        };
+        const int field = prey( "field" );
+        CHECK( field > 0 );
+        CHECK( prey( "forest" ) == 2 * field );
+        CHECK( prey( "field" ) == field );
+        return;
+    }
+    FAIL( "No ordinary overmap tile available for a survey" );
 }
 
 TEST_CASE( "animal_region_distant_and_dense_scale", "[.][animal_region_perf]" )

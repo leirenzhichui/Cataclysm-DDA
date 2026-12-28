@@ -33,6 +33,16 @@
 
 namespace animal_habitat
 {
+struct biome_summary {
+    int rate = 0;
+    int prey = 0;
+    bool forest = false;
+    bool wet = false;
+    bool farm = false;
+    bool urban = false;
+    bool urban_open = false;
+};
+
 // Owned by the current synchronous catch-up only. Never persist map pointers,
 // stock, animal positions or random choices across calls.
 struct terrain_cache {
@@ -40,7 +50,7 @@ struct terrain_cache {
     std::map<std::tuple<tripoint_abs_ms, bool, int>, std::vector<tripoint_abs_sm>> neighbors;
     std::map<std::pair<tripoint_abs_sm, bool>, capacity_profile> profiles;
     std::map<const submap *, bool> loose_items;
-    std::map<tripoint_abs_sm, int> prey_rates;
+    std::map<tripoint_abs_omt, biome_summary> biomes;
     std::map<tripoint_abs_sm, int> plant_rates;
 };
 static thread_local terrain_cache *cache = nullptr;
@@ -110,9 +120,8 @@ int64_t growth( int start, int end, bool prey = false )
     return total;
 }
 
-int rate_at( const tripoint_abs_sm &key )
+int base_rate( const offscreen::region::location &loc, const std::string &name )
 {
-    const auto loc = offscreen::region::inspect( project_to<coords::omt>( key ) );
     if( !loc.type.attributes.anomaly.empty() || loc.type.source != "dda" ) {
         return 0;
     }
@@ -128,7 +137,6 @@ int rate_at( const tripoint_abs_sm &key )
         ( loc.special.empty() || loc.special == "meadow_mutable" ) ) {
         return 4;
     }
-    const std::string name = offscreen::wild::habitat( loc );
     if( name == "field" || name == "farm" || name == "forest" || name == "forest_thick" ||
         name == "forest_trail" ) {
         return 4;
@@ -136,9 +144,45 @@ int rate_at( const tripoint_abs_sm &key )
     return name == "wetland" || name == "shore" ? 3 : 0;
 }
 
+// Four submaps share the same overmap descriptor. Retain only immutable
+// classification, never ground cover, stocks or a decision to place an animal.
+biome_summary biome_at( const tripoint_abs_sm &key )
+{
+    const auto omt = project_to<coords::omt>( key );
+    if( cache ) {
+        const auto it = cache->biomes.find( omt );
+        if( it != cache->biomes.end() ) {
+            return it->second;
+        }
+    }
+    const auto loc = offscreen::region::inspect( omt );
+    const std::string kind = offscreen::wild::habitat( loc );
+    biome_summary result;
+    result.rate = base_rate( loc, kind );
+    const bool woodland = kind == "forest" || kind == "forest_thick";
+    result.prey = !result.rate ? 0 : woodland ? 2 : 1;
+    result.forest = woodland || kind == "forest_trail";
+    result.wet = kind == "wetland" || kind == "shore";
+    result.farm = kind == "farm";
+    result.urban = loc.type.attributes.settlement;
+    result.urban_open = result.urban && loc.type.source == "dda" && loc.extra.empty() &&
+                        loc.special.empty() && loc.type.attributes.anomaly.empty();
+    // A neighboring overmap can still be loaded by another handoff.
+    if( cache && loc.type.guard != "unloaded" ) {
+        cache->biomes.emplace( omt, result );
+    }
+    return result;
+}
+
+int cover_rate( int rate, int cover )
+{
+    // Extensive vegetation loss reduces the rate of replenishment.
+    return cover < SEEX * SEEY * 2 / 3 ? std::min( rate, 2 ) : rate;
+}
+
 int compute_plant_rate( const tripoint_abs_sm &key, const submap &sm )
 {
-    const int rate = rate_at( key );
+    const int rate = biome_at( key ).rate;
     if( !rate ) {
         return 0;
     }
@@ -150,9 +194,7 @@ int compute_plant_rate( const tripoint_abs_sm &key, const submap &sm )
             }
         }
     }
-    // Allow room for sparse trees and normal grazing marks. Extensive loss
-    // of vegetation reduces both capacity and the rate of replenishment.
-    return cover < SEEX * SEEY * 2 / 3 ? std::min( rate, 2 ) : rate;
+    return cover_rate( rate, cover );
 }
 
 int plant_rate( const tripoint_abs_sm &key, const submap &sm )
@@ -319,18 +361,17 @@ static capacity_profile assess( const tripoint_abs_sm &key, const submap &sm, bo
     if( key.z() != 0 || sm.camp || !sm.vehicles.empty() || !sm.partial_constructions.empty() ) {
         return p;
     }
-    const auto loc = offscreen::region::inspect( project_to<coords::omt>( key ) );
-    const auto kind = offscreen::wild::habitat( loc );
-    const bool forest = kind == "forest" || kind == "forest_thick" || kind == "forest_trail";
-    const bool wet = kind == "wetland" || kind == "shore";
-    const bool farm = kind == "farm";
-    const bool urban = loc.type.attributes.settlement;
+    const biome_summary biome = biome_at( key );
+    const bool forest = biome.forest;
+    const bool wet = biome.wet;
+    const bool farm = biome.farm;
+    const bool urban = biome.urban;
     // Urban scores describe open ground only. They do not grant permission
     // to feed or place animals inside buildings or protected map specials.
-    if( !rate_at( key ) && !( urban && loc.type.source == "dda" && loc.extra.empty() &&
-                              loc.special.empty() && loc.type.attributes.anomaly.empty() ) ) {
+    if( !biome.rate && !biome.urban_open ) {
         return p;
     }
+    int cover = 0;
     int plants = 0;
     int shelter = 0;
     int water = 0;
@@ -340,6 +381,10 @@ static capacity_profile assess( const tripoint_abs_sm &key, const submap &sm, bo
         for( int x = 0; x < SEEX; ++x ) {
             const point_sm_ms at( x, y );
             const ter_t &ter = sm.get_ter( at ).obj();
+            // Replenishment counts all grass. Capacity only counts grass
+            // on accessible outdoor tiles, so keep the two totals separate.
+            const bool grass = ter.has_flag( ter_furn_flag::TFLAG_GRAZABLE );
+            cover += grass;
             if( ter.has_flag( ter_furn_flag::TFLAG_INDOORS ) ) {
                 continue;
             }
@@ -348,12 +393,15 @@ static capacity_profile assess( const tripoint_abs_sm &key, const submap &sm, bo
                 ++unsafe;
                 continue;
             }
-            plants += ter.has_flag( ter_furn_flag::TFLAG_GRAZABLE );
+            plants += grass;
             shelter += ter.has_flag( ter_furn_flag::TFLAG_TREE ) ||
                        ter.has_flag( ter_furn_flag::TFLAG_SHRUB );
             water += ter.has_flag( ter_furn_flag::TFLAG_SWIMMABLE ) &&
                      !ter.has_flag( ter_furn_flag::TFLAG_SALT_WATER );
         }
+    }
+    if( cache ) {
+        cache->plant_rates.emplace( key, cover_rate( biome.rate, cover ) );
     }
     constexpr int area = SEEX * SEEY;
     const bool toxic = polluted >= area / 4;
@@ -469,7 +517,7 @@ bool natural_step( const tripoint_abs_ms &pos, const submap &sm, time_point when
 
 bool suitable_site( const tripoint_abs_ms &pos, const submap &sm, time_point when )
 {
-    return corridor( pos, sm, past_shift( when ) ) && rate_at( project_to<coords::sm>( pos ) ) > 0;
+    return corridor( pos, sm, past_shift( when ) ) && biome_at( project_to<coords::sm>( pos ) ).rate > 0;
 }
 
 static bool feeding_range( const monster &mon, const submap &sm, bool past )
@@ -605,26 +653,9 @@ bool feed( const monster &mon, submap &sm, time_point when, bool local )
 
 // Small prey are a separate finite resource. A lean field supplies one
 // portion per summer day. Forest cover supports twice that rate.
-static int compute_prey_rate( const tripoint_abs_sm &key )
-{
-    if( !rate_at( key ) ) {
-        return 0;
-    }
-    const auto loc = offscreen::region::inspect( project_to<coords::omt>( key ) );
-    const auto name = offscreen::wild::habitat( loc );
-    return name == "forest" || name == "forest_thick" ? 2 : 1;
-}
-
 static int prey_rate( const tripoint_abs_sm &key )
 {
-    if( !cache ) {
-        return compute_prey_rate( key );
-    }
-    auto entry = cache->prey_rates.try_emplace( key );
-    if( entry.second ) {
-        entry.first->second = compute_prey_rate( key );
-    }
-    return entry.first->second;
+    return biome_at( key ).prey;
 }
 
 // Search from the actual tile. Diagonal patches require a connected side;
@@ -818,10 +849,21 @@ bool range_meal( monster &mon, const submap &home, time_point when )
     return false;
 }
 
+static int available_plant_rate( const tripoint_abs_sm &key )
+{
+    if( cache ) {
+        const auto it = cache->plant_rates.find( key );
+        if( it != cache->plant_rates.end() ) {
+            return it->second;
+        }
+    }
+    const submap *sm = MAPBUFFER.lookup_submap( key );
+    return sm ? plant_rate( key, *sm ) : 0;
+}
+
 int food_score( const tripoint_abs_sm &key, time_point when, bool predator )
 {
-    const submap *sm = MAPBUFFER.lookup_submap( key );
-    const int rate = predator ? prey_rate( key ) : sm ? plant_rate( key, *sm ) : 0;
+    const int rate = predator ? prey_rate( key ) : available_plant_rate( key );
     if( !rate ) {
         return 0;
     }
