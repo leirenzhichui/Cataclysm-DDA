@@ -7,6 +7,7 @@
 #include "automation_telemetry.h"
 #include "json.h"
 #include "mapbuffer.h"
+#include "vehicle_performance.h"
 
 namespace simulation_performance
 {
@@ -16,6 +17,17 @@ namespace
 // sample directly without enabling automation or writing telemetry.
 thread_local sample *active = nullptr;
 std::optional<sample> action_sample;
+
+struct vehicle_counters {
+    int vehicle_steps = 0;
+    int vehicle_redraws = 0;
+    int vehicle_skipped = 0;
+    int cache_local = 0;
+    int cache_full = 0;
+    int cache_tiles = 0;
+    int cache_rebuild_tiles = 0;
+};
+thread_local vehicle_counters travel;
 
 // Only advertise an exact MSVC switch when the build explicitly supplied it.
 constexpr const char *build_mode()
@@ -41,6 +53,7 @@ sample::sample( const std::string &name ) : action( name )
         scanned = work.scanned;
         processed = work.processed;
         steps = work.steps;
+        travel = {};
         active = this;
         started = last = clock::now();
     }
@@ -109,6 +122,13 @@ result sample::finish()
         automation::telemetry::emit( "timing", "主线程性能采样", [&]( JsonOut &out ) {
             out.member( "action", action );
             out.member( "build", build_mode() );
+            out.member( "vehicle_steps", travel.vehicle_steps );
+            out.member( "vehicle_redraws", travel.vehicle_redraws );
+            out.member( "vehicle_skipped", travel.vehicle_skipped );
+            out.member( "cache_local", travel.cache_local );
+            out.member( "cache_full", travel.cache_full );
+            out.member( "cache_tiles", travel.cache_tiles );
+            out.member( "cache_rebuild_tiles", travel.cache_rebuild_tiles );
             // Idle work occurs between samples. Report cumulative counters
             // separately, never charge its time to the following action.
             const map_prefetch_stats ahead = MAPBUFFER.prefetch_stats();
@@ -154,6 +174,40 @@ result sample::finish()
         } );
     }
     return stats;
+}
+
+void vehicle_step()
+{
+    if( active ) {
+        ++travel.vehicle_steps;
+    }
+}
+
+void vehicle_redraw()
+{
+    if( active ) {
+        ++travel.vehicle_redraws;
+    }
+}
+
+void vehicle_skipped()
+{
+    if( active ) {
+        ++travel.vehicle_skipped;
+    }
+}
+
+void vehicle_cache_update( bool local, int tiles, int full_tiles )
+{
+    if( active ) {
+        if( local ) {
+            ++travel.cache_local;
+        } else {
+            ++travel.cache_full;
+        }
+        travel.cache_tiles += tiles;
+        travel.cache_rebuild_tiles += full_tiles;
+    }
 }
 
 void submap_hit()

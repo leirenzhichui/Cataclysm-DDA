@@ -43,6 +43,7 @@
 #include "units_utility.h"
 #include "veh_type.h"
 #include "vehicle.h"
+#include "vehicle_terrain_cache.h"
 #include "vpart_position.h"
 #include "vpart_range.h"
 #include "weather.h"
@@ -149,7 +150,14 @@ bool map::build_transparency_cache( const int zlev )
                        cur_submap->get_furn( sp ).obj().transparent ) ) {
                     return std::make_pair( LIGHT_TRANSPARENCY_SOLID, LIGHT_TRANSPARENCY_SOLID );
                 }
-                if( outside_cache[p.x()][p.y()] ) {
+                // A partial refresh may still contain the vehicle interior
+                // overlay. Use the same terrain-only weather mask as a full
+                // rebuild, including the indoor halo at building edges.
+                const tripoint_bub_ms pos( p, zlev );
+                const bool outside = !rebuild_all && sight_penalty != 1.0f &&
+                                     map_cache.get_veh_exists_at( pos ) ?
+                                     terrain_outside_vehicle( *this, pos ) : outside_cache[p.x()][p.y()];
+                if( outside ) {
                     // FIXME: Places inside vehicles haven't been marked as
                     // inside yet so this is incorrectly penalising for
                     // weather in vehicles.
@@ -179,10 +187,10 @@ bool map::build_transparency_cache( const int zlev )
                     for( int sx = 0; sx < SEEX; ++sx ) {
                         // init all sy indices in one go
                         std::uninitialized_fill_n( &transparency_cache[sm_offset.x() + sx][sm_offset.y()], SEEY, value );
-                        if( opaque ) {
+                        if( opaque || !rebuild_all ) {
                             auto &bs = transparent_cache_wo_fields[sm_offset.x() + sx];
                             for( int i = 0; i < SEEY; i++ ) {
-                                bs[sm_offset.y() + i] = false;
+                                bs[sm_offset.y() + i] = !opaque;
                             }
                         }
                     }
@@ -258,9 +266,8 @@ bool map::build_vision_transparency_cache( int zlev )
                           zlev );
                 continue;
             }
-            if( !map_cache.transparency_cache_dirty[smx * MAPSIZE + smy] ) {
-                continue;
-            }
+            // The full copy above also overwrote adjusted transparency on
+            // clean submaps. Keep blocking translucent terrain off the route.
             if( cur_submap->is_uniform() &&
                 !cur_submap->get_ter( point_sm_ms::zero ).obj().has_flag( ter_furn_flag::TFLAG_TRANSLUCENT ) ) {
                 continue;

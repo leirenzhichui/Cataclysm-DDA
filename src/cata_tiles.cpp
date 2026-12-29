@@ -1328,6 +1328,88 @@ static std::map<tripoint_bub_ms, int> display_npc_attack_potential()
     return effectiveness_map;
 }
 
+bool cata_tiles::memorize_vehicle_step( const int z )
+{
+    map &here = get_map();
+    avatar &you = get_avatar();
+    const tripoint_bub_ms pos = you.pos_bub( here );
+    const point first( pos.x() % SEEX, pos.y() % SEEY );
+    const point last = first + point( ( MAPSIZE - 1 ) * SEEX, ( MAPSIZE - 1 ) * SEEY );
+    const level_cache &level = here.get_cache_ref( z );
+    // The regular renderer handles shadows and memories below open floors.
+    // Do not omit that pass when a lower level can be seen.
+    if( !level.no_floor_gaps && z > -OVERMAP_DEPTH ) {
+        const auto &cache = here.get_visibility_variables_cache();
+        const auto &below = here.get_cache_ref( z - 1 );
+        for( int x = first.x; x <= last.x; ++x ) {
+            for( int y = first.y; y <= last.y; ++y ) {
+                if( !level.floor_cache[x][y] &&
+                    !would_apply_vision_effects( here.get_visibility( below.visibility_cache[x][y], cache ) ) ) {
+                    return false;
+                }
+            }
+        }
+    }
+    init_light();
+    you.prepare_map_memory_region( here.get_abs( tripoint_bub_ms( first.x, first.y, z ) ),
+                                   here.get_abs( tripoint_bub_ms( last.x, last.y, z ) ) );
+    memorize_visible_tiles( z, first, last, nullptr );
+    return true;
+}
+
+void cata_tiles::memorize_visible_tiles( int z, const point &min_visible, const point &max_visible,
+                                        const half_open_rectangle<point> *rendered )
+{
+    map &here = get_map();
+    avatar &you = get_avatar();
+    const visibility_variables &cache = here.get_visibility_variables_cache();
+    const level_cache &ch = here.get_cache_ref( z );
+    // Memorize everything the character just saw even if it wasn't displayed.
+    for( int mem_y = min_visible.y; mem_y <= max_visible.y; mem_y++ ) {
+        for( int mem_x = min_visible.x; mem_x <= max_visible.x; mem_x++ ) {
+            if( rendered && is_isometric() && rendered->contains( player_to_tile( { mem_x, mem_y } ) ) ) {
+                continue;
+            }
+            const tripoint_bub_ms p( mem_x, mem_y, z );
+            lit_level lighting = ch.visibility_cache[p.x()][p.y()];
+            // `apply_vision_effects` does not memorize anything so we only need
+            // to call `would_apply_vision_effects` here.
+            if( would_apply_vision_effects( here.get_visibility( lighting, cache ) ) ) {
+                continue;
+            }
+            // When only updating memory, an unchanged non-connecting tile
+            // with no dirty decorations has nothing to write. Connected
+            // terrain must still learn about newly seen neighbors.
+            if( !rendered && !here.memory_cache_ter_is_dirty( p ) &&
+                !here.memory_cache_dec_is_dirty( p ) && here.ter( p )->connect_to_groups.none() ) {
+                continue;
+            }
+            int height_3d = 0;
+            std::array<bool, 5> invisible;
+            invisible[0] = false;
+            for( int i = 0; i < 4; i++ ) {
+                const tripoint_bub_ms np = p + neighborhood[i];
+                invisible[1 + i] = np.y() < min_visible.y || np.y() > max_visible.y ||
+                                   np.x() < min_visible.x || np.x() > max_visible.x ||
+                                   would_apply_vision_effects( here.get_visibility(
+                                           ch.visibility_cache[np.x()][np.y()], cache ) );
+            }
+            //calling draw to memorize (and only memorize) everything.
+            //bypass cache check in case we learn something new about the terrain's connections
+            draw_terrain( p, lighting, height_3d, invisible, true );
+            if( here.memory_cache_dec_is_dirty( p ) ) {
+                you.memorize_clear_decoration( here.get_abs( p ), "" );
+                draw_furniture( p, lighting, height_3d, invisible, true );
+                draw_trap( p, lighting, height_3d, invisible, true );
+                draw_part_con( p, lighting, height_3d, invisible, true );
+                draw_vpart_no_roof( p, lighting, height_3d, invisible, true );
+                draw_vpart_roof( p, lighting, height_3d, invisible, true );
+                here.memory_cache_dec_set_dirty( p, false );
+            }
+        }
+    }
+}
+
 void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int width, int height,
                        std::multimap<point, formatted_text> &overlay_strings,
                        color_block_overlay_container &color_blocks )
@@ -1389,8 +1471,6 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
     const point max_visible( ( you_pos.x() % SEEX ) + ( MAPSIZE - 1 ) * SEEX,
                              ( you_pos.y() % SEEY ) + ( MAPSIZE - 1 ) * SEEY );
     const int draw_min_z = std::max( you.posz() - fov_3d_z_range, -OVERMAP_DEPTH );
-
-    const level_cache &ch = here.access_cache( center.z() );
 
     // Map memory should be at least the size of the view range
     // so that new tiles can be memorized, and at least the size of the display
@@ -1854,41 +1934,7 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
     void_draw_below_override();
     void_monster_override();
 
-    //Memorize everything the character just saw even if it wasn't displayed.
-    for( int mem_y = min_visible.y; mem_y <= max_visible.y; mem_y++ ) {
-        for( int mem_x = min_visible.x; mem_x <= max_visible.x; mem_x++ ) {
-            const point colrow = player_to_tile( { mem_x, mem_y } );
-            if( is_isometric() && top_any_tile_range.contains( colrow ) ) {
-                continue;
-            }
-            const tripoint_bub_ms p( mem_x, mem_y, center.z() );
-            lit_level lighting = ch.visibility_cache[p.x()][p.y()];
-            // `apply_vision_effects` does not memorize anything so we only need
-            // to call `would_apply_vision_effects` here.
-            if( would_apply_vision_effects( here.get_visibility( lighting, cache ) ) ) {
-                continue;
-            }
-            int height_3d = 0;
-            std::array<bool, 5> invisible;
-            invisible[0] = false;
-            for( int i = 0; i < 4; i++ ) {
-                const tripoint_bub_ms np = p + neighborhood[i];
-                invisible[1 + i] = apply_visible( np, ch, here );
-            }
-            //calling draw to memorize (and only memorize) everything.
-            //bypass cache check in case we learn something new about the terrain's connections
-            draw_terrain( p, lighting, height_3d, invisible, true );
-            if( here.memory_cache_dec_is_dirty( p ) ) {
-                you.memorize_clear_decoration( here.get_abs( p ), "" );
-                draw_furniture( p, lighting, height_3d, invisible, true );
-                draw_trap( p, lighting, height_3d, invisible, true );
-                draw_part_con( p, lighting, height_3d, invisible, true );
-                draw_vpart_no_roof( p, lighting, height_3d, invisible, true );
-                draw_vpart_roof( p, lighting, height_3d, invisible, true );
-                here.memory_cache_dec_set_dirty( p, false );
-            }
-        }
-    }
+    memorize_visible_tiles( center.z(), min_visible, max_visible, &top_any_tile_range );
 
     in_animation = do_draw_explosion || do_draw_custom_explosion ||
                    do_draw_bullet || do_draw_hit || do_draw_line ||

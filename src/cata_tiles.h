@@ -453,6 +453,9 @@ class cata_tiles
         void draw( const point &dest, const tripoint_bub_ms &center, int width, int height,
                    std::multimap<point, formatted_text> &overlay_strings,
                    color_block_overlay_container &color_blocks );
+        // Record a driver's intermediate view without rasterizing it. Returns
+        // false when a full draw is needed to remember other visible levels.
+        bool memorize_vehicle_step( int z );
         void draw_om( const point &dest, const tripoint_abs_omt &center_abs_omt, bool blink );
 
         /** Minimap functionality */
@@ -577,6 +580,8 @@ class cata_tiles
         static int get_rotation_edge_ew( char rot_to );
 
         /** Map memory */
+        void memorize_visible_tiles( int z, const point &min_visible, const point &max_visible,
+                                     const half_open_rectangle<point> *rendered );
         bool has_memory_at( const tripoint_abs_ms &p ) const;
         const memorized_tile &get_terrain_memory_at( const tripoint_abs_ms &p ) const;
         const memorized_tile &get_furniture_memory_at( const tripoint_abs_ms &p ) const;

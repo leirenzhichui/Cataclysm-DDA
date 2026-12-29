@@ -26,6 +26,7 @@
 #include "cached_options.h"
 #include "calendar.h"
 #include "cata_assert.h"
+#include "cata_scope_helpers.h"
 #include "cata_type_traits.h"
 #include "character.h"
 #include "character_id.h"
@@ -80,6 +81,7 @@
 #include "mongroup.h"
 #include "monster.h"
 #include "mtype.h"
+#include "options.h"
 #include "output.h"
 #include "overmap.h"
 #include "offscreen_history.h"
@@ -106,7 +108,10 @@
 #include "value_ptr.h"
 #include "veh_type.h"
 #include "vehicle.h"
+#include "vehicle_performance.h"
+#include "vehicle_redraw.h"
 #include "vehicle_selector.h"
+#include "vehicle_terrain_cache.h"
 #include "viewer.h"
 #include "vpart_position.h"
 #include "vpart_range.h"
@@ -136,6 +141,7 @@ static const efftype_id effect_fake_common_cold( "fake_common_cold" );
 static const efftype_id effect_fake_flu( "fake_flu" );
 static const efftype_id effect_gliding( "gliding" );
 static const efftype_id effect_incorporeal( "incorporeal" );
+static const efftype_id effect_laserlocked( "laserlocked" );
 static const efftype_id effect_pet( "pet" );
 static const efftype_id effect_slow_descent( "slow_descent" );
 static const efftype_id effect_strengthened_gravity( "strengthened_gravity" );
@@ -650,12 +656,65 @@ void map::destroy_vehicle( vehicle *veh )
 
 void map::on_vehicle_moved( const int smz )
 {
+    constexpr int layer_tiles = MAPSIZE_X * MAPSIZE_Y;
+    simulation_performance::vehicle_cache_update( false, layer_tiles, layer_tiles );
     set_outside_cache_dirty( smz );
     set_transparency_cache_dirty( smz );
     set_floor_cache_dirty( smz );
     set_floor_cache_dirty( smz + 1 );
     set_pathfinding_cache_dirty( smz );
 }
+
+namespace
+{
+// move_vehicle is also called outside vehmove (e.g. towing, falls). Never
+// leave a deferred frame behind for a future turn or another map.
+thread_local vehicle_redraw_batch *driving_batch = nullptr;
+
+void present_vehicle_frame()
+{
+    simulation_performance::vehicle_redraw();
+    g->invalidate_main_ui_adaptor();
+    ui_manager::redraw_invalidated();
+    if( driving_batch ) {
+        driving_batch->presented( vehicle_redraw_batch::clock::now() );
+    }
+}
+
+#if defined(TILES)
+bool defer_vehicle_frame( map &here, const vehicle &veh )
+{
+    if( !driving_batch || veh.skidding || veh.is_falling || veh.is_flying_in_air() ||
+        veh.is_on_ramp || veh.is_towing() || veh.is_towed() || veh.is_autodriving ||
+        get_avatar().view_offset.z() != 0 || get_avatar().has_effect( effect_laserlocked ) ) {
+        return false;
+    }
+    // Match game::check_safe_mode_allowed. A pedestrian warning can stay
+    // latched throughout a drive even if vehicle safe mode is disabled.
+    if( g->safe_mode == SAFE_MODE_STOP && get_option<bool>( "SAFEMODEVEH" ) ) {
+        return false;
+    }
+    const float speed = std::abs( static_cast<float>( veh.velocity ) ) / vehicles::vmiph_per_tile;
+    if( !driving_batch->may_defer( speed, vehicle_redraw_batch::clock::now() ) ||
+        speed * veh.of_turn <= 1.0f ) {
+        return false;
+    }
+
+    // game::draw normally does these before drawing. Preserve intermediate
+    // sight lines, overmap discovery and memory even between rendered frames.
+    const int z = get_avatar().posz();
+    here.build_map_cache( z );
+    here.update_visibility_cache( z );
+    const simulation_performance::scope timing( simulation_performance::phase::render );
+    if( !tilecontext->memorize_vehicle_step( z ) ) {
+        return false;
+    }
+    driving_batch->defer();
+    simulation_performance::vehicle_skipped();
+    return true;
+}
+#endif
+} // namespace
 
 void map::vehmove()
 {
@@ -687,9 +746,24 @@ void map::vehmove()
 
     // 15 equals 3 >50mph vehicles, or up to 15 slow (1 square move) ones
     // But 15 is too low for V12 death-bikes, let's put 100 here
-    for( int count = 0; count < 100; count++ ) {
-        if( !vehproceed( vehicle_list ) ) {
-            break;
+    {
+        vehicle_redraw_batch batch( vehicle_redraw_batch::clock::now() );
+        restore_on_out_of_scope restore_batch( driving_batch );
+        driving_batch = nullptr;
+#if defined(TILES)
+        if( this == &get_map() && !test_mode && get_avatar().controlling_vehicle &&
+            is_draw_tiles_mode() && tilecontext && tilecontext->is_valid() && !tilecontext->is_isometric() ) {
+            driving_batch = &batch;
+        }
+#endif
+        for( int count = 0; count < 100; count++ ) {
+            if( !vehproceed( vehicle_list ) ) {
+                break;
+            }
+        }
+        // Movement can stop early, e.g. when the next tile lacks traction.
+        if( batch.pending() ) {
+            present_vehicle_frame();
         }
     }
     // Process item removal on the vehicles that were modified this turn.
@@ -812,6 +886,9 @@ vehicle *map::move_vehicle( vehicle &veh, const tripoint_rel_ms &dp, const tiler
         return &veh;
     }
 
+    const tripoint_abs_ms starting_pos = veh.pos_abs();
+    bool interrupted = vertical || veh.skidding || veh.is_on_ramp || veh.is_towing() ||
+                       veh.face.dir() != facing.dir();
     veh.precalc_mounts( 1, veh.skidding ? veh.turn_dir : facing.dir(), veh.pivot_point( *this ) );
 
     // cancel out any movement of the vehicle due only to a change in pivot
@@ -838,6 +915,7 @@ vehicle *map::move_vehicle( vehicle &veh, const tripoint_rel_ms &dp, const tiler
     do {
         collisions.clear();
         veh.collision( *this, collisions, dp1, false );
+        interrupted |= !collisions.empty();
 
         // Vehicle collisions
         std::map<vehicle *, std::vector<veh_collision> > veh_collisions;
@@ -903,6 +981,9 @@ vehicle *map::move_vehicle( vehicle &veh, const tripoint_rel_ms &dp, const tiler
     }
 
     if( veh_veh_coll_flag ) {
+        if( driving_batch && ( driving_batch->pending() || veh.player_in_control( *this, get_avatar() ) ) ) {
+            present_vehicle_frame();
+        }
         // Break here to let the hit vehicle move away
         return nullptr;
     }
@@ -954,14 +1035,20 @@ vehicle *map::move_vehicle( vehicle &veh, const tripoint_rel_ms &dp, const tiler
         // Actually change position
         displace_vehicle( veh, dp1 );
         level_vehicle( veh );
+        if( veh.pos_abs() != starting_pos ) {
+            simulation_performance::vehicle_step();
+        } else {
+            interrupted = true;
+        }
     } else if( !vertical ) {
         veh.stop( *this );
     }
     veh.check_falling_or_floating();
     // If the PC is in the currently moved vehicle, adjust the
     //  view offset.
-    if( player_character.controlling_vehicle &&
-        veh_pointer_or_null( veh_at( player_character.pos_bub() ) ) == &veh ) {
+    const bool player_driving = player_character.controlling_vehicle &&
+                                veh_pointer_or_null( veh_at( player_character.pos_bub() ) ) == &veh;
+    if( player_driving ) {
         g->calc_driving_offset( &veh );
         if( veh.skidding && can_move ) {
             // TODO: Make skid recovery in air hard
@@ -987,6 +1074,9 @@ vehicle *map::move_vehicle( vehicle &veh, const tripoint_rel_ms &dp, const tiler
                                "environment", "splash" );
             }
 
+            if( driving_batch && !tr_at( wheel_p ).is_null() ) {
+                interrupted = true;
+            }
             veh.handle_trap( this, wheel_p, vp_wheel );
             // dont use vp_wheel or vp_wheel_idx below this - handle_trap might've removed it from parts
 
@@ -1014,8 +1104,17 @@ vehicle *map::move_vehicle( vehicle &veh, const tripoint_rel_ms &dp, const tiler
     // Redraw scene, but only if the player is not engaged in an activity and
     // the vehicle was seen before or after the move.
     if( !player_character.activity && ( seen || sees_veh( player_character, veh, true ) ) ) {
-        g->invalidate_main_ui_adaptor();
-        ui_manager::redraw_invalidated();
+        bool deferred = false;
+#if defined(TILES)
+        if( player_driving && can_move && !interrupted && starting_pos.z() == veh.pos_abs().z() ) {
+            deferred = defer_vehicle_frame( *this, veh );
+        }
+#else
+        ( void )interrupted;
+#endif
+        if( !deferred ) {
+            present_vehicle_frame();
+        }
         handle_key_blocking_activity();
     }
     return &veh;
@@ -1464,6 +1563,26 @@ void map::unboard_vehicle( const tripoint_bub_ms &p, bool dead_passenger )
     unboard_vehicle( *vp, passenger, dead_passenger );
 }
 
+static bool terrain_has_floor_gap( const ter_t &terrain )
+{
+    return terrain.has_flag( ter_furn_flag::TFLAG_NO_FLOOR ) ||
+           terrain.has_flag( ter_furn_flag::TFLAG_NO_FLOOR_WATER ) ||
+           terrain.has_flag( ter_furn_flag::TFLAG_GOES_DOWN ) ||
+           terrain.has_flag( ter_furn_flag::TFLAG_TRANSPARENT_FLOOR );
+}
+
+static void restore_vehicle_floor( const map &here, level_cache &level, const tripoint_bub_ms &p )
+{
+    const bool gap = terrain_has_floor_gap( here.ter( p ).obj() ) &&
+                     !here.furn( p + tripoint::below ).obj().has_flag( ter_furn_flag::TFLAG_SUN_ROOF_ABOVE );
+    level.floor_cache[p.x()][p.y()] = !gap;
+    // The full builder computes this before adding vehicles. Terrain edits
+    // that might remove the last gap still trigger a full floor rebuild.
+    if( gap ) {
+        level.no_floor_gaps = false;
+    }
+}
+
 bool map::displace_vehicle( vehicle &veh, const tripoint_rel_ms &dp, const bool adjust_pos,
                             const std::set<int> &parts_to_move )
 {
@@ -1533,6 +1652,35 @@ bool map::displace_vehicle( vehicle &veh, const tripoint_rel_ms &dp, const bool 
         return true;
     }
 
+    // Capture both ends of the move. Rotation can activate different fake
+    // parts, so a translation of just the new footprint is not sufficient.
+    const tripoint_abs_sm old_origin = get_abs_sub();
+    int left = src.x();
+    int right = left;
+    int top = src.y();
+    int bottom = top;
+    const auto extend_bounds = [&]() {
+        for( int i = 0; i < veh.part_count(); ++i ) {
+            const vehicle_part &part = veh.part( i );
+            if( part.removed ) {
+                return false;
+            }
+            const tripoint_bub_ms p = veh.bub_part_pos( *this, part );
+            if( p.z() != 0 || !inbounds( p ) ) {
+                return false;
+            }
+            left = std::min( left, p.x() );
+            right = std::max( right, p.x() );
+            top = std::min( top, p.y() );
+            bottom = std::max( bottom, p.y() );
+        }
+        return right - left < 2 * SEEX && bottom - top < 2 * SEEY;
+    };
+    const bool local_move = this == &reality_bubble() && zlevels && src.z() == 0 &&
+                            dst.z() == 0 && dp.z() == 0 && std::abs( dp.x() ) <= 1 &&
+                            std::abs( dp.y() ) <= 1 && adjust_pos && parts_to_move.empty() &&
+                            !veh.is_on_ramp && !veh.skidding && !veh.is_falling &&
+                            !veh.is_towing() && !veh.is_towed() && extend_bounds();
     memory_clear_vehicle_points( veh );
 
     Character &player_character = get_player_character();
@@ -1654,6 +1802,38 @@ bool map::displace_vehicle( vehicle &veh, const tripoint_rel_ms &dp, const bool 
 
     veh.zones_dirty = true; // invalidate zone positions
 
+    if( local_move && !z_change && smzs.size() == 1 && smzs.count( 0 ) &&
+        old_origin == get_abs_sub() && extend_bounds() ) {
+        level_cache &ground = get_cache( 0 );
+        level_cache &above = get_cache( 1 );
+        if( !ground.outside_cache_dirty && !ground.floor_cache_dirty && !above.floor_cache_dirty &&
+            !ground.transparency_cache_dirty.all() ) {
+            // Only vehicles have moved. The underlying terrain and the indoor
+            // halo are unchanged. Remove old overlays before applying the new
+            // ones, including roofs and overlapping parts from other vehicles.
+            for( int x = left; x <= right; ++x ) {
+                for( int y = top; y <= bottom; ++y ) {
+                    const tripoint_bub_ms p( x, y, 0 );
+                    ground.outside_cache[x][y] = terrain_outside_vehicle( *this, p );
+                    restore_vehicle_floor( *this, ground, p );
+                    restore_vehicle_floor( *this, above, p + tripoint::above );
+                    set_pathfinding_cache_dirty( p );
+                }
+            }
+            for( int x = left / SEEX; x <= right / SEEX; ++x ) {
+                for( int y = top / SEEY; y <= bottom / SEEY; ++y ) {
+                    ground.transparency_cache_dirty.set( x * MAPSIZE + y );
+                }
+            }
+            do_vehicle_caching( 0 );
+            do_vehicle_caching( 1 );
+            set_seen_cache_dirty( 0 );
+            const int tiles = ( right / SEEX - left / SEEX + 1 ) * SEEX *
+                              ( bottom / SEEY - top / SEEY + 1 ) * SEEY;
+            simulation_performance::vehicle_cache_update( true, tiles, MAPSIZE_X * MAPSIZE_Y );
+            return true;
+        }
+    }
     for( int vsmz : smzs ) {
         on_vehicle_moved( dst.z() + vsmz );
     }
@@ -9539,14 +9719,8 @@ bool map::build_floor_cache( const int zlev )
                 continue;
             }
 
-            const auto is_gap = []( const ter_t & terrain ) {
-                return terrain.has_flag( ter_furn_flag::TFLAG_NO_FLOOR ) ||
-                       terrain.has_flag( ter_furn_flag::TFLAG_NO_FLOOR_WATER ) ||
-                       terrain.has_flag( ter_furn_flag::TFLAG_GOES_DOWN ) ||
-                       terrain.has_flag( ter_furn_flag::TFLAG_TRANSPARENT_FLOOR );
-            };
             if( cur_submap->is_uniform() ) {
-                if( !is_gap( cur_submap->get_ter( point_sm_ms::zero ).obj() ) ) {
+                if( !terrain_has_floor_gap( cur_submap->get_ter( point_sm_ms::zero ).obj() ) ) {
                     continue;
                 }
                 // Furniture one level below can cover individual gaps.
@@ -9561,7 +9735,7 @@ bool map::build_floor_cache( const int zlev )
             for( int sx = 0; sx < SEEX; ++sx ) {
                 for( int sy = 0; sy < SEEY; ++sy ) {
                     point_sm_ms sp( sx, sy );
-                    if( is_gap( cur_submap->get_ter( sp ).obj() ) ) {
+                    if( terrain_has_floor_gap( cur_submap->get_ter( sp ).obj() ) ) {
                         if( below_submap &&
                             below_submap->get_furn( sp ).obj().has_flag( ter_furn_flag::TFLAG_SUN_ROOF_ABOVE ) ) {
                             continue;
