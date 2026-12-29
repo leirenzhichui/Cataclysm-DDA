@@ -123,6 +123,58 @@ class ReportTests(unittest.TestCase):
         self.rec = Recorder()
         self.assertEqual(self.pages(), pages)
 
+    def test_vehicle_redraw_and_cache_counters_survive_replay(self):
+        self.send("start", "行驶中跨界", checks=[])
+        self.send("timing", action="drive", total_ms=80, sim_ms=0, vehicle_steps=6,
+                  vehicle_redraws=2, vehicle_skipped=4, cache_local=6, cache_full=0,
+                  cache_tiles=100, cache_rebuild_tiles=400)
+        body = self.pages()["性能监控"]
+        self.assertLess(body.index("车辆与缓存  ·  本次动作"), body.index("最近 1 次"))
+        self.assertIn("移动 6 格次  ·  重绘请求 2 次  ·  合并省略 4 次", body)
+        self.assertIn("检查 100 / 400 格次  ·  减少 75.0%", body)
+        self.send("timing", action="drive", total_ms=120, sim_ms=0, shifts=1, vehicle_steps=1,
+                  vehicle_redraws=1, vehicle_skipped=0, cache_local=0, cache_full=1,
+                  cache_tiles=600, cache_rebuild_tiles=600)
+        self.send("end")
+        pages = self.pages()
+        for name in ("性能监控", "测试报告"):
+            self.assertIn("车辆与缓存  ·  全程累计", pages[name])
+            self.assertIn("移动 7 格次  ·  重绘请求 3 次  ·  合并省略 4 次", pages[name])
+            self.assertIn("缓存更新  局部 6 次  ·  完整 1 次", pages[name])
+            self.assertIn("检查 700 / 1000 格次  ·  减少 30.0%", pages[name])
+        self.assertIn("检查 600 / 600 格次  ·  减少 0.0%", pages["性能监控"])
+        with (self.rec.case.folder / "性能监控.csv").open(encoding="utf-8-sig") as f:
+            first, second = csv.DictReader(f)
+        for name, value in (("车辆移动格次", "6"), ("车辆重绘请求次数", "2"),
+                            ("合并省略重绘次数", "4"), ("缓存局部更新次数", "6"),
+                            ("缓存完整更新次数", "0"), ("缓存检查格次", "100"),
+                            ("按全量更新格次", "400"), ("缓存检查减少百分比", "75.0")):
+            self.assertEqual(first[name], value)
+        self.assertEqual(second["缓存检查减少百分比"], "0.0")
+        self.rec = Recorder()
+        self.assertEqual(self.pages(), pages)
+
+    def test_missing_and_zero_cache_work_do_not_claim_savings(self):
+        self.send("timing", action="walk", total_ms=10, sim_ms=0)
+        self.assertNotIn("车辆与缓存", self.pages()["性能监控"])
+        for invalid in ({"vehicle_skipped": -1}, {"cache_tiles": True}, {"cache_full": 0.5}):
+            self.send("timing", action="drive", total_ms=1, sim_ms=0, **invalid)
+        self.send("timing", action="drive", total_ms=80, sim_ms=0, cache_tiles=10)
+        self.send("timing", action="wait", total_ms=8, sim_ms=0, vehicle_steps=0,
+                  vehicle_redraws=0, vehicle_skipped=0, cache_local=0, cache_full=0,
+                  cache_tiles=0, cache_rebuild_tiles=0)
+        body = self.pages()["性能监控"]
+        self.assertIn("检查 0 / 0 格次  ·  降幅无数据", body)
+        self.assertNotIn("车辆与缓存  ·  全程累计", body)
+        self.assertEqual(self.rec.skipped, 3)
+        with (self.rec.case.folder / "性能监控.csv").open(encoding="utf-8-sig") as f:
+            old, partial, empty = csv.DictReader(f)
+        self.assertEqual(old["车辆移动格次"], "")
+        self.assertEqual(partial["缓存检查格次"], "10")
+        self.assertEqual(empty["车辆移动格次"], "0")
+        for row in old, partial, empty:
+            self.assertEqual(row["缓存检查减少百分比"], "")
+
     def test_legacy_rows_and_invalid_new_fields_do_not_distort_action_costs(self):
         for invalid in ({"io_reads": -1}, {"ai_ms": float("nan")}, {"gen_ms": -1}):
             self.send("timing", action="walk", total_ms=100, sim_ms=0, **invalid)
