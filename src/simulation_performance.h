@@ -14,7 +14,9 @@ namespace simulation_performance
 enum class phase : int {
     outside, map_load, map_shift, map_update, region, animal, npc, monster, fire, history,
     restore, other,
-    io, generation, cache, vision, spawn, vehicle, ai, render, count
+    io, generation, cache, vision, spawn, vehicle, ai, render,
+    fov, fov_cast, fov_ledges, visibility, sunlight, lighting,
+    memory_prepare, memory_scan, memory_deferred, tiles, present, count
 };
 
 struct result {
@@ -30,6 +32,25 @@ struct result {
     double ai_ms = 0;
     double render_ms = 0;
     double rest_ms = 0;
+    // Exclusive details of cache_ms and render_ms. vision_ms is overmap sight.
+    double fov_ms = 0;
+    double visibility_ms = 0;
+    double sunlight_ms = 0;
+    double lighting_ms = 0;
+    double cache_other_ms = 0;
+    double memory_prepare_ms = 0;
+    double memory_scan_ms = 0;
+    double memory_deferred_ms = 0;
+    double tiles_ms = 0;
+    double present_ms = 0;
+    double render_other_ms = 0;
+    int fov_calls = 0;
+    int visibility_layers = 0;
+    int light_calls = 0;
+    int memory_scans = 0;
+    int memory_deferred_scans = 0;
+    int tile_draws = 0;
+    int present_calls = 0;
     int io_reads = 0;
     int io_hits = 0;
     int generations = 0;

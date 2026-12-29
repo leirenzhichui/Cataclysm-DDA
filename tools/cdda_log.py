@@ -789,13 +789,13 @@ class LogWindow:
                     if i == 0 and "慢样本" in line:
                         tag = "error"
                     elif i == 0 or line.startswith(("本次耗时分布", "其中世界模拟", "本次工作量", "场景统计", "全程峰值",
-                                                    "车辆与缓存", "最近慢样本", "上次测试")):
+                                                    "视野与绘制", "车辆与缓存", "最近慢样本", "上次测试")):
                         tag = "heading"
-                    elif line.startswith(("慢样本", "模拟最高", "总计最高", "[", "最大分项")):
+                    elif line.startswith(("慢样本", "模拟最高", "总计最高", "[", "最大分项", "拆分后最大分项")):
                         tag = "note"
-                    elif line.startswith(("模拟  ", "检查 ")):
+                    elif line.startswith(("模拟  ", "检查 ", "本地视野 ", "光照  ", "地图记忆  ")):
                         tag = "plan"
-                    elif line.startswith(("总计  ", "模拟 ≥", "编译版本")):
+                    elif line.startswith(("总计  ", "模拟 ≥", "编译版本", "地图缓存内", "绘制刷新内", "视野明细")):
                         tag = "number"
                 elif i == 0 or line.startswith(("种群明细", "生境与资源", "区域生态", "实体收支")):
                     tag = "heading"

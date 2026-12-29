@@ -6928,6 +6928,7 @@ void map::update_visibility_cache( const int zlev )
         return;
     }
 
+    const simulation_performance::scope perf_visibility( simulation_performance::phase::visibility );
     if( pos.z() - zlev < fov_3d_z_range && zlev > -OVERMAP_DEPTH ) {
         update_visibility_cache( zlev - 1 );
     }

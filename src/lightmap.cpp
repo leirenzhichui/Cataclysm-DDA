@@ -28,6 +28,7 @@
 #include "level_cache.h"
 #include "line.h"
 #include "map.h"
+#include "simulation_performance.h"
 #include "map_iterator.h"
 #include "mapdata.h"
 #include "math_defines.h"
@@ -320,6 +321,7 @@ void map::apply_character_light( Character &p )
 // Once this is complete, additional operations add more dynamic lighting.
 void map::build_sunlight_cache( int pzlev )
 {
+    const simulation_performance::scope perf_sunlight( simulation_performance::phase::sunlight );
     const int zlev_min = -OVERMAP_DEPTH;
     // Start at the topmost populated zlevel to avoid unnecessary raycasting
     // Plus one zlevel to prevent clipping inside structures
@@ -464,6 +466,7 @@ void map::build_sunlight_cache( int pzlev )
 
 void map::generate_lightmap( const int zlev )
 {
+    const simulation_performance::scope perf_lighting( simulation_performance::phase::lighting );
     level_cache &map_cache = get_cache( zlev );
     auto &lm = map_cache.lm;
     auto &sm = map_cache.sm;
@@ -1061,6 +1064,7 @@ castLightAll<fragment_cloud, fragment_cloud, shrapnel_calc, shrapnel_check,
 void map::build_seen_cache( const tripoint_bub_ms &origin, const int target_z, int extension_range,
                             bool cumulative, bool camera, int penalty )
 {
+    const simulation_performance::scope perf_fov( simulation_performance::phase::fov );
     level_cache &map_cache = get_cache( target_z );
     using mdarray = cata::mdarray<float, point_bub_ms>;
     mdarray &transparency_cache = map_cache.vision_transparency_cache;
@@ -1098,10 +1102,16 @@ void map::build_seen_cache( const tripoint_bub_ms &origin, const int target_z, i
         ( *seen_caches[ target_z + OVERMAP_DEPTH ] )[origin.x()][origin.y()] = VISIBILITY_FULL;
     }
 
-    cast_zlight<float, sight_calc, sight_check, accumulate_transparency>(
-        seen_caches, transparency_caches, floor_caches, origin, penalty, 1.0,
-        directions_to_cast );
-    seen_cache_process_ledges( seen_caches, floor_caches, std::nullopt );
+    {
+        const simulation_performance::scope perf_fov_cast( simulation_performance::phase::fov_cast );
+        cast_zlight<float, sight_calc, sight_check, accumulate_transparency>(
+            seen_caches, transparency_caches, floor_caches, origin, penalty, 1.0,
+            directions_to_cast );
+    }
+    {
+        const simulation_performance::scope perf_fov_ledges( simulation_performance::phase::fov_ledges );
+        seen_cache_process_ledges( seen_caches, floor_caches, std::nullopt );
+    }
 
     const optional_vpart_position vp = veh_at( origin );
     if( !vp ) {

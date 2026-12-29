@@ -123,6 +123,68 @@ class ReportTests(unittest.TestCase):
         self.rec = Recorder()
         self.assertEqual(self.pages(), pages)
 
+    def test_visual_costs_replace_parents_only_in_refined_comparison(self):
+        self.send("start", "驾驶视野", checks=[])
+        self.send("timing", action="drive", total_ms=111, sim_ms=2, rest_ms=5, shifts=1,
+                  vision_ms=4, cache_ms=41, render_ms=59,
+                  fov_ms=8, visibility_ms=12, sunlight_ms=5, lighting_ms=14, cache_other_ms=2,
+                  memory_prepare_ms=3, memory_scan_ms=11, memory_deferred_ms=18,
+                  tiles_ms=17, present_ms=4, render_other_ms=6, fov_calls=2, visibility_layers=5,
+                  light_calls=1, memory_scans=1, memory_deferred_scans=3, tile_draws=1, present_calls=1)
+        self.send("end")
+        pages = self.pages()
+        body = pages["性能监控"]
+        self.assertLess(body.index("视野与绘制  ·  本次动作"), body.index("最近 1 次"))
+        for name in ("性能监控", "测试报告"):
+            for label in ("最大分项  绘制刷新  59.000", "拆分后最大分项  省帧记忆扫描  18.000",
+                          "本地视野 20.000  ·  光照 19.000  ·  地图记忆 32.000",
+                          "视野与绘制  ·  全程累计 1 次", "省帧扫描 18.000（3 次）",
+                          "传播 2 次  ·  判定 5 层  ·  光照 1 次"):
+                self.assertIn(label, pages[name])
+        self.assertEqual(self.rec.timing_chart(), ((111, 2, 59, 1),))
+        with (self.rec.case.folder / "性能监控.csv").open(encoding="utf-8-sig") as f:
+            row, = csv.DictReader(f)
+        self.assertEqual(row["整次动作最大分项"], "绘制刷新")
+        self.assertEqual(row["拆分后最大分项"], "省帧记忆扫描")
+        self.assertEqual(row["拆分后最大分项毫秒"], "18")
+        self.assertEqual(row["大地图视野毫秒"], "4")
+        self.assertEqual(row["省帧记忆扫描次数"], "3")
+        for parent, parts in (("地图缓存", ("本地视野", "光照", "其他地图缓存")),
+                              ("绘制刷新", ("地图记忆", "其余图块绘制", "屏幕提交", "其他绘制刷新"))):
+            self.assertEqual(sum(float(row[key + "毫秒"]) for key in parts), float(row[parent + "毫秒"]))
+        self.rec = Recorder()
+        self.assertEqual(self.pages(), pages)
+
+    def test_visual_stats_exclude_partial_legacy_and_invalid_samples(self):
+        for invalid in ({"fov_calls": True}, {"light_calls": -1}, {"visibility_layers": 0.25},
+                        {"memory_scan_ms": -0.1}, {"present_ms": float("inf")}):
+            self.send("timing", action="walk", total_ms=2, sim_ms=0, **invalid)
+        self.send("timing", action="walk", total_ms=50, sim_ms=0, cache_ms=50, shifts=0, rest_ms=0)
+        self.send("timing", action="walk", total_ms=40, sim_ms=0, shifts=0, fov_ms=40, fov_calls=999)
+        self.assertNotIn("视野与绘制", self.pages()["性能监控"])
+        self.assertEqual(self.rec.skipped, 5)
+        for ms in range(1, 21):
+            self.send("timing", action="walk", total_ms=ms, sim_ms=0, rest_ms=0, shifts=int(ms == 20),
+                      cache_ms=ms, render_ms=0, fov_ms=ms, visibility_ms=0, sunlight_ms=0,
+                      lighting_ms=0, cache_other_ms=0, memory_prepare_ms=0, memory_scan_ms=0,
+                      memory_deferred_ms=0, tiles_ms=0, present_ms=0, render_other_ms=0,
+                      fov_calls=1, visibility_layers=0, light_calls=0, memory_scans=0,
+                      memory_deferred_scans=0, tile_draws=0, present_calls=0)
+        body = self.pages()["性能监控"]
+        self.assertIn("视野与绘制  ·  全程累计 20 次", body)
+        self.assertIn("视线传播 210.000（20 次）", body)
+        self.assertIn("本地视野  10.500 / 19.000 / 20.000", body)
+        self.assertIn("本地视野  10.000 / 19.000 / 19.000", body)
+        self.assertIn("本地视野  20.000 / 20.000 / 20.000", body)
+        with (self.rec.case.folder / "性能监控.csv").open(encoding="utf-8-sig") as f:
+            old, partial, *complete = csv.DictReader(f)
+        self.assertEqual(old["视线传播毫秒"], "")
+        self.assertEqual(partial["视线传播毫秒"], "40")
+        for row in old, partial:
+            self.assertEqual(row["本地视野毫秒"], "")
+            self.assertEqual(row["拆分后最大分项"], "")
+        self.assertEqual(complete[-1]["光照更新次数"], "0")
+
     def test_vehicle_redraw_and_cache_counters_survive_replay(self):
         self.send("start", "行驶中跨界", checks=[])
         self.send("timing", action="drive", total_ms=80, sim_ms=0, vehicle_steps=6,

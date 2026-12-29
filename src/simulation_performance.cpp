@@ -83,6 +83,13 @@ scope::scope( phase next ) : owner( active )
         owner->stats.loads += next == phase::map_load;
         owner->stats.io_reads += next == phase::io;
         owner->stats.generations += next == phase::generation;
+        owner->stats.fov_calls += next == phase::fov;
+        owner->stats.visibility_layers += next == phase::visibility;
+        owner->stats.light_calls += next == phase::lighting;
+        owner->stats.memory_scans += next == phase::memory_scan;
+        owner->stats.memory_deferred_scans += next == phase::memory_deferred;
+        owner->stats.tile_draws += next == phase::tiles;
+        owner->stats.present_calls += next == phase::present;
     }
 }
 
@@ -110,12 +117,25 @@ result sample::finish()
                    ms( phase::restore ) + ms( phase::other );
     stats.io_ms = ms( phase::io );
     stats.gen_ms = ms( phase::generation );
-    stats.cache_ms = ms( phase::cache );
+    stats.fov_ms = ms( phase::fov ) + ms( phase::fov_cast ) + ms( phase::fov_ledges );
+    stats.visibility_ms = ms( phase::visibility );
+    stats.sunlight_ms = ms( phase::sunlight );
+    stats.lighting_ms = ms( phase::lighting );
+    stats.cache_other_ms = ms( phase::cache );
+    stats.cache_ms = stats.fov_ms + stats.visibility_ms + stats.sunlight_ms +
+                     stats.lighting_ms + stats.cache_other_ms;
     stats.vision_ms = ms( phase::vision );
     stats.spawn_ms = ms( phase::spawn );
     stats.vehicle_ms = ms( phase::vehicle );
     stats.ai_ms = ms( phase::ai );
-    stats.render_ms = ms( phase::render );
+    stats.memory_prepare_ms = ms( phase::memory_prepare );
+    stats.memory_scan_ms = ms( phase::memory_scan );
+    stats.memory_deferred_ms = ms( phase::memory_deferred );
+    stats.tiles_ms = ms( phase::tiles );
+    stats.present_ms = ms( phase::present );
+    stats.render_other_ms = ms( phase::render );
+    stats.render_ms = stats.memory_prepare_ms + stats.memory_scan_ms + stats.memory_deferred_ms +
+                      stats.tiles_ms + stats.present_ms + stats.render_other_ms;
     stats.rest_ms = ms( phase::outside );
     if( automation::telemetry::recording() ) {
         const auto work = animal_region::performance();
@@ -147,6 +167,26 @@ result sample::finish()
             out.member( "vehicle_ms", stats.vehicle_ms );
             out.member( "ai_ms", stats.ai_ms );
             out.member( "render_ms", stats.render_ms );
+            out.member( "fov_ms", stats.fov_ms );
+            out.member( "visibility_ms", stats.visibility_ms );
+            out.member( "sunlight_ms", stats.sunlight_ms );
+            out.member( "lighting_ms", stats.lighting_ms );
+            out.member( "cache_other_ms", stats.cache_other_ms );
+            out.member( "memory_prepare_ms", stats.memory_prepare_ms );
+            out.member( "memory_scan_ms", stats.memory_scan_ms );
+            out.member( "memory_deferred_ms", stats.memory_deferred_ms );
+            out.member( "tiles_ms", stats.tiles_ms );
+            out.member( "present_ms", stats.present_ms );
+            out.member( "render_other_ms", stats.render_other_ms );
+            out.member( "fov_calls", stats.fov_calls );
+            out.member( "visibility_layers", stats.visibility_layers );
+            out.member( "light_calls", stats.light_calls );
+            out.member( "memory_scans", stats.memory_scans );
+            out.member( "memory_deferred_scans", stats.memory_deferred_scans );
+            out.member( "tile_draws", stats.tile_draws );
+            out.member( "present_calls", stats.present_calls );
+            out.member( "fov_cast_ms", ms( phase::fov_cast ) );
+            out.member( "fov_ledges_ms", ms( phase::fov_ledges ) );
             out.member( "rest_ms", stats.rest_ms );
             out.member( "io_reads", stats.io_reads );
             out.member( "io_hits", stats.io_hits );

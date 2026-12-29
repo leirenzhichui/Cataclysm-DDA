@@ -540,7 +540,6 @@ SDL_Rect get_android_render_rect( float DisplayBufferWidth, float DisplayBufferH
 
 void refresh_display()
 {
-    const simulation_performance::scope perf_render( simulation_performance::phase::render );
     needupdate = false;
     lastupdate = SDL_GetTicks();
 
@@ -548,6 +547,7 @@ void refresh_display()
         return;
     }
 
+    const simulation_performance::scope perf_present( simulation_performance::phase::present );
     // Select default target (the window), copy rendered buffer
     // there, present it, select the buffer as target again.
     SetRenderTarget( renderer, nullptr );

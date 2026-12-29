@@ -80,6 +80,7 @@
 #include "scent_map.h"
 #include "sdl_utils.h"
 #include "sdl_wrappers.h"
+#include "simulation_performance.h"
 #include "sdltiles.h"
 #include "sounds.h"
 #include "string_formatter.h"
@@ -1351,8 +1352,11 @@ bool cata_tiles::memorize_vehicle_step( const int z )
         }
     }
     init_light();
-    you.prepare_map_memory_region( here.get_abs( tripoint_bub_ms( first.x, first.y, z ) ),
-                                   here.get_abs( tripoint_bub_ms( last.x, last.y, z ) ) );
+    {
+        const simulation_performance::scope perf_memory_prepare( simulation_performance::phase::memory_prepare );
+        you.prepare_map_memory_region( here.get_abs( tripoint_bub_ms( first.x, first.y, z ) ),
+                                       here.get_abs( tripoint_bub_ms( last.x, last.y, z ) ) );
+    }
     memorize_visible_tiles( z, first, last, nullptr );
     return true;
 }
@@ -1360,6 +1364,8 @@ bool cata_tiles::memorize_vehicle_step( const int z )
 void cata_tiles::memorize_visible_tiles( int z, const point &min_visible, const point &max_visible,
                                         const half_open_rectangle<point> *rendered )
 {
+    const simulation_performance::scope perf_memory( rendered ? simulation_performance::phase::memory_scan :
+            simulation_performance::phase::memory_deferred );
     map &here = get_map();
     avatar &you = get_avatar();
     const visibility_variables &cache = here.get_visibility_variables_cache();
@@ -1414,6 +1420,7 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
                        std::multimap<point, formatted_text> &overlay_strings,
                        color_block_overlay_container &color_blocks )
 {
+    const simulation_performance::scope perf_tiles( simulation_performance::phase::tiles );
     if( !g ) {
         return;
     }
@@ -1522,10 +1529,13 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
     here.prev_bottom_right = bottom_right;
     here.prev_o = o;
 
-    you.prepare_map_memory_region(
-        here.get_abs( tripoint_bub_ms( min_mm_reg.x, min_mm_reg.y, center.z() ) ),
-        here.get_abs( tripoint_bub_ms( max_mm_reg.x, max_mm_reg.y, center.z() ) )
-    );
+    {
+        const simulation_performance::scope perf_memory_prepare( simulation_performance::phase::memory_prepare );
+        you.prepare_map_memory_region(
+            here.get_abs( tripoint_bub_ms( min_mm_reg.x, min_mm_reg.y, center.z() ) ),
+            here.get_abs( tripoint_bub_ms( max_mm_reg.x, max_mm_reg.y, center.z() ) )
+        );
+    }
 
     //set up a default tile for the edges outside the render area
     visibility_type offscreen_type = visibility_type::HIDDEN;

@@ -42,6 +42,26 @@ DETAIL_TIMES = {"io_ms": "子地图读取与解析", "gen_ms": "地图生成", "
                 "ai_ms": "泡内 AI", "render_ms": "绘制刷新", "rest_ms": "未分类"}
 # These phases partition the action. The SIM_TIMES breakdown is nested in sim_ms.
 ACTION_TIMES = {"sim_ms": "世界模拟", "map_ms": "地图加载与偏移", **DETAIL_TIMES}
+# These replace cache_ms and render_ms only in the refined comparison.
+VISUAL_TIMES = {
+    "fov_ms": "视线传播", "visibility_ms": "可见亮度判定", "sunlight_ms": "日照",
+    "lighting_ms": "其他光照", "cache_other_ms": "其他地图缓存",
+    "memory_prepare_ms": "记忆区域准备", "memory_scan_ms": "常规记忆扫描",
+    "memory_deferred_ms": "省帧记忆扫描", "tiles_ms": "其余图块绘制",
+    "present_ms": "屏幕提交", "render_other_ms": "其他绘制刷新",
+}
+VISUAL_COUNTS = {
+    "fov_calls": "视线传播次数", "visibility_layers": "可见亮度判定层次", "light_calls": "光照更新次数",
+    "memory_scans": "常规记忆扫描次数", "memory_deferred_scans": "省帧记忆扫描次数",
+    "tile_draws": "图块绘制次数", "present_calls": "屏幕提交次数",
+}
+VISUAL_GROUPS = {
+    "local_vision_ms": ("本地视野", ("fov_ms", "visibility_ms")),
+    "light_ms": ("光照", ("sunlight_ms", "lighting_ms")),
+    "memory_ms": ("地图记忆", ("memory_prepare_ms", "memory_scan_ms", "memory_deferred_ms")),
+}
+REFINED_TIMES = {**{k: v for k, v in ACTION_TIMES.items() if k not in ("cache_ms", "render_ms")},
+                 **VISUAL_TIMES}
 ACTION_COUNTS = {"io_reads": "子地图读取次数", "io_hits": "缓存命中次数", "generations": "地图生成次数"}
 VEHICLE_COUNTS = {
     "vehicle_steps": "车辆移动格次", "vehicle_redraws": "车辆重绘请求次数",
@@ -65,6 +85,9 @@ TIMING_FIELDS = {
     **{key: label + "毫秒" for key, label in DETAIL_TIMES.items()}, **ACTION_COUNTS,
     **PREFETCH_COUNTS, "prefetch_ms": "空闲预读累计毫秒",
     **VEHICLE_COUNTS, "cache_reduction": "缓存检查减少百分比",
+    **{key: label + "毫秒" for key, (label, _) in VISUAL_GROUPS.items()},
+    **{key: label + "毫秒" for key, label in VISUAL_TIMES.items()}, **VISUAL_COUNTS,
+    "refined": "拆分后最大分项", "refined_ms": "拆分后最大分项毫秒",
 }
 PHASE = {"background": "后台", "catch_up": "补算", "register": "登记", "resume": "载入"}
 HISTORY_FIELDS = {
@@ -208,15 +231,16 @@ class _Timings:
         self.peak = {}
         self.count = self.flagged = 0
         self.vehicle_totals = Counter()
+        self.visual_totals = Counter()
 
     def add(self, row, game):
         # Unknown actions still count, but cannot create unbounded categories.
         activity = ACTIVITIES.get(row["action"], "其他")
         total, sim = row["total_ms"], row["sim_ms"]
-        for key in ("total_ms", "prefetch_ms", *ACTION_TIMES, *SIM_TIMES):
-            if key in row and (not isfinite(row[key]) or row[key] < 0):
+        for key in ("total_ms", "prefetch_ms", *ACTION_TIMES, *SIM_TIMES, *VISUAL_TIMES):
+            if key in row and (type(row[key]) not in (int, float) or not isfinite(row[key]) or row[key] < 0):
                 raise ValueError("无效的耗时")
-        for key in ("shifts", "loads", *ACTION_COUNTS, *PREFETCH_COUNTS, *VEHICLE_COUNTS):
+        for key in ("shifts", "loads", *ACTION_COUNTS, *PREFETCH_COUNTS, *VEHICLE_COUNTS, *VISUAL_COUNTS):
             if key in row and (type(row[key]) is not int or row[key] < 0):
                 raise ValueError("无效的工作量")
         slow = sim >= 16 or total >= 100
@@ -230,6 +254,16 @@ class _Timings:
             primary = max(ACTION_TIMES, key=lambda key: row.get(key, 0))
             cost = row[primary]
             sample.update(bottleneck=ACTION_TIMES[primary] if cost else "—", bottleneck_ms=cost)
+        if VISUAL_TIMES.keys() <= row.keys():
+            for key, (_, parts) in VISUAL_GROUPS.items():
+                sample[key] = round(sum(row[part] for part in parts), 6)
+            if "rest_ms" in row:
+                part = max(REFINED_TIMES, key=lambda key: row.get(key, 0))
+                cost = row.get(part, 0)
+                sample.update(refined=REFINED_TIMES[part] if cost else "—", refined_ms=cost)
+            if VISUAL_COUNTS.keys() <= row.keys():
+                self.visual_totals.update({k: sample[k] for k in (*VISUAL_TIMES, *VISUAL_GROUPS, *VISUAL_COUNTS)})
+                self.visual_totals["samples"] += 1
         # A ratio of summed tile counts gives each update its proper weight.
         # Never interpret a missing counter in a legacy journal as zero.
         if all(key in row for key in VEHICLE_COUNTS):
@@ -267,6 +301,8 @@ class _Timings:
         loading = f"  ·  地图 {row['map_ms']:.3f}" if row.get("map_ms") else ""
         primary = (f"  ·  最大分项 {row['bottleneck']} {row['bottleneck_ms']:.3f}"
                    if row.get("bottleneck_ms") else "")
+        if row.get("refined_ms") and row["refined"] != row["bottleneck"]:
+            primary += f"  ·  拆分后 {row['refined']} {row['refined_ms']:.3f}"
         return (f"[{row['game']}]  {row['activity']}  ·  总计 {row['total_ms']:.3f}"
                 f"  ·  模拟 {row['sim_ms']:.3f}  ·  {row['dominant']}{loading}{primary}")
 
@@ -283,6 +319,41 @@ class _Timings:
         if not full or "cache_tiles" not in row:
             return ""
         return round(100 * (full - row["cache_tiles"]) / full, 2)
+
+    @staticmethod
+    def _visual_lines(row, title):
+        def cost(key):
+            return f"{row[key]:.3f}"
+
+        return [
+            title + "  ·  毫秒",
+            f"本地视野 {cost('local_vision_ms')}  ·  光照 {cost('light_ms')}  ·  地图记忆 {cost('memory_ms')}",
+            "地图缓存内",
+            f"视线传播 {cost('fov_ms')}（{row.get('fov_calls', '—')} 次）"
+            f"  亮度判定 {cost('visibility_ms')}（{row.get('visibility_layers', '—')} 层）",
+            f"日照 {cost('sunlight_ms')}  ·  其他光照 {cost('lighting_ms')}  ·  更新 {row.get('light_calls', '—')} 次",
+            f"其余缓存 {cost('cache_other_ms')}",
+            "绘制刷新内",
+            f"记忆准备 {cost('memory_prepare_ms')}  ·  常规扫描 {cost('memory_scan_ms')}（{row.get('memory_scans', '—')} 次）",
+            f"省帧扫描 {cost('memory_deferred_ms')}（{row.get('memory_deferred_scans', '—')} 次）",
+            f"图块 {cost('tiles_ms')}（{row.get('tile_draws', '—')} 次）"
+            f"  提交 {cost('present_ms')}（{row.get('present_calls', '—')} 次）",
+            f"其余刷新 {cost('render_other_ms')}",
+        ]
+
+    @classmethod
+    def _visual_stats(cls, samples):
+        measured = [r for r in samples if "local_vision_ms" in r and VISUAL_COUNTS.keys() <= r.keys()]
+        if not measured:
+            return []
+        counts = {key: sum(r[key] for r in measured) for key in VISUAL_COUNTS}
+        return [
+            f"视野明细  ·  {len(measured)} 次动作",
+            *(label + "  " + cls._stats(measured, key) for key, (label, _) in VISUAL_GROUPS.items()),
+            f"传播 {counts['fov_calls']} 次  ·  判定 {counts['visibility_layers']} 层  ·  光照 {counts['light_calls']} 次",
+            f"记忆扫描  常规 {counts['memory_scans']} 次  ·  省帧 {counts['memory_deferred_scans']} 次",
+            f"图块 {counts['tile_draws']} 次  ·  提交 {counts['present_calls']} 次",
+        ]
 
     @classmethod
     def _vehicle_lines(cls, row, title):
@@ -308,6 +379,10 @@ class _Timings:
         lines.append(f"总计 {row['total_ms']:.3f}  ·  模拟阻塞 {row['sim_ms']:.3f}")
         if "rest_ms" in row:
             lines.append(self._primary(row))
+        if "refined" in row:
+            lines.append(f"拆分后最大分项  {row['refined']}  {row['refined_ms']:.3f} 毫秒")
+        if detailed and "local_vision_ms" in row:
+            lines += self._visual_lines(row, "视野与绘制  ·  本次动作")
         if detailed and any(key in row for key in VEHICLE_COUNTS):
             lines += self._vehicle_lines(row, "车辆与缓存  ·  本次动作")
         lines += [f"最近 {len(self.recent)} 次  ·  平均 / P95 / 峰值（毫秒）",
@@ -337,6 +412,8 @@ class _Timings:
                           f"入队 {row.get('prefetch_queued', '—')}  ·  探测 {row.get('prefetch_probes', '—')}  ·  待处理 {row.get('prefetch_pending', '—')}",
                           f"就绪 {row.get('prefetch_prepared', '—')}  ·  命中 {row.get('prefetch_hits', '—')}  ·  丢弃 {row.get('prefetch_discarded', '—')}",
                           f"空闲耗时 {row['prefetch_ms']:.3f} 毫秒"]
+        if self.visual_totals:
+            lines += self._visual_lines(self.visual_totals, f"视野与绘制  ·  全程累计 {self.visual_totals['samples']} 次")
         if any(self.vehicle_totals.values()):
             lines += self._vehicle_lines(self.vehicle_totals, "车辆与缓存  ·  全程累计")
         lines.append("场景统计  ·  每组最近 100 次，平均 / P95 / 峰值")
@@ -344,6 +421,7 @@ class _Timings:
             lines += [f"{label}  ·  {len(samples)} 次",
                       "模拟  " + self._stats(samples, "sim_ms"),
                       "总计  " + self._stats(samples, "total_ms")]
+            lines += self._visual_stats(samples)
         lines += ["全程峰值  ·  毫秒", "模拟最高  " + self._event(self.peak["sim_ms"]),
                   "总计最高  " + self._event(self.peak["total_ms"]),
                   f"慢样本 {self.flagged} / {self.count} 次",

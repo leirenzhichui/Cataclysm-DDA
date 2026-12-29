@@ -234,6 +234,16 @@ TEST_CASE( "nested_action_timings_account_for_each_interval_once", "[offscreen][
                 submap_hit();
             }
             const scope cache( phase::cache );
+            {
+                const scope fov( phase::fov );
+                const scope cast( phase::fov_cast );
+            }
+            {
+                const scope lighting( phase::lighting );
+                const scope sunlight( phase::sunlight );
+            }
+            const scope visible( phase::visibility );
+            const scope lower( phase::visibility );
         }
         const scope sight( phase::vision );
     }
@@ -242,6 +252,15 @@ TEST_CASE( "nested_action_timings_account_for_each_interval_once", "[offscreen][
         const scope spawn( phase::spawn );
         const scope creature( phase::ai );
         const scope redraw( phase::render );
+        {
+            const scope draw( phase::tiles );
+            const scope prepare( phase::memory_prepare );
+            const scope scan( phase::memory_scan );
+        }
+        {
+            const scope deferred( phase::memory_deferred );
+        }
+        const scope present( phase::present );
     }
     const auto r = action.finish();
     CHECK_FALSE( measuring() );
@@ -250,6 +269,17 @@ TEST_CASE( "nested_action_timings_account_for_each_interval_once", "[offscreen][
     CHECK( r.io_hits == 6 );
     CHECK( r.io_reads == 3 );
     CHECK( r.generations == 3 );
+    CHECK( r.fov_calls == 3 );
+    CHECK( r.visibility_layers == 6 );
+    CHECK( r.light_calls == 3 );
+    CHECK( r.memory_scans == 1 );
+    CHECK( r.memory_deferred_scans == 1 );
+    CHECK( r.tile_draws == 1 );
+    CHECK( r.present_calls == 1 );
+    CHECK( std::abs( r.cache_ms - ( r.fov_ms + r.visibility_ms + r.sunlight_ms +
+                                    r.lighting_ms + r.cache_other_ms ) ) < 1e-6 );
+    CHECK( std::abs( r.render_ms - ( r.memory_prepare_ms + r.memory_scan_ms + r.memory_deferred_ms +
+                                     r.tiles_ms + r.present_ms + r.render_other_ms ) ) < 1e-6 );
     // No minimum duration: a short phase can take less than one clock tick.
     const double accounted = r.sim_ms + r.map_ms + r.io_ms + r.gen_ms + r.cache_ms +
                              r.vision_ms + r.spawn_ms + r.vehicle_ms + r.ai_ms + r.render_ms + r.rest_ms;
@@ -257,6 +287,8 @@ TEST_CASE( "nested_action_timings_account_for_each_interval_once", "[offscreen][
     sample next( "walk" );
     const auto fresh = next.finish();
     CHECK( fresh.io_reads + fresh.io_hits + fresh.generations + fresh.loads + fresh.shifts == 0 );
+    CHECK( fresh.fov_calls + fresh.visibility_layers + fresh.light_calls + fresh.memory_scans +
+           fresh.memory_deferred_scans + fresh.tile_draws + fresh.present_calls == 0 );
     CHECK( fresh.rest_ms == fresh.total_ms );
 }
 
