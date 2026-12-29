@@ -54,6 +54,7 @@
 #include "fungal_effects.h"
 #include "game.h"
 #include "harvest.h"
+#include "horde_region.h"
 #include "iexamine.h"
 #include "input.h"
 #include "item.h"
@@ -179,9 +180,12 @@ static const json_character_flag json_flag_WALL_CLING( "WALL_CLING" );
 
 static const material_id material_glass( "glass" );
 
+static const mongroup_id GROUP_ZOMBIE( "GROUP_ZOMBIE" );
+
 static const mtype_id mon_zombie( "mon_zombie" );
 
 static const species_id species_FERAL( "FERAL" );
+static const species_id species_ZOMBIE( "ZOMBIE" );
 
 static const ter_str_id ter_t_bars( "t_bars" );
 static const ter_str_id ter_t_card_industrial( "t_card_industrial" );
@@ -9109,8 +9113,18 @@ void map::spawn_monsters_submap_group( const tripoint_rel_sm &gp, mongroup &grou
         return;
     }
 
+    const bool preserve = group.horde && group.type == GROUP_ZOMBIE &&
+                          group.behaviour != mongroup::horde_behaviour::nemesis &&
+                          get_option<bool>( "OFFSCREEN_SIMULATION" );
+    // An explicit member list takes precedence over a legacy population field.
+    // Otherwise consume the budget just once, using the original group rolls:
+    // a pack's cost and its actual number of zombies need not be equal.
+    if( preserve && !group.monsters.empty() ) {
+        group.population = 0;
+        pop = 0;
+    }
     if( pop ) {
-        // Populate the group from its population variable.
+        int zombies = 0;
         for( int m = 0; m < pop; m++ ) {
             std::vector<MonsterGroupResult> spawn_details =
                 MonsterGroupManager::GetResultFromGroup( group.type, &pop );
@@ -9124,15 +9138,25 @@ void map::spawn_monsters_submap_group( const tripoint_rel_sm &gp, mongroup &grou
                 if( group.horde ) {
                     tmp.set_horde_attraction( MHA_ALWAYS );
                 }
+                if( preserve && tmp.in_species( species_ZOMBIE ) ) {
+                    zombies += mgr.pack_size;
+                }
                 for( int i = 0; i < mgr.pack_size; i++ ) {
                     group.monsters.push_back( tmp );
                 }
             }
         }
+        if( preserve ) {
+            const int budget = group.population;
+            group.population = 0;
+            horde_region::converted( group, budget, zombies );
+        }
     }
 
     // Find horde's target submap
+    std::vector<monster> pending;
     for( monster &tmp : group.monsters ) {
+        bool transferred = false;
         for( int tries = 0; tries < 10 && !locations.empty(); tries++ ) {
             const tripoint_bub_ms local_pos = random_entry_removed( locations );
             const tripoint_abs_ms abs_pos = get_abs( local_pos );
@@ -9154,13 +9178,21 @@ void map::spawn_monsters_submap_group( const tripoint_rel_sm &gp, mongroup &grou
             monster *const placed = g->place_critter_at( make_shared_fast<monster>( tmp ),
                                     local_pos );
             if( placed ) {
+                transferred = true;
                 placed->on_load();
             }
             break;
         }
+        if( preserve && !transferred ) {
+            pending.push_back( std::move( tmp ) );
+        }
     }
-    // indicates the group is empty, and can be removed later
+    // Occupied tiles and failed placements are not deaths. Only successful
+    // placements have switched owners, even when this is a partial handoff.
     group.clear();
+    if( preserve ) {
+        group.monsters.swap( pending );
+    }
 }
 
 void map::spawn_monsters_submap( const tripoint_rel_sm &gp, bool ignore_sight, bool spawn_nonlocal )
@@ -9257,6 +9289,9 @@ void map::spawn_monsters( bool ignore_sight, bool spawn_nonlocal )
                 spawn_monsters_submap( gp, ignore_sight, spawn_nonlocal );
             }
         }
+    }
+    if( this == &reality_bubble() && inbounds( get_avatar().pos_abs() ) ) {
+        horde_region::visit( get_avatar().pos_abs() );
     }
 }
 

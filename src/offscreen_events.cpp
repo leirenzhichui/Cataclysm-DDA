@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "creature.h"
+#include "horde_region.h"
 #include "item.h"
 #include "json.h"
 #include "monster.h"
@@ -39,6 +40,7 @@ void record_death( Creature &who, time_point when )
     if( const monster *mon = who.as_monster() ) {
         if( !who.maybe_get_value( death_key ) ) {
             automation::ecology::event( *mon, "death" );
+            horde_region::death( *mon );
         }
         animal_population::loss( *mon, when );
     }
@@ -78,6 +80,7 @@ void clear()
     settlement::clear();
     animal_habitat::clear();
     animal_population::clear();
+    horde_region::clear();
 }
 
 std::string identity( monster &mon )
@@ -205,6 +208,7 @@ void save( JsonOut &out )
     settlement::save( out );
     animal_habitat::save( out );
     animal_population::save( out );
+    horde_region::save( out );
     out.member( "clocks" );
     out.start_array();
     for( const auto &[pos, c] : world.clocks ) {
@@ -253,6 +257,7 @@ void load( const JsonObject &obj )
         history::load( obj.get_object( "history" ) );
     }
     settlement::load( obj );
+    horde_region::load( obj );
     if( obj.has_array( "animal_ranges" ) ) {
         animal_habitat::load( obj );
     }

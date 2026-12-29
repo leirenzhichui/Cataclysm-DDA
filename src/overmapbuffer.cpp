@@ -23,10 +23,12 @@
 #include "city.h"
 #include "color.h"
 #include "coordinates.h"
+#include "creature_tracker.h"
 #include "cuboid_rectangle.h"
 #include "debug.h"
 #include "filesystem.h"
 #include "game.h"
+#include "horde_simulation.h"
 #include "line.h"
 #include "map.h"
 #include "mapgendata.h"
@@ -36,6 +38,7 @@
 #include "monster.h"
 #include "npc.h"
 #include "omdata.h"
+#include "options.h"
 #include "overmap.h"
 #include "overmap_connection.h"
 #include "overmap_types.h"
@@ -50,6 +53,7 @@
 
 static const oter_type_str_id oter_type_bridgehead_ground( "bridgehead_ground" );
 static const oter_type_str_id oter_type_bridgehead_ramp( "bridgehead_ramp" );
+static const species_id species_ZOMBIE( "ZOMBIE" );
 
 // Moved from obsolete coordinate_conversions.h to its only remaining user.
 static int omt_to_sm_copy( int a )
@@ -1786,10 +1790,9 @@ void overmapbuffer::spawn_monster( const tripoint_abs_sm &p, bool spawn_nonlocal
     if( !offscreen::current_batch ) {
         local_batch.emplace();
     }
-    auto monster_bucket = om.monster_map.equal_range( current_submap_loc );
-    std::for_each( monster_bucket.first, monster_bucket.second,
-    [&]( std::pair<const tripoint_om_sm, monster> &monster_entry ) {
-        monster &this_monster = monster_entry.second;
+    const auto monster_bucket = om.monster_map.equal_range( current_submap_loc );
+    for( auto it = monster_bucket.first; it != monster_bucket.second; ) {
+        monster &this_monster = it->second;
         map &here = get_map();
         const tripoint_bub_ms local = this_monster.pos_bub( here );
         // The monster position must be local to the main map when added to the game
@@ -1800,18 +1803,39 @@ void overmapbuffer::spawn_monster( const tripoint_abs_sm &p, bool spawn_nonlocal
             // A survivor may already occupy the tile. A corpse never needs
             // a free creature slot, and must not run on_load regeneration.
             offscreen::casualty_batch::defer( this_monster );
-            return;
+            it = om.monster_map.erase( it );
+            continue;
+        }
+        // Forced restoration bypasses the normal placement checks. An occupied
+        // tile means the independent zombie must wait, not overlap a survivor
+        // or be erased by a failed insertion into the creature tracker.
+        const bool preserve = !this_monster.is_dead() && this_monster.in_species( species_ZOMBIE ) &&
+                              !this_monster.is_nemesis() && get_option<bool>( "OFFSCREEN_SIMULATION" );
+        if( preserve && get_creature_tracker().creature_at( this_monster.pos_abs() ) ) {
+            ++it;
+            continue;
         }
         monster *const placed = g->place_critter_around( make_shared_fast<monster>( this_monster ),
                                 local, 0, true );
+        if( !placed && preserve ) {
+            ++it;
+            continue;
+        }
         if( placed && placed->is_dead() ) {
             // Drops and death effects need a real map. Never heal a casualty on load.
             placed->die( &here, nullptr );
         } else if( placed ) {
+            // monster::spawn resets the destination. Resume only a tracked
+            // pursuit and let arrive expire it if enough game time has passed.
+            if( this_monster.has_dest() && this_monster.get_dest() != placed->pos_abs() &&
+                horde_simulation::age_seconds( this_monster ) >= 0 ) {
+                placed->set_dest( this_monster.get_dest() );
+            }
+            horde_simulation::arrive( *placed );
             placed->on_load();
         }
-    } );
-    om.monster_map.erase( current_submap_loc );
+        it = om.monster_map.erase( it );
+    }
 }
 
 void overmapbuffer::despawn_monster( const monster &critter )
@@ -1827,7 +1851,8 @@ void overmapbuffer::despawn_monster( const monster &critter )
         //if the monster is the 'hunted' trait's nemesis, it becomes an overmap horde
         om.place_nemesis( critter.pos_abs_omt() );
     } else {
-        om.monster_map.insert( std::make_pair( sm, critter ) );
+        auto stored = om.monster_map.emplace( sm, critter );
+        horde_simulation::depart( stored->second );
         track_offscreen( critter.pos_abs_sm() );
         animal_region::depart( critter );
     }

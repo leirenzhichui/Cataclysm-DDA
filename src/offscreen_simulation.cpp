@@ -30,6 +30,8 @@
 #include "damage.h"
 #include "flag.h"
 #include "game.h"
+#include "horde_region.h"
+#include "horde_simulation.h"
 #include "item.h"
 #include "item_location.h"
 #include "itype.h"
@@ -292,6 +294,7 @@ struct actor {
             const auto old = mon->pos_abs();
             mon->spawn( to );
             automation::ecology::moved( *mon, old );
+            horde_region::moved( *mon, old );
             if( keep ) {
                 mon->set_dest( goal );
             }
@@ -330,6 +333,7 @@ struct participant {
     basecamp *camp = nullptr;
     bool animal = false;
     bool approaching = false;
+    int horde_age = -1; // enabled time at the end of this encounter
 };
 
 struct encounter {
@@ -539,10 +543,11 @@ void include_neighbors( overmapbuffer &buffer, encounter &batch, time_point unti
 }
 
 void move_actor( participant &person, const participant *target, encounter &batch,
-                 int phase, transfers *edges )
+                 int when, transfers *edges )
 {
     const actor &a = person.unit;
-    if( !a.mobile() || ( edges && a.mon && edges->moves.count( a.mon ) ) ) {
+    if( !a.mobile() || ( edges && a.mon && edges->moves.count( a.mon ) ) ||
+        ( person.horde_age >= 0 && !person.area->sm->vehicles.empty() ) ) {
         return;
     }
     const tripoint_abs_ms pos = a.creature().pos_abs();
@@ -552,7 +557,7 @@ void move_actor( participant &person, const participant *target, encounter &batc
     if( !following && a.person && a.person->mission != NPC_MISSION_NULL ) {
         return;
     }
-    const unsigned start = ( static_cast<unsigned>( phase ) * 2654435761U +
+    const unsigned start = ( static_cast<unsigned>( when / 30 ) * 2654435761U +
                              static_cast<unsigned>( pos.x() ) * 374761393U +
                              static_cast<unsigned>( pos.y() ) * 668265263U ) >> 30;
     for( unsigned i = 0; i < directions.size(); ++i ) {
@@ -574,6 +579,10 @@ void move_actor( participant &person, const participant *target, encounter &batc
             batch.occupied.erase( pos );
             batch.occupied.insert( to );
             a.move( to );
+            if( person.horde_age >= 0 ) {
+                automation::tracking::travel( *a.mon, pos, to, when, false,
+                                              following ? "追踪旧目标" : "附近游荡" );
+            }
             break;
         }
     }
@@ -1651,6 +1660,7 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
         }
         p.survival = p.camp || ( batch.survival && independent_survivor( p.unit ) );
         if( p.unit.mon ) {
+            p.horde_age = horde_simulation::age_at( *p.unit.mon, until );
             p.animal = animal_needs::managed( *p.unit.mon );
             p.id = offscreen::identity( *p.unit.mon );
         }
@@ -1725,6 +1735,14 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                 aligned &= !p.approaching && ( i == 0 || dt == left );
                 dt = std::min( dt, left );
                 continue;
+            }
+            if( p.horde_age >= 0 && available( p, at, edges ) ) {
+                const int age = p.horde_age + at;
+                const int left = horde_simulation::next_step( age );
+                if( left > 0 ) {
+                    dt = std::min( dt, left );
+                }
+                horde_simulation::expire_target( *p.unit.mon, age );
             }
             plans[i] = peaceful ? intent{} :
                        prepare( p, batch, at, now, edges, quiet_steps >= 64 && idle_steps >= 32 );
@@ -1905,11 +1923,20 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
                     }
                     continue;
                 }
+            } else if( p.horde_age >= 0 && horde_simulation::next_step( p.horde_age + at ) > 0 ) {
+                // No free step on departure or when an unrelated action splits a tick.
+                const int end_age = p.horde_age + at + dt;
+                // Pursuit is faster than aimless drift. In particular an idle
+                // listener must not move as a result of a shot not yet fired.
+                if( dt != horde_simulation::next_step( p.horde_age + at ) ||
+                    ( end_age <= 300 && end_age % 60 != 0 && !plan.target && !p.unit.mon->has_dest() ) ) {
+                    continue;
+                }
             } else if( idle_steps >= 32 ||
                        p.area->clock->walk_seconds % walk_interval + dt < walk_interval ) {
                 continue;
             }
-            move_actor( p, plan.target, batch, ( now + at + dt ) / 30, edges );
+            move_actor( p, plan.target, batch, now + at + dt, edges );
         }
         // Movement by a tracked opponent during this interval is known. A
         // later external relocation still invalidates the pending shot.
@@ -2025,6 +2052,29 @@ void advance_until( encounter &batch, time_point until, int walk_interval, trans
     batch.units.insert( batch.units.end(), transfers_after_death.begin(), transfers_after_death.end() );
 }
 
+// Certify an outdoor escape route using the settled terrain only. Never
+// read or generate another submap just to check whether a horde can form.
+bool open_horde_exit( const submap &sm, const point_sm_ms &p )
+{
+    if( !sm.vehicles.empty() ) {
+        return false;
+    }
+    for( const point &dir : directions ) {
+        point_sm_ms tile = p;
+        int clear = 0;
+        while( inside( tile ) && can_enter( sm, tile ) &&
+               !sm.get_ter( tile ).obj().has_flag( ter_furn_flag::TFLAG_INDOORS ) &&
+               !sm.get_furn( tile ).obj().has_flag( ter_furn_flag::TFLAG_INDOORS ) ) {
+            ++clear;
+            tile += dir;
+        }
+        if( !inside( tile ) && clear >= 4 ) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void simulate( overmapbuffer &buffer, overmap &om, const tripoint_om_sm &key, submap &sm,
                time_point last, time_point until, time_duration interval, transfers *edges )
 {
@@ -2037,6 +2087,14 @@ void simulate( overmapbuffer &buffer, overmap &om, const tripoint_om_sm &key, su
     // Change ownership only after simulation. Node transfers preserve monster
     // addresses, character ids and inventories even when a bucket rehashes.
     for( participant &p : batch.units ) {
+        if( p.horde_age >= 0 && p.unit.alive() ) {
+            monster &mon = *p.unit.mon;
+            horde_simulation::expire_target( mon, p.horde_age );
+            if( p.horde_age >= 1800 ) {
+                horde_simulation::mark_open( mon, p.unit.mobile() &&
+                                             open_horde_exit( *p.area->sm, offset( mon.pos_abs() ) ) );
+            }
+        }
         if( p.original == p.area ) {
             continue;
         }
@@ -2372,6 +2430,8 @@ void overmapbuffer::process_offscreen( const tripoint_abs_ms &player )
                 monster *placed = g->place_critter_at( make_shared_fast<monster>( *mon ), here.get_bub( to ) );
                 if( placed ) {
                     placed->set_dest( mon->get_dest() );
+                    horde_region::moved( *placed, mon->pos_abs() );
+                    horde_simulation::arrive( *placed );
                     source.erase( found );
                     placed->on_load();
                     placed->set_moves( 0 );
@@ -2388,8 +2448,12 @@ void overmapbuffer::process_offscreen( const tripoint_abs_ms &player )
             continue;
         }
         submap *sm = MAPBUFFER.lookup_submap( pos );
-        if( !sm || !can_enter( *sm, offset( to ) ) ) {
+        if( !sm || !can_enter( *sm, offset( to ) ) ||
+            ( horde_simulation::age_seconds( *mon ) >= 0 && !sm->vehicles.empty() ) ) {
             continue;
+        }
+        if( horde_simulation::age_seconds( *mon ) >= 0 ) {
+            horde_simulation::mark_open( *mon, false );
         }
         actor{ mon, nullptr }.move( to );
         auto node = source.extract( found );

@@ -40,6 +40,8 @@
 #include "flood_fill.h"
 #include "game.h"
 #include "generic_factory.h"
+#include "horde_region.h"
+#include "horde_simulation.h"
 #include "json.h"
 #include "line.h"
 #include "map.h"
@@ -4475,6 +4477,7 @@ void mongroup::wander( const overmap &om )
  */
 void overmap::move_hordes()
 {
+    const bool simulate = get_option<bool>( "OFFSCREEN_SIMULATION" );
     // Prevent hordes to be moved twice by putting them in here after moving.
     decltype( zg ) tmpzg;
     //MOVE ZOMBIE GROUPS
@@ -4519,6 +4522,7 @@ void overmap::move_hordes()
         // or one space per 5 minutes.
         if( one_in( movement_chance ) && rng( 0, 100 ) < mg.interest && rng( 0, 200 ) < mg.avg_speed() ) {
             // TODO: Handle moving to adjacent overmaps.
+            const tripoint_abs_sm from = mg.abs_pos;
             if( mg.abs_pos.x() > mg.target.x() ) {
                 mg.abs_pos.x()--;
             }
@@ -4532,7 +4536,18 @@ void overmap::move_hordes()
                 mg.abs_pos.y()++;
             }
 
-            // Erase the group at it's old location, add the group with the new location
+            // rel_pos() wraps at the overmap boundary. Until cross-overmap
+            // migration has a receiving owner, never index that wrapped key
+            // in this overmap or book movement that has not taken place.
+            if( simulate && mg.type == GROUP_ZOMBIE && mg.abs_pos.z() == 0 &&
+                project_to<coords::om>( mg.abs_pos.xy() ) != pos() ) {
+                mg.abs_pos = from;
+                ++it;
+                continue;
+            }
+
+            // Erase the group at its old location, add it at the new location.
+            horde_region::moved( mg, from );
             tmpzg.emplace( mg.rel_pos(), mg );
             zg.erase( it++ );
         } else {
@@ -4562,6 +4577,8 @@ void overmap::move_hordes()
             if(
                 !type.species.count( species_ZOMBIE ) || // Only add zombies to hordes.
                 this_monster.get_speed() <= 30 || // So are very slow zombies, like crawling zombies.
+                ( simulate && ( get_map().inbounds( this_monster.pos_abs() ) ||
+                                !horde_simulation::can_rejoin( this_monster ) ) ) ||
                 !this_monster.will_join_horde( INT_MAX ) || // So are zombies who won't join a horde of any size.
                 !this_monster.mission_ids.empty() // We mustn't delete monsters that are related to missions.
             ) {
@@ -4590,6 +4607,7 @@ void overmap::move_hordes()
 
                 // We only absorb zombies into GROUP_ZOMBIE hordes
                 if( horde.horde && !horde.monsters.empty() && horde.type == GROUP_ZOMBIE &&
+                    ( !simulate || ( !horde.dying && horde.behaviour != mongroup::horde_behaviour::nemesis ) ) &&
                     horde.monsters.size() > add_to_horde_size ) {
                     add_to_group = &horde;
                     add_to_horde_size = horde.monsters.size();
@@ -4598,6 +4616,7 @@ void overmap::move_hordes()
 
             // Check again if the zombie will join the largest horde, now that we know the accurate size.
             if( this_monster.will_join_horde( add_to_horde_size ) ) {
+                horde_simulation::arrive( this_monster );
                 // If there is no horde to add the monster to, create one.
                 if( add_to_group == nullptr ) {
                     tripoint_abs_sm abs_pos = project_combine( pos(), p );

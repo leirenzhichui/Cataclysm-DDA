@@ -23,10 +23,12 @@
 #include "field.h"
 #include "field_type.h"
 #include "game.h"
+#include "horde_simulation.h"
 #include "item.h"
 #include "json.h"
 #include "json_loader.h"
 #include "item_location.h"
+#include "line.h"
 #include "map.h"
 #include "map_helpers.h"
 #include "map_scale_constants.h"
@@ -127,6 +129,7 @@ TEST_CASE( "offscreen_regions", "[offscreen][overmap]" )
         sm.set_ter( p + point( 2, 0 ), floor_wood.id() );
         REQUIRE( sm.get_field( p ).add_field( fd_fire, 2 ) );
         ++sm.field_count;
+        const int initial_turn = to_turn<int>( calendar::turn );
         calendar::turn += 56_seconds;
         overmap_buffer.process_offscreen( player );
         REQUIRE( saved.pos_abs() == start + point::east );
@@ -154,7 +157,8 @@ TEST_CASE( "offscreen_regions", "[offscreen][overmap]" )
             REQUIRE( sm.get_field( p + point( 2, 0 ) ).find_field( fd_fire ) );
             CHECK( sm.get_field( p + point( 2, 0 ) ).find_field( fd_fire )->get_field_age() == 6_seconds );
         }
-        CHECK( saved.pos_abs() == start + point::east );
+        const int elapsed = to_turns<int>( calendar::turn - time_point( initial_turn ) );
+        CHECK( saved.pos_abs() == start + point( elapsed / 30, 0 ) );
     }
     SECTION( "one second away does not grant melee or a fire damage tick" ) {
         const point_sm_ms p( 3, 4 );
@@ -180,16 +184,71 @@ TEST_CASE( "offscreen_regions", "[offscreen][overmap]" )
         CHECK( saved.pos_abs() == start );
         calendar::turn += 1_seconds;
         overmap_buffer.process_offscreen( far );
-        CHECK( saved.pos_abs() == start + point::east );
+        // Regional dispatch still waits five minutes, but pays the same
+        // pursuit steps as ten nearby ticks. Check against a separate run.
+        const auto end = saved.pos_abs();
+        CHECK_FALSE( saved.has_dest() );
+        CHECK( horde_simulation::age_seconds( saved ) == 300 );
+        CHECK( rl_dist( start, end ) >= 4 );
+        CHECK( rl_dist( start, end ) <= 10 );
+    }
+    SECTION( "an idle zombie starts wandering after one minute" ) {
+        saved.unset_dest();
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        CHECK( saved.pos_abs() == start );
+        calendar::turn += 30_seconds;
+        overmap_buffer.process_offscreen( player );
+        CHECK( rl_dist( saved.pos_abs(), start ) == 1 );
+    }
+    SECTION( "a heard destination is remembered through a split two minute pursuit" ) {
+        saved.unset_dest();
+        saved.wander_to( start + point( 8, 0 ), 300 );
+        horde_simulation::depart( saved );
+        REQUIRE( saved.get_dest() == start + point( 8, 0 ) );
+        const std::string identity = offscreen::identity( saved );
+        SECTION( "four independent ticks" ) {
+            for( int i = 1; i <= 4; ++i ) {
+                calendar::turn += 30_seconds;
+                overmap_buffer.process_offscreen( player );
+                CHECK( saved.pos_abs() == start + point( i, 0 ) );
+            }
+        }
+        SECTION( "return after 120 seconds" ) {
+            calendar::turn += 120_seconds;
+        }
+        overmap_buffer.resume_submap( pos, sm );
+        CHECK( saved.pos_abs() == start + point( 4, 0 ) );
+        CHECK( offscreen::identity( saved ) == identity );
+        CHECK( om.monster_map.size() == 1 );
+        CHECK_FALSE( horde_simulation::can_rejoin( saved ) );
+    }
+    SECTION( "sealed rooms retain a zombie even after the rejoin delay" ) {
+        for( const auto &d : { point::north, point::south, point::west, point::east } ) {
+            sm.set_ter( point_sm_ms( 3, 4 ) + d, solid.id() );
+        }
+        calendar::turn += 1_days;
+        overmap_buffer.resume_submap( pos, sm );
+        CHECK( saved.pos_abs() == start );
+        CHECK_FALSE( saved.has_dest() );
+        CHECK_FALSE( horde_simulation::can_rejoin( saved ) );
+    }
+    SECTION( "outdoor zombies can return to a group after the delay" ) {
+        calendar::turn += 6_hours;
+        overmap_buffer.resume_submap( pos, sm );
+        CHECK( horde_simulation::can_rejoin( saved ) );
     }
     SECTION( "very distant areas settle elapsed time only on return" ) {
         calendar::turn += 10_minutes;
         overmap_buffer.process_offscreen( origin - point( 3000, 0 ) );
         CHECK( saved.pos_abs() == start );
         overmap_buffer.resume_submap( pos, sm );
-        CHECK( saved.pos_abs() == start + point( 2, 0 ) );
+        const auto after_search = saved.pos_abs();
+        CHECK_FALSE( saved.has_dest() );
+        CHECK( rl_dist( start, after_search ) >= 2 );
+        CHECK( horde_simulation::age_seconds( saved ) == 600 );
         overmap_buffer.resume_submap( pos, sm );
-        CHECK( saved.pos_abs() == start + point( 2, 0 ) );
+        CHECK( saved.pos_abs() == after_search );
     }
     SECTION( "five years of blocked pursuit do not replay every thirty second deadline" ) {
         monster rival( zombie );
@@ -343,7 +402,11 @@ TEST_CASE( "offscreen_regions", "[offscreen][overmap]" )
         loaded->unserialize( save );
         REQUIRE( loaded->offscreen_updates == om.offscreen_updates );
         REQUIRE( loaded->monster_map.count( key ) == 1 );
-        CHECK( loaded->monster_map.find( key )->second.pos_abs() == saved.pos_abs() );
+        monster &restored = loaded->monster_map.find( key )->second;
+        CHECK( restored.pos_abs() == saved.pos_abs() );
+        CHECK( restored.get_dest() == saved.get_dest() );
+        CHECK( offscreen::identity( restored ) == offscreen::identity( saved ) );
+        CHECK( horde_simulation::age_seconds( restored ) == 30 );
     }
 }
 

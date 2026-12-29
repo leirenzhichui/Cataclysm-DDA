@@ -42,6 +42,7 @@
 #include "field_type.h"
 #include "flat_set.h"
 #include "game.h"
+#include "horde_region.h"
 #include "harvest.h"
 #include "imgui/imgui.h"
 #include "item.h"
@@ -354,6 +355,7 @@ void monster::on_move( const tripoint_abs_ms &old_pos )
         return;
     }
     automation::ecology::moved( *this, old_pos );
+    horde_region::moved( *this, old_pos, false );
     g->update_zombie_pos( *this, old_pos, pos_abs() );
     if( has_effect( effect_ridden ) && mounted_player &&
         mounted_player->pos_abs() != pos_abs() ) {
@@ -3020,6 +3022,7 @@ void monster::die( map *here, Creature *nkiller )
     // Offscreen deaths were counted when the encounter resolved.
     if( !maybe_get_value( "__offscreen_death_turn" ) ) {
         automation::ecology::event( *this, "death" );
+        horde_region::death( *this );
     }
     animal_population::loss( *this, offscreen::death_time( *this ) );
     automation::tracking::death( *this );
@@ -4057,8 +4060,11 @@ bool monster::will_join_horde( int size )
     if( mha == MHA_ALWAYS ) {
         return true;
     }
-    if( get_map().has_flag( ter_furn_flag::TFLAG_INDOORS, pos_bub() ) &&
-        ( mha == MHA_OUTDOORS || mha == MHA_OUTDOORS_AND_LARGE ) ) {
+    // Remote terrain is checked at settlement. A bubble-local lookup on
+    // an off-map position cannot tell whether that zombie is indoors.
+    if( ( mha == MHA_OUTDOORS || mha == MHA_OUTDOORS_AND_LARGE ) &&
+        get_map().inbounds( pos_abs() ) &&
+        get_map().has_flag( ter_furn_flag::TFLAG_INDOORS, pos_bub() ) ) {
         return false;
     }
     if( size < 3 && ( mha == MHA_LARGE || mha == MHA_OUTDOORS_AND_LARGE ) ) {

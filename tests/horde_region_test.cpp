@@ -1,0 +1,150 @@
+#include <sstream>
+#include <string>
+#include <utility>
+
+#include "cata_catch.h"
+#include "cata_scope_helpers.h"
+#include "coordinates.h"
+#include "horde_region.h"
+#include "json.h"
+#include "json_loader.h"
+#include "map.h"
+#include "map_helpers.h"
+#include "mongroup.h"
+#include "monster.h"
+#include "options_helpers.h"
+#include "overmap.h"
+#include "overmapbuffer.h"
+#include "point.h"
+#include "type_id.h"
+
+namespace
+{
+std::string saved_regions()
+{
+    std::ostringstream buffer;
+    JsonOut out( buffer );
+    out.start_object();
+    horde_region::save( out );
+    out.end_object();
+    return buffer.str();
+}
+
+JsonObject sample( const tripoint_abs_ms &where )
+{
+    std::ostringstream buffer;
+    JsonOut out( buffer );
+    out.start_object();
+    horde_region::write( out, where, true );
+    out.end_object();
+    JsonObject data = json_loader::from_string( buffer.str() ).get_object().get_object( "horde" );
+    data.allow_omitted_members();
+    return data;
+}
+} // namespace
+
+TEST_CASE( "horde_regions_are_aligned_on_both_sides_of_zero", "[offscreen][horde_region]" )
+{
+    using pos = tripoint_abs_ms;
+    CHECK( horde_region::origin( pos( -1, 95, 0 ) ) == pos( -96, 0, 0 ) );
+    CHECK( horde_region::origin( pos( -96, 96, 0 ) ) == pos( -96, 96, 0 ) );
+    CHECK( horde_region::origin( pos( -97, -97, 0 ) ) == pos( -192, -192, 0 ) );
+    const size_t before = overmap_buffer.loaded_overmaps().size();
+    const pos remote( 23000000, -23000000, 0 );
+    CHECK_FALSE( sample( remote ).get_bool( "available" ) );
+    CHECK_FALSE( horde_region::start( remote ) );
+    CHECK( overmap_buffer.loaded_overmaps().size() == before );
+}
+
+TEST_CASE( "horde_regions_separate_members_from_spawn_budget", "[offscreen][horde_region]" )
+{
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    clear_map();
+    const tripoint_abs_ms key = horde_region::origin( get_map().get_abs( tripoint_bub_ms( 25, 25, 0 ) ) );
+    const tripoint_abs_sm base = project_to<coords::sm>( key );
+    overmap &om = overmap_buffer.get( project_to<coords::om>( base.xy() ) );
+    const std::string original = saved_regions();
+    horde_region::clear();
+    om.clear_mon_groups();
+    restore_on_out_of_scope keep( std::move( om.monster_map ) );
+    on_out_of_scope cleanup( [&]() {
+        om.clear_mon_groups();
+        horde_region::load( json_loader::from_string( original ).get_object() );
+    } );
+    const mtype_id zombie( "mon_zombie" );
+    mongroup group( mongroup_id( "GROUP_ZOMBIE" ), base, 10 );
+    group.horde = true;
+    om.debug_force_add_group( group );
+    group.abs_pos += point::east;
+    group.monsters.emplace_back( zombie );
+    // A legacy count and explicit members must never both count.
+    om.debug_force_add_group( group );
+    monster mon( zombie );
+    mon.spawn( key );
+    mon.set_value( "__offscreen_identity", std::string( "test-z" ) );
+    const tripoint_om_sm local = project_remain<coords::om>( base ).remainder_tripoint;
+    om.monster_map.emplace( local, mon );
+    horde_region::visit( key );
+    REQUIRE( horde_region::start( key ) );
+    const JsonObject before = sample( key );
+    CHECK( before.get_int( "budget" ) == 10 );
+    CHECK( before.get_int( "members" ) == 1 );
+    CHECK( before.get_int( "stored" ) == 1 );
+    CHECK( before.get_int( "total" ) == 2 );
+    CHECK( before.get_int( "groups" ) == 2 );
+    CHECK( before.get_int( "initial_total" ) == 2 );
+    CHECK( before.get_int( "initial_budget" ) == 10 );
+    CHECK( before.get_int( "identified" ) == 1 );
+    CHECK( before.get_int( "duplicates" ) == 0 );
+    CHECK( before.get_int( "balance" ) == 0 );
+    CHECK( before.get_int( "budget_balance" ) == 0 );
+
+    SECTION( "duplicate identity and unaccounted additions are visible" ) {
+        om.monster_map.emplace( local, mon );
+        const JsonObject after = sample( key );
+        CHECK( after.get_int( "duplicates" ) == 1 );
+        CHECK( after.get_int( "balance" ) == 1 );
+    }
+
+    SECTION( "generated pack size differs from budget, deaths survive save and reload" ) {
+        auto groups = overmap_buffer.groups_at( base );
+        REQUIRE( groups.size() == 1 );
+        mongroup &pending = *groups.front();
+        pending.population = 0;
+        pending.monsters.emplace_back( zombie );
+        pending.monsters.emplace_back( zombie );
+        horde_region::converted( pending, 10, 2 );
+        horde_region::death( mon );
+        om.monster_map.erase( local );
+        horde_region::visit( key );
+        const JsonObject after = sample( key );
+        CHECK( after.get_int( "initial_total" ) == 2 );
+        CHECK( after.get_float( "clearance" ) == 25.0 );
+        CHECK( after.get_int( "spent" ) == 10 );
+        CHECK( after.get_int( "realized" ) == 2 );
+        CHECK( after.get_int( "deaths" ) == 1 );
+        CHECK( after.get_int( "total" ) == 3 );
+        CHECK( after.get_int( "balance" ) == 0 );
+        CHECK( after.get_int( "budget_balance" ) == 0 );
+        const std::string archive = saved_regions();
+        horde_region::load( json_loader::from_string( archive ).get_object() );
+        CHECK( saved_regions() == archive );
+        CHECK_FALSE( sample( key ).get_bool( "locked" ) );
+        horde_region::load( json_loader::from_string( "{}" ).get_object() );
+        CHECK( sample( key ).get_int( "spent" ) == 0 );
+    }
+
+    SECTION( "crossing a region boundary is a transfer, not a death" ) {
+        const auto dest = key + point( 96, 0 );
+        mon.spawn( dest );
+        om.monster_map.erase( local );
+        horde_region::moved( mon, key );
+        CHECK( sample( dest ).get_int( "incoming" ) == 1 );
+        const JsonObject source = sample( key );
+        CHECK( source.get_int( "outgoing" ) == 1 );
+        CHECK( source.get_int( "moves" ) == 1 );
+        CHECK( source.get_int( "deaths" ) == 0 );
+        CHECK( source.get_float( "clearance" ) == 0.0 );
+        CHECK( source.get_int( "balance" ) == 0 );
+    }
+}
