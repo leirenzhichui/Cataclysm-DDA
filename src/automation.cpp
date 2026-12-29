@@ -5,6 +5,7 @@
 #include <deque>
 #include <exception>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -35,6 +36,7 @@
 #include "simulation_performance.h"
 #include "submap.h"
 #include "game.h"
+#include "horde_region.h"
 #include "imgui/imgui.h"
 #include "input.h"
 #include "input_context.h"
@@ -174,6 +176,7 @@ void respond( int id, const std::string &status, const prompt *ctxt = nullptr,
         out.member( "turn", turn() );
         if( ctxt && &ctxt->ctxt == player_context ) {
             ecology::write( out );
+            horde_region::write( out );
         }
         out.member( "telemetry", telemetry::path() );
         out.member( "testing", telemetry::in_case() );
@@ -828,6 +831,56 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         server::reply( id, data.str() );
         return nullptr;
     }
+    if( action == "horde" ) {
+        const std::string mode = obj.get_string( "mode", "sample" );
+        if( !player || ( paused && mode != "sample" ) ) {
+            respond( id, paused ? "paused" : "wrong_context", &ctxt );
+            return nullptr;
+        }
+        std::optional<tripoint_abs_ms> position;
+        if( obj.has_member( "position" ) ) {
+            tripoint_abs_ms p;
+            constexpr int limit = 24000000;
+            if( mode == "stop" || !obj.read( "position", p ) || p.x() < -limit || p.x() > limit ||
+                p.y() < -limit || p.y() > limit || p.z() != 0 ) {
+                respond( id, "invalid", &ctxt );
+                return nullptr;
+            }
+            position = p;
+        }
+        std::string label;
+        if( mode == "start" ) {
+            if( !horde_region::start( position.value_or( get_avatar().pos_abs() ) ) ) {
+                respond( id, "unavailable", &ctxt );
+                return nullptr;
+            }
+            label = "锁定尸群样区";
+        } else if( mode == "stop" ) {
+            horde_region::stop();
+            label = "尸群统计恢复跟随";
+        } else if( mode == "sample" ) {
+            label = "核对尸群样区";
+        } else {
+            respond( id, "invalid", &ctxt );
+            return nullptr;
+        }
+        record( "note", "指令 " + std::to_string( ++serial ) + "  " + label );
+        const auto write = [&]( JsonOut &out ) {
+            horde_region::write( out, position, true );
+        };
+        telemetry::emit( "horde", label, write );
+        std::ostringstream data;
+        JsonOut out( data );
+        out.start_object();
+        out.member( "status", "ok" );
+        out.member( "session", session );
+        out.member( "turn", turn() );
+        out.member( "number", serial );
+        write( out );
+        out.end_object();
+        server::reply( id, data.str() );
+        return nullptr;
+    }
     if( action == "ecology" ) {
         if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ) {
             respond( id, paused ? "paused" : "wrong_context", &ctxt );
@@ -859,6 +912,7 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
         const std::string mode = obj.get_string( "mode", "" );
         if( !player || paused || !telemetry::in_case() || obj.get_string( "session", "" ) != session ||
             ( mode != "gunfire" && mode != "fire" && mode != "duel" && mode != "monsters" &&
+              mode != "zombies" &&
               mode != "home" && mode != "survival" && mode != "resupply" &&
               mode != "settlement" && mode != "pasture" && mode != "hunt" &&
               mode != "feed" && mode != "fasting" && mode != "wild" && mode != "penned" &&
@@ -901,6 +955,68 @@ const std::string *dispatch( int id, const JsonObject &obj, const prompt &ctxt, 
             return t == "t_grass" || t == "t_grass_long" || t == "t_dirt" || t == "t_grass_dead";
         };
         tripoint_abs_ms site = center;
+        if( mode == "zombies" ) {
+            // Three parallel tracks, wholly inside one submap. Never clear
+            // terrain or displace an existing actor to make room for a test.
+            for( int dy = -36; dy <= 36 && site == center; ++dy ) {
+                for( int dx = -36; dx <= 28 && site == center; ++dx ) {
+                    const auto at = center + point( dx, dy );
+                    const auto local = project_remain<coords::sm>( at.xy() ).remainder;
+                    if( local.x() != 1 || local.y() != 3 || std::max( std::abs( dx ), std::abs( dy ) ) < 16 ) {
+                        continue;
+                    }
+                    bool clear = true;
+                    for( int row = 0; clear && row < 3; ++row ) {
+                        for( int step = 0; clear && step <= 8; ++step ) {
+                            const auto pos = at + point( step, row * 2 );
+                            const auto tile = here.get_bub( pos );
+                            clear = here.inbounds( pos ) && !get_creature_tracker().creature_at<Creature>( pos ) &&
+                                    here.passable( tile ) && !here.veh_at( tile ) && !here.has_field_at( tile, fd_fire ) &&
+                                    !here.has_flag( ter_furn_flag::TFLAG_INDOORS, tile ) &&
+                                    !here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, tile );
+                        }
+                    }
+                    if( clear ) {
+                        site = at;
+                    }
+                }
+            }
+            std::vector<monster *> placed;
+            for( int i = 0; site != center && i < 3; ++i ) {
+                const auto pos = site + point( 0, 2 * i );
+                monster *mon = g->place_critter_at( mtype_id( "mon_zombie" ), here.get_bub( pos ) );
+                if( !mon ) {
+                    break;
+                }
+                placed.push_back( mon );
+                const auto goal = pos + point( 8, 0 );
+                if( i == 0 ) {
+                    mon->wander_to( goal, 300 );
+                } else {
+                    mon->set_dest( goal );
+                }
+                mon->set_horde_attraction( MHA_ALWAYS );
+            }
+            if( placed.size() != 3 ) {
+                for( monster *mon : placed ) {
+                    g->remove_zombie( *mon );
+                }
+                respond( id, "unavailable", &ctxt );
+                return nullptr;
+            }
+            g->invalidate_main_ui_adaptor();
+            record( "command", "encounter:zombies:" + site.to_string(), "ok", ++serial );
+            std::ostringstream data;
+            JsonOut out( data );
+            out.start_object();
+            out.member( "status", "ok" );
+            out.member( "monster", site );
+            out.member( "near", site + point( 0, 2 ) );
+            out.member( "far", site + point( 0, 4 ) );
+            out.end_object();
+            server::reply( id, data.str() );
+            return nullptr;
+        }
         if( recovery ) {
             // Use only unoccupied ground and kill only the two animals just
             // placed by this isolated case. Leave the real corpses in the map.
@@ -1568,6 +1684,7 @@ void game_ended()
         finish( nullptr );
         tracking::clear();
         ecology::clear();
+        horde_region::stop();
         latest_message.clear();
         last_warning.clear();
         ignoring_threat = stop_reported = false;

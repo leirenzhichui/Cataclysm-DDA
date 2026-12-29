@@ -66,9 +66,9 @@ python tools/cdda_automation.py note "接下来原地等待，核对时间变化
 python tools/cdda_automation.py wait
 ~~~
 
-## 九页签测试日志
+## 十页签测试日志
 
-日志窗口支持 Ctrl+1 至 Ctrl+9，也可用 `python tools/cdda_automation.py --port 18889 log tab 6` 切换。用 `read-log` 读取当前页，包含计划、状态、目标摘要和正文。
+日志窗口支持 Ctrl+1 至 Ctrl+9，Ctrl+0 打开第 10 页。也可用 `python tools/cdda_automation.py --port 18889 log tab 6` 切换。用 `read-log` 读取当前页，包含计划、状态、目标摘要和正文。
 
 | 页签 | 内容 |
 | --- | --- |
@@ -81,6 +81,7 @@ python tools/cdda_automation.py wait
 | 7 地区信息 | 地形与模组来源、识别方式、建筑原点、街区、区域、城镇、属性、保护原因和首访结果。发生撤离时显示城心、路线、抵达时间、折返耗时、分配和本格实取。菜单期间等待角色回到游戏。 |
 | 8 生态统计 | 区域丰度、本地实体、能量收支、迁徙和代际变化。 |
 | 9 性能监控 | 动作与模拟耗时、本地视野、光照、地图记忆、车辆移动和重绘、缓存局部更新、预读命中、跨界与慢样本。 |
+| 10 尸群统计 | 地表样区的泡内和泡外丧尸、游荡尸群、生成预算、离场行动、成员身份和锁定后的收支核对。 |
 
 使用 `log tab 9` 或 Ctrl+9 查看性能监控。模拟达到 16 毫秒或总耗时达到 100 毫秒会标出慢样本。测试目录的 `性能监控.csv` 记录逐次数据。地图和模拟分开计时，区域扫描量包含重复查询，远程暂缓地块在需要时补算。第 4 页仍可查看后台调度负载。
 
@@ -111,6 +112,32 @@ python tools/cdda_automation.py wait
 空闲预读区显示当前地图会话的累计入队、探测、就绪、命中、丢弃和耗时，以及当前待处理数量。一次探测只检查一个 2×2 子地图文件，命中表示正常加载实际取用了已解析的内容。丢弃统计已准备好但因转向、保存或来源变化而失效的结果。预读在等待输入时发生，耗时不计入动作总耗时。比较某段路时取起止计数的差值，清图后从零重新统计。
 
 使用 `log tab 7` 切换，`read-log` 读取中文页面。测试客户端可用 `region` 查看当前位置，或用 `region-catalog --offset 0` 分页获取地形分类，每页至多 100 个类型。清单只描述已加载类型，实际地点还要检查特殊建筑、额外事件和现场状态。参见[模组规则与尺度](../design-balance-lore/WORLD_SIMULATION_P3_REGIONAL_HISTORY.zh_CN.md)。
+
+### P5.7 尸群统计与离场核对
+
+第 10 页默认跟随玩家所在的地表样区，每区为 4×4 个大地图格，即 96×96 个实际游戏格。执行 `horde start` 记下当前样区与基线。玩家离开后该页仍显示同一区域，执行 `horde stop` 恢复跟随。锁定仅用于调试，不会写入存档。未加载完整样区时显示不可用，不能据此判断丧尸已经消失。
+
+以下命令只在独立测试副本中运行。`encounter zombies` 仅在用例内可用，在同一子地图放置三只普通丧尸，南北各相隔两格，目标都在各自起点向东 8 格处。第一只追踪声源，另两只追踪原目标。先布置再锁定，避免把新增的三只误判为交接差额。布置位置可能在相邻样区，示例从回执的 `monster` 坐标读取目标区。
+
+~~~powershell
+python tools/cdda_automation.py --port 18889 case-start "尸群交接" "检查短时离场与回访后的数量和身份" "horde_balance=0" "horde_budget_balance=0" "horde_duplicates=0" "errors=0"
+$scene = python tools/cdda_automation.py --port 18889 encounter zombies | ConvertFrom-Json
+if ($scene.status -ne "ok") { throw "没有找到可用场地" }
+python tools/cdda_automation.py --port 18889 horde start $scene.monster[0] $scene.monster[1] 0
+python tools/cdda_automation.py --port 18889 log tab 10
+# 离开样区，在等待和返回的各个检查点分别采样
+python tools/cdda_automation.py --port 18889 horde sample
+python tools/cdda_automation.py --port 18889 read-log
+python tools/cdda_automation.py --port 18889 case-end
+python tools/cdda_automation.py --port 18889 horde stop
+~~~
+
+`horde` 默认执行 `sample`。`horde start X Y 0` 可锁定指定地表游戏格所属的区域。`horde sample X Y 0` 只采样一次，不改变锁定目标。两者都使用绝对游戏格坐标，尸群列表的位置和目标以绝对子地图为单位。独立个体坐标以绝对游戏格为单位。追踪、搜索和已过保护期按离场记录的时长分类，分界为 5 分钟和 30 分钟。达到时长不保证已经移动或归群。
+
+- 实体合计为泡内丧尸、泡外独立丧尸和尸群实体成员之和。生成预算单独核算。已有身份只统计具备持久标识的实体，重复数为零不能证明所有个体都未重复。
+- 基线核对分别计算实体与预算的差额。实体变化需扣除锁定后的实体化和迁入，补回死亡和迁出。预算变化需补回消耗，扣除转入并补回转出。非零差额提示待查，原版生成点、复活等也可能产生差额。区域累计值从有记录时起计算，重新锁定不会清零。已知清除率按首次实点及后续已知来源估算死亡占比，迁出不会算作清除。没有可用分母时显示横线。
+- 页签轮询不写入报告。显式执行 `horde` 指令后，按最后一次采样检查 `horde_total`、`horde_active`、`horde_stored`、`horde_members`、`horde_budget`、`horde_moves` 等数值。未锁定时差额未判定，故应在 `case-end` 后再解除锁定。不可用时不会复用旧结果。
+- 归档包括 `尸群统计.csv`、`尸群明细.csv`、`丧尸个体.csv`。列表最多展示 8 群、每群 8 个成员身份。独立个体在实时页最多展示 8 只，显式采样最多记录 64 只。请用汇总列核对总量，不要用明细行数推算。
 
 ### 开始和结束测试
 

@@ -77,8 +77,11 @@ def main():
     teleport.add_argument("--timeout", type=float, default=180)
     ecology = sub.add_parser("ecology", help="仅限测试案例，固定样区、布置种群或复查生态统计")
     ecology.add_argument("mode", choices=("start", "sample", "populate", "paired", "hunt", "ignite", "invade"))
+    horde = sub.add_parser("horde", help="锁定或核对地表尸群样区，stop 恢复跟随玩家")
+    horde.add_argument("mode", choices=("sample", "start", "stop"), nargs="?", default="sample")
+    horde.add_argument("position", type=int, nargs="*", metavar="XYZ", help="绝对游戏格 X Y 0")
     encounter = sub.add_parser("encounter", help="仅限测试副本，布置交战、火场或迁居搜刮场景")
-    encounter.add_argument("mode", choices=("gunfire", "fire", "duel", "monsters", "home", "survival", "resupply", "settlement", "pasture", "feed", "hunt", "fasting", "wild", "penned", "migration", "colony", "predator", "spread", "immigrate", "reseed"))
+    encounter.add_argument("mode", choices=("gunfire", "fire", "duel", "monsters", "zombies", "home", "survival", "resupply", "settlement", "pasture", "feed", "hunt", "fasting", "wild", "penned", "migration", "colony", "predator", "spread", "immigrate", "reseed"))
     wildfire = sub.add_parser("wildfire", help="测试用例内选择草地、点火或扑灭单格明火")
     wildfire.add_argument("mode", choices=("inspect", "ignite", "extinguish"))
     wildfire.add_argument("position", type=int, nargs="*", metavar="XYZ")
@@ -103,7 +106,13 @@ def main():
         if args["action"] == "wildfire":
             if len(args["position"]) != (0 if args["mode"] == "inspect" else 3):
                 parser.error("inspect 无需坐标，点火和扑灭需要三个绝对坐标")
-        if args["action"] in ("wildfire", "hazard", "encounter", "ecology", "teleport"):
+        if args["action"] == "horde":
+            pos = args["position"]
+            if not pos:
+                del args["position"]
+            elif args["mode"] == "stop" or len(pos) != 3 or pos[2] != 0:
+                parser.error("start 和 sample 可指定绝对游戏格 X Y 0，stop 无需坐标")
+        if args["action"] in ("wildfire", "hazard", "encounter", "ecology", "horde", "teleport"):
             args["session"] = request(args["port"], "events")["session"]
         if args["action"] == "debug":
             state = request(args["port"], "events")

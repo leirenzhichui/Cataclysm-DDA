@@ -125,7 +125,23 @@ HISTORY_METRICS = {
     "history_removed": "带走堆数", "history_broken": "破窗数", "history_opened": "开门数",
     "history_moved": "移位生成点数", "history_eligible": "可取堆数", "history_days": "最大历史天数",
 }
+HORDE_FIELDS = {
+    "active": "泡内丧尸", "stored": "泡外独立丧尸", "members": "尸群实体", "total": "丧尸实体合计",
+    "groups": "尸群数", "budget": "生成预算", "identified": "有身份实体", "duplicates": "重复身份",
+    "departed": "离场记录", "pursuing": "追踪期", "searching": "搜索期", "eligible": "已过保护期",
+    "moves": "累计离场步数", "deaths": "累计死亡", "incoming": "累计迁入", "outgoing": "累计迁出",
+    "realized": "累计实体化", "spent": "累计消耗预算", "budget_in": "累计转入预算", "budget_out": "累计转出预算",
+    "initial_total": "首次实体", "initial_budget": "首次预算", "clearance": "已知清除率百分比",
+    "baseline": "基线实体", "baseline_budget": "基线预算", "elapsed": "已锁定秒数", "delta": "实体变化",
+    "balance": "尸群实体差额", "budget_balance": "尸群预算差额",
+}
 FILES = {
+    "尸群统计.csv": {"origin": "样区起点", "width": "边长格数", "available": "可用", "locked": "已锁定",
+                 "city": "城镇", "terrain": "地形", "initial_turn": "首次统计游戏秒", **HORDE_FIELDS},
+    "丧尸个体.csv": {"origin": "样区起点", "uid": "身份", "id": "类型", "name": "名称", "state": "归属",
+                 "pos": "游戏格位置", "target": "目标游戏格", "hp": "生命", "age": "离场秒数"},
+    "尸群明细.csv": {"origin": "样区起点", "pos": "子地图位置", "target": "目标子地图", "behavior": "行为",
+                 "interest": "兴趣", "members": "尸群实体", "budget": "生成预算", "uids": "成员身份样本"},
     "关联事件.csv": {"effect": "事件类型", "actor": "参与者或声源编号", "occurred": "发生游戏秒",
                  "from": "位置", "to": "目标位置", "item": "物品类型", "transfer": "交接编号",
                  "fullness": "饱腹百分比", "reserve": "储能百分比",
@@ -165,6 +181,7 @@ FILES = {
     "后台模拟.csv": SIM_FIELDS, "性能记录.csv": PERF_FIELDS, "性能监控.csv": TIMING_FIELDS,
 }
 METRICS = {
+    **{"horde_" + k: v for k, v in HORDE_FIELDS.items()},
     **HISTORY_METRICS,
     "teleports": "核对到达", "redirects": "改用邻格", "teleport_blocked": "传送退回", "mismatches": "落点不符",
     "safety_stops": "安全暂停", "safety_cleared": "自动解除", "warnings": "游戏警告",
@@ -462,6 +479,7 @@ class _Case:
         self.meals = ""
         self.juveniles = ""
         self.region = ""
+        self.horde = ""
         self.transfers = ""
         self.values = {"turns": 0, "errors": 0, "timeouts": 0, "anomalies": 0}
         self.values.update(teleports=0, redirects=0, teleport_blocked=0, mismatches=0)
@@ -592,6 +610,31 @@ class _Case:
             sample = self.timings.add(row, game)
             self.pending["性能监控.csv"].append(
                 [wall, self.turn, game, row.get("text", ""), *(sample.get(k, "") for k in TIMING_FIELDS)])
+            return
+        if kind == "horde":
+            data = row["horde"]
+            for field in HORDE_FIELDS:
+                key = "horde_" + field
+                # A new checkpoint may be unlocked or unavailable. Never reuse a stale balance.
+                self.values.pop(key, None)
+                if data.get("available") and isinstance(data.get(field), (float, int)):
+                    self.values[key] = data[field]
+            self.horde = f"尸群样区 {data['origin']}  ·  最近采样 {game}"
+            if not data.get("available"):
+                self.horde += "\n未加载完整样区，无法核对数量。"
+            else:
+                self.horde += (f"\n实体 {data['total']}  ·  预算 {data['budget']}  ·  重复身份 {data['duplicates']}"
+                               f"\n泡内 {data['active']}  ·  泡外独立 {data['stored']}  ·  尸群成员 {data['members']}")
+                if data.get("locked"):
+                    self.horde += f"\n实体差额 {data['balance']:+d}  ·  预算差额 {data['budget_balance']:+d}"
+                    if data["balance"] or data["budget_balance"]:
+                        self.horde += "  ·  待查"
+            for name, records in (("尸群统计.csv", [data]), ("丧尸个体.csv", data.get("individuals", [])),
+                                  ("尸群明细.csv", data.get("list", []))):
+                for entry in records:
+                    fields = dict(entry, origin=data["origin"])
+                    self.pending[name].append([wall, self.turn, game, row.get("text", ""),
+                                               *(fields.get(k, "") for k in FILES[name])])
             return
         if kind == "census":
             data = row["ecology"]
@@ -814,6 +857,8 @@ class _Case:
             history += f"样区最近实点  {self.transfers}\n"
         if self.region:
             history += self.region + "\n"
+        if self.horde:
+            history += self.horde + "\n"
         if any(self.values[k] for k in ("animal_hungry", "animal_fed", "grazed", "animal_food",
                                         "scavenged", "hunted", "animal_starved")):
             history += ("动物觅食 {animal_hungry} 次  ·  吃草 {grazed} 次  ·  投喂或采食 {animal_fed} 次"

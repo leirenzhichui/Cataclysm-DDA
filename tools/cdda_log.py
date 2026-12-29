@@ -33,10 +33,12 @@ CONTROL = dict(pause="已暂停指令，仍可手动操作", resume="已恢复�
 BG, CARD, LINE = "#12181c", "#1c282e", "#2b393e"
 TEXT, MUTED, MINT, GOLD = "#e3ebe9", "#a1b1b5", "#79d7b8", "#eac78a"
 FONT = "Microsoft YaHei UI"
-PAGES = ("操作日志", "跟踪对象", "后台模拟", "后台负载", "异常记录", "测试报告", "地区信息", "生态统计", "性能监控")
+PAGES = ("操作日志", "跟踪对象", "后台模拟", "后台负载", "异常记录", "测试报告", "地区信息", "生态统计", "性能监控", "尸群统计")
 EMPTY = ("等待游戏指令", "标记对象后，这里会显示状态变化。", "等待区域离开泡泡或进行补算。",
          "等待下一次后台模拟采样。", "暂无异常记录", "开始测试后，这里会显示检查结果。", "等待地区信息。",
-         "等待生态调查。测试案例中执行 ecology start 固定当前样区。", "等待游戏发送操作耗时样本。")
+         "等待生态调查。测试案例中执行 ecology start 固定当前样区。", "等待游戏发送操作耗时样本。",
+         "等待角色回到游戏并接收地表尸群统计。")
+TOP_PAGES = ("性能监控", "尸群统计")
 RED, SELECTED = "#ff9985", "#22413f"
 
 
@@ -101,6 +103,70 @@ def target_lines(target, connected):
     color = GOLD if not current or t.get("dead") else MINT
     return stat, detail, color
 
+
+
+def horde_text(data):
+    """Show census totals, never extrapolating from the capped list of examples."""
+    if not data:
+        return ""
+    x, y, _ = data["origin"]
+    width = data["width"]
+    area = f"范围  ({x}, {y}) 至 ({x+width-1}, {y+width-1})  ·  地表 {width}×{width} 格"
+    mode = "已锁定样区" if data.get("locked") else "跟随玩家"
+    lines = [f"尸群统计  ·  {mode}  ·  {clock(data['turn'])}", area]
+    if not data.get("available"):
+        return "\n".join(lines + ["未加载完整样区，暂不统计。缺失数据不视为零。"])
+    lines += [
+        "  ".join(filter(None, (data.get("city"), data.get("terrain")))),
+        f"实体合计 {data['total']}  ·  其中尸群成员 {data['members']}",
+        f"泡内 {data['active']}  ·  泡外独立 {data['stored']}  ·  游荡群 {data['groups']}",
+        f"生成预算 {data['budget']}  ·  单列，不计入实体",
+    ]
+    if "initial_total" in data:
+        rate = f"{data['clearance']:.1f}%" if "clearance" in data else "—"
+        lines.append(f"首次实体 {data['initial_total']}  ·  已知清除率 {rate}")
+    lines.append(f"已有身份 {data['identified']}  ·  重复 {data['duplicates']}")
+    if data["duplicates"]:
+        lines.append("警告  样区内发现重复身份，请核查交接记录。")
+    if data.get("locked"):
+        lines += ["", f"基线核对  ·  已过 {data['elapsed']} 秒",
+                  f"期初实体 {data['baseline']}  ·  变化 {data['delta']:+d}  ·  期初预算 {data['baseline_budget']}"]
+        residual = f"实体差额 {data['balance']:+d}  ·  预算差额 {data['budget_balance']:+d}"
+        if data["balance"] or data["budget_balance"]:
+            lines += ["待查  " + residual, "  检查原版生成点、复活和未记录的转移。"]
+        else:
+            lines.append("已核对收支  ·  " + residual)
+    else:
+        lines.append("使用 horde start 锁定区域，核对离场前后收支。")
+
+    lines += ["", f"离场行动  ·  有离场记录 {data['departed']}",
+              f"追踪期 {data['pursuing']}  ·  搜索期 {data['searching']}  ·  已过保护期 {data['eligible']}",
+              "", "区域累计  ·  自有记录起",
+              f"离场移动 {data['moves']} 步  ·  死亡 {data['deaths']}  ·  实体化 {data['realized']}",
+              f"实体迁入 {data['incoming']}  ·  迁出 {data['outgoing']}",
+              f"预算转入 {data['budget_in']}  ·  转出 {data['budget_out']}  ·  消耗 {data['spent']}"]
+
+    groups = data.get("list", [])
+    if groups:
+        lines += ["", f"游荡尸群  ·  列出 {len(groups)}/{data['groups']} 群  ·  子地图坐标"]
+        for group in groups:
+            behavior = {"city": "返回城镇", "roam": "游荡", "none": "未定"}.get(group["behavior"], "其他")
+            lines += [f"{behavior}  ·  成员 {group['members']}  ·  预算 {group['budget']}  ·  兴趣 {group['interest']}",
+                      f"  {tuple(group['pos'][:2])} → {tuple(group['target'][:2])}"]
+            if group.get("uids"):
+                lines.append("  成员身份  " + "、".join(group["uids"]))
+    individuals = data.get("individuals", [])
+    if individuals:
+        lines += ["", f"独立个体  ·  列出 {len(individuals)}/{data['active']+data['stored']} 只  ·  游戏格坐标"]
+        for mon in individuals:
+            state = "泡内" if mon["state"] == "active" else "泡外"
+            if mon["age"] >= 0:
+                state += f" {mon['age']} 秒"
+            uid = f"  #{mon['uid']}" if mon.get("uid") else ""
+            target = f" → {tuple(mon['target'][:2])}" if "target" in mon else ""
+            lines += [f"{mon.get('name') or mon['id']}{uid}  ·  {state}  ·  生命 {mon['hp']}",
+                      f"  {tuple(mon['pos'][:2])}{target}"]
+    return "\n".join(lines)
 
 
 def region_text(r):
@@ -268,6 +334,7 @@ def describe(label):
         mode, _, point = arg.partition(":")
         return {"gunfire": "布置守卫、近敌与远处丧尸", "fire": "布置火场、居民和避险小屋",
                 "duel": "布置敌对商队守卫和劫掠者", "monsters": "布置丧尸和三尖树",
+                "zombies": "布置 3 只丧尸，向东追踪声源或原目标",
                 "pasture": "布置家兔与一格可食牧草",
                 "feed": "布置鸡与有限饲料",
                 "hunt": "布置狼和野兔",
@@ -452,7 +519,7 @@ class LogWindow:
                                activebackground=SELECTED, activeforeground=MINT,
                                command=lambda n=index: self.select_page(n))
             self.buttons.append(button)
-            root.bind(f"<Control-Key-{index+1}>", lambda event, n=index: self.select_page(n))
+            root.bind(f"<Control-Key-{(index+1) % 10}>", lambda event, n=index: self.select_page(n))
         self.tab_width = max(btn.winfo_reqwidth() for btn in self.buttons) + 10
         self.tab_rows = 0
         self.tabs.bind("<Configure>", lambda event: self.layout_tabs(event.width))
@@ -486,7 +553,7 @@ class LogWindow:
 
     def check_scroll(self):
         top, bottom = self.log.yview()
-        self.follow = top <= .005 if self.page_name == "性能监控" else bottom >= .995
+        self.follow = top <= .005 if self.page_name in TOP_PAGES else bottom >= .995
 
     def scroll(self, *args):
         self.log.yview(*args)
@@ -494,7 +561,7 @@ class LogWindow:
 
     def follow_tail(self):
         if self.follow:
-            self.log.yview_moveto(0.0 if self.page_name == "性能监控" else 1.0)
+            self.log.yview_moveto(0.0 if self.page_name in TOP_PAGES else 1.0)
 
     def latest(self):
         self.follow = True
@@ -537,7 +604,7 @@ class LogWindow:
             self.scroll_positions[self.page] = (self.follow, self.log.yview()[0])
             self.page = index
             self.highlight_tab()
-            self.follow, top = self.scroll_positions.get(index, (self.page_name in ("操作日志", "性能监控"), 0.0))
+            self.follow, top = self.scroll_positions.get(index, (self.page_name in ("操作日志", *TOP_PAGES), 0.0))
             self.render_page(top)
 
     def control(self, operation, a, b):
@@ -695,7 +762,7 @@ class LogWindow:
     def apply(self, reply):
         reset = self.session != reply["session"]
         if reset:
-            self.follow = self.page_name in ("操作日志", "性能监控")
+            self.follow = self.page_name in ("操作日志", *TOP_PAGES)
             self.scroll_positions.clear()
             self.rows.clear()
             self.pages = {}
@@ -705,6 +772,7 @@ class LogWindow:
         self.pages["后台负载"] = self.pages.get("性能监测", "")
         self.timings = reply.get("timings", ())
         self.pages["地区信息"] = region_text(reply.get("region"))
+        self.pages["尸群统计"] = horde_text(reply.get("horde"))
         if reset or reply.get("playing"):
             self.survey = reply.get("ecology")
         self.pages["生态统计"] = cdda_ecology.summary(self.survey)
@@ -785,6 +853,15 @@ class LogWindow:
                 tag = "normal"
                 if line.startswith(("无法读写", "警告", "✗")):
                     tag = "error"
+                elif self.page_name == "尸群统计":
+                    if i == 0 or line.startswith(("基线核对", "离场行动", "区域累计", "游荡尸群", "独立个体")):
+                        tag = "heading"
+                    elif line.startswith(("待查", "生成预算", "未加载")):
+                        tag = "note"
+                    elif line.startswith(("实体合计", "已核对")):
+                        tag = "plan"
+                    elif line.startswith(("范围", "  ", "使用 ")):
+                        tag = "number"
                 elif self.page_name == "性能监控":
                     if i == 0 and "慢样本" in line:
                         tag = "error"

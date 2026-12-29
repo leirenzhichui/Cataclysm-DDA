@@ -6,7 +6,7 @@ import socket
 import sys
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from cdda_automation import request
 from cdda_log import describe, error_summary, region_text
@@ -84,6 +84,25 @@ class DebugLog(unittest.TestCase):
 
 
 class SessionCommands(unittest.TestCase):
+    def test_horde_commands(self):
+        from cdda_automation import main
+        for args, expected in ((["horde"], dict(action="horde", mode="sample")),
+                               (["horde", "start", "-10", "4", "0"],
+                                dict(action="horde", mode="start", position=[-10, 4, 0])),
+                               (["horde", "stop"], dict(action="horde", mode="stop")),
+                               (["encounter", "zombies"], dict(action="encounter", mode="zombies"))):
+            with patch.object(sys, "argv", ["cdda_automation", *args]), patch("builtins.print"), \
+                    patch("cdda_automation.request", side_effect=[dict(session="s"), dict(status="ok")]) as send:
+                self.assertEqual(main(), 0)
+                send.assert_called_with(port=18888, session="s", **expected)
+        for mode, pos in (("start", ["1", "2"]), ("sample", ["1", "2", "3"]), ("stop", ["1", "2", "0"])):
+            with patch.object(sys, "argv", ["cdda_automation", "horde", mode, *pos]), \
+                    patch("sys.stderr"), patch("cdda_automation.request") as send:
+                with self.assertRaises(SystemExit):
+                    main()
+                send.assert_not_called()
+        self.assertIn("3 只丧尸", describe("encounter:zombies:(1,2,0)"))
+
     def test_log_command_bounds(self):
         for operation, values in (("move", [30]), ("resize", [320, 50]), ("pin", [1]),
                                   ("scroll", [40000]), ("tab", [8])):
@@ -313,7 +332,7 @@ class LocalController(unittest.TestCase):
     def test_fixture_requires_active_case(self):
         state = self.send("events")
         self.assertEqual(self.send("teleport", position=[0, 0, 0], session=state["session"])["status"], "wrong_context")
-        for mode in ("fire", "gunfire", "duel", "monsters", "home", "survival", "resupply", "settlement", "pasture", "feed", "hunt", "fasting", "wild", "penned", "migration", "colony", "predator", "spread", "immigrate", "reseed"):
+        for mode in ("fire", "gunfire", "duel", "monsters", "zombies", "home", "survival", "resupply", "settlement", "pasture", "feed", "hunt", "fasting", "wild", "penned", "migration", "colony", "predator", "spread", "immigrate", "reseed"):
             reply = self.send("encounter", mode=mode, session=state["session"])
             self.assertEqual(reply["status"], "wrong_context")
         for mode in ("start", "sample", "populate", "paired", "hunt", "ignite", "invade"):

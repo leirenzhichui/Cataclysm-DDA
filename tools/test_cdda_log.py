@@ -76,6 +76,56 @@ class SurvivalDisplayTests(unittest.TestCase):
 
 @unittest.skipIf(tk is None, "Tk is not installed")
 class LogLayoutTests(unittest.TestCase):
+    def test_tenth_tab_separates_live_members_budget_and_departure_ages(self):
+        from cdda_log import LogWindow, PAGES, horde_text
+        from cdda_session import _log_control
+
+        self.assertEqual(PAGES.index("尸群统计"), 9)
+        with patch("cdda_session._log", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "日志尚未打开"):
+                _log_control(0, "tab", [10])
+        self.assertFalse(horde_text(None))
+        data = dict(origin=[-96, 0, 0], width=96, turn=100, locked=True, available=False)
+        missing = horde_text(data)
+        self.assertIn("未加载", missing)
+        self.assertNotIn("实体合计", missing)
+        data.update(available=True, active=1, stored=8, members=3, total=12, groups=1, budget=7,
+                    identified=4, duplicates=0, departed=5, pursuing=2, searching=2, eligible=1,
+                    moves=15, incoming=0, outgoing=1, deaths=1, realized=1, budget_in=0, budget_out=0,
+                    spent=2, initial_total=0, elapsed=300, baseline=13, delta=-1, baseline_budget=9,
+                    balance=0, budget_balance=0,
+                    list=[dict(behavior="city", pos=[-7, 1, 0], target=[-5, 2], interest=69,
+                               members=3, budget=7, uids=["m31", "m32"])],
+                    individuals=[dict(name="丧尸", uid="1234abcd-01", state="stored", pos=[-42, 20, 0],
+                                      age=300, hp=66, target=[-35, 20, 0])])
+        text = horde_text(data)
+        for s in ("实体合计 12", "生成预算 7", "实体差额 +0", "(-96, 0) 至 (-1, 95)",
+                  "已知清除率 —", "(-7, 1) → (-5, 2)", "泡外 300 秒", "#1234abcd-01", "列出 1/9", "m31、m32"):
+            self.assertIn(s, text)
+        warning = horde_text(dict(data, clearance=5, duplicates=1, budget_balance=-2))
+        self.assertIn("警告", warning)
+        self.assertIn("已知清除率 5.0%", warning)
+        self.assertIn("待查", warning)
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(root.destroy)
+        root.attributes("-alpha", 0)
+        with patch.object(LogWindow, "poll"), patch.object(LogWindow, "drain"):
+            window = LogWindow(root, 0)
+            self.assertTrue(root.bind("<Control-Key-0>"))
+            window.pages["尸群统计"] = text
+            window.control("tab", 10, 0)
+            root.geometry("380x520")
+            root.update()
+            self.assertIn("实体合计 12", window.log.get("1.0", "end"))
+            self.assertEqual(window.log.yview()[0], 0)
+            window.control("scroll", 12, 0)
+            self.assertFalse(window.follow)
+            window.control("latest", 0, 0)
+            self.assertEqual(window.log.yview()[0], 0)
+
     def test_ninth_tab_has_resizable_chart_and_follows_latest_at_top(self):
         from cdda_log import LogWindow, PAGES
         from cdda_report import _Timings
@@ -87,7 +137,7 @@ class LogLayoutTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "日志尚未打开"):
                 _log_control(0, "tab", [9])
             with self.assertRaisesRegex(RuntimeError, "页签编号"):
-                _log_control(0, "tab", [10])
+                _log_control(0, "tab", [11])
         try:
             root = tk.Tk()
         except tk.TclError as exc:
