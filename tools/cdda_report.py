@@ -126,6 +126,9 @@ HISTORY_METRICS = {
     "history_moved": "移位生成点数", "history_eligible": "可取堆数", "history_days": "最大历史天数",
 }
 HORDE_FIELDS = {
+    "recovery_limit": "恢复阈值", "recovery_rate": "丧尸恢复倍率", "recovery_daily": "预计每日迁入",
+    "recovery_grace": "剩余缓冲秒数", "recovery_next": "距下次恢复秒数",
+    "recovery_pending": "待放置丧尸", "recovered": "累计模拟迁入", "revivals": "累计复活",
     "active": "泡内丧尸", "stored": "泡外独立丧尸", "members": "尸群实体", "total": "丧尸实体合计",
     "groups": "尸群数", "budget": "生成预算", "identified": "有身份实体", "duplicates": "重复身份",
     "departed": "离场记录", "pursuing": "追踪期", "searching": "搜索期", "eligible": "已过保护期",
@@ -137,6 +140,7 @@ HORDE_FIELDS = {
 }
 FILES = {
     "尸群统计.csv": {"origin": "样区起点", "width": "边长格数", "available": "可用", "locked": "已锁定",
+                 "recovery_area": "恢复分区", "recovery_status": "恢复状态",
                  "city": "城镇", "terrain": "地形", "initial_turn": "首次统计游戏秒", **HORDE_FIELDS},
     "丧尸个体.csv": {"origin": "样区起点", "uid": "身份", "id": "类型", "name": "名称", "state": "归属",
                  "pos": "游戏格位置", "target": "目标游戏格", "hp": "生命", "age": "离场秒数"},
@@ -625,6 +629,9 @@ class _Case:
             else:
                 self.horde += (f"\n实体 {data['total']}  ·  预算 {data['budget']}  ·  重复身份 {data['duplicates']}"
                                f"\n泡内 {data['active']}  ·  泡外独立 {data['stored']}  ·  尸群成员 {data['members']}")
+                if "recovered" in data:
+                    self.horde += (f"\n模拟迁入 {data['recovered']}  ·  待放置 {data['recovery_pending']}"
+                                   f"  ·  恢复倍率 {data['recovery_rate']:g}")
                 if data.get("locked"):
                     self.horde += f"\n实体差额 {data['balance']:+d}  ·  预算差额 {data['budget_balance']:+d}"
                     if data["balance"] or data["budget_balance"]:

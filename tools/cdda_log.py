@@ -105,6 +105,33 @@ def target_lines(target, connected):
 
 
 
+def recovery_text(data):
+    if "recovery_status" not in data:
+        return []
+    names = {"field": "旷野", "road": "公路", "forest": "森林", "center": "城市中心",
+             "industrial": "工业区", "commercial": "商业区", "residential": "住宅区",
+             "rural": "乡村", "protected": "保护区"}
+    states = {"unvisited": "未到访，尚未开始统计", "disabled": "恢复已关闭",
+              "full": "已达阈值", "protected": "地区不补充", "grace": "清理缓冲期",
+              "budget": "等待原版预算兑现", "pending": "待进入样区结算",
+              "blocked": "等待安全落点", "growing": "缓慢恢复"}
+    area = names.get(data.get("recovery_area"), "未分类")
+    status = states.get(data["recovery_status"], "状态未知")
+    limit = data.get("recovery_limit", "—")
+    lines = ["", f"模拟迁入  ·  {area}  ·  阈值 {limit}  ·  {data['recovery_rate']:g} 倍",
+             f"已迁入 {data['recovered']}  ·  待放置 {data['recovery_pending']}  ·  {status}"]
+    seconds = data["recovery_grace"] if data["recovery_status"] == "grace" else data["recovery_next"]
+    if seconds > 0:
+        days, sec = divmod(seconds, 86400)
+        when = f"{days} 天 " if days else ""
+        when += f"{sec//3600:02d}:{sec//60%60:02d}:{sec%60:02d}"
+        if data["recovery_status"] == "grace":
+            lines.append("缓冲剩余 " + when)
+        else:
+            lines.append(f"每天约 {data['recovery_daily']:.3g} 只  ·  下次预计 {when} 后")
+    return lines
+
+
 def horde_text(data):
     """Show census totals, never extrapolating from the capped list of examples."""
     if not data:
@@ -126,6 +153,7 @@ def horde_text(data):
         rate = f"{data['clearance']:.1f}%" if "clearance" in data else "—"
         lines.append(f"首次实体 {data['initial_total']}  ·  已知清除率 {rate}")
     lines.append(f"已有身份 {data['identified']}  ·  重复 {data['duplicates']}")
+    lines += recovery_text(data)
     if data["duplicates"]:
         lines.append("警告  样区内发现重复身份，请核查交接记录。")
     if data.get("locked"):
@@ -143,7 +171,7 @@ def horde_text(data):
               f"追踪期 {data['pursuing']}  ·  搜索期 {data['searching']}  ·  已过保护期 {data['eligible']}",
               "", "区域累计  ·  自有记录起",
               f"离场移动 {data['moves']} 步  ·  死亡 {data['deaths']}  ·  实体化 {data['realized']}",
-              f"实体迁入 {data['incoming']}  ·  迁出 {data['outgoing']}",
+              f"实体迁入 {data['incoming']}  ·  迁出 {data['outgoing']}  ·  复活 {data.get('revivals', 0)}",
               f"预算转入 {data['budget_in']}  ·  转出 {data['budget_out']}  ·  消耗 {data['spent']}"]
 
     groups = data.get("list", [])

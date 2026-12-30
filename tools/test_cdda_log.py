@@ -102,6 +102,12 @@ class LogLayoutTests(unittest.TestCase):
         for s in ("实体合计 12", "生成预算 7", "实体差额 +0", "(-96, 0) 至 (-1, 95)",
                   "已知清除率 —", "(-7, 1) → (-5, 2)", "泡外 300 秒", "#1234abcd-01", "列出 1/9", "m31、m32"):
             self.assertIn(s, text)
+        details = dict(data, recovery_area="field", recovery_limit=3, recovery_rate=0.5,
+                       recovery_grace=0, recovery_next=129600, recovery_daily=0.04, recovered=1,
+                       recovery_pending=0, recovery_status="growing")
+        for label in ("阈值 3", "0.5 倍", "已迁入 1", "1 天 12:00:00 后"):
+            self.assertIn(label, horde_text(details))
+        self.assertIn("等待安全落点", horde_text(dict(details, recovery_status="blocked", recovery_next=0)))
         warning = horde_text(dict(data, clearance=5, duplicates=1, budget_balance=-2))
         self.assertIn("警告", warning)
         self.assertIn("已知清除率 5.0%", warning)

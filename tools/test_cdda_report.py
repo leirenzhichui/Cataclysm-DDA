@@ -257,13 +257,15 @@ class ReportTests(unittest.TestCase):
                                           "horde_budget_balance=0", "horde_duplicates=0"])
         data = dict(origin=[0, 0, 0], available=True, locked=True, active=1, stored=10,
                     members=3, total=14, budget=6, duplicates=0, balance=0, budget_balance=0,
+                    recovered=4, recovery_pending=3, recovery_rate=1, recovery_limit=30,
                     individuals=[dict(uid="abc", name="丧尸", pos=[1, 2, 0], age=31, state="stored")],
                     list=[dict(pos=[2, 1, 0], target=[5, 1], members=3, budget=6)])
         self.send("horde", "核对尸群样区", horde=data)
         self.send("end")
         self.assertIn("通过 4 项", self.pages()["测试报告"])
         self.assertIn("泡内 1  ·  泡外独立 10  ·  尸群成员 3", self.pages()["后台模拟"])
-        for filename, values in (("尸群统计", {"丧尸实体合计": "14", "生成预算": "6", "已知清除率百分比": ""}),
+        for filename, values in (("尸群统计", {"丧尸实体合计": "14", "生成预算": "6", "累计模拟迁入": "4",
+                                  "待放置丧尸": "3", "恢复阈值": "30", "已知清除率百分比": ""}),
                                  ("丧尸个体", {"身份": "abc", "离场秒数": "31"}),
                                  ("尸群明细", {"尸群实体": "3", "目标子地图": "[5, 1]"})):
             with (self.rec.case.folder / (filename + ".csv")).open(encoding="utf-8-sig") as f:
