@@ -1,9 +1,12 @@
+#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
 
+#include "calendar.h"
 #include "cata_catch.h"
 #include "cata_scope_helpers.h"
+#include "city.h"
 #include "coordinates.h"
 #include "horde_region.h"
 #include "json.h"
@@ -12,6 +15,7 @@
 #include "map_helpers.h"
 #include "mongroup.h"
 #include "monster.h"
+#include "omdata.h"
 #include "options_helpers.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
@@ -54,6 +58,104 @@ TEST_CASE( "horde_regions_are_aligned_on_both_sides_of_zero", "[offscreen][horde
     CHECK_FALSE( sample( remote ).get_bool( "available" ) );
     CHECK_FALSE( horde_region::start( remote ) );
     CHECK( overmap_buffer.loaded_overmaps().size() == before );
+}
+
+TEST_CASE( "zombie_recovery_clock_and_caps", "[offscreen][horde_region]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    override_option density( "SPAWN_DENSITY", "1.0" );
+    override_option normal( "ZOMBIE_RECOVERY_RATE", "1.0" );
+    clear_map();
+    const auto key = horde_region::origin( get_map().get_abs( tripoint_bub_ms( 25, 25, 0 ) ) );
+    const auto base = project_to<coords::omt>( key );
+    overmap &om = overmap_buffer.get( project_to<coords::om>( base.xy() ) );
+    const std::string original = saved_regions();
+    restore_on_out_of_scope keep( std::move( om.monster_map ) );
+    om.clear_mon_groups();
+    horde_region::clear();
+    std::map<tripoint_om_omt, oter_id> terrain;
+    on_out_of_scope cleanup( [&]() {
+        for( const auto &[at, id] : terrain ) {
+            om.ter_set( at, id );
+        }
+        om.clear_mon_groups();
+        horde_region::load( json_loader::from_string( original ).get_object() );
+    } );
+    const auto set_area = [&]( const std::string &type ) {
+        for( int i = 0; i < 16; ++i ) {
+            const auto at = project_remain<coords::om>( base + point( i % 4, i / 4 ) ).remainder_tripoint;
+            terrain.emplace( at, om.ter( at ) );
+            om.ter_set( at, oter_str_id( type ).id() );
+        }
+        horde_region::clear();
+        horde_region::visit( key );
+    };
+    set_area( "field" );
+    REQUIRE( sample( key ).get_int( "recovery_limit" ) == 3 );
+    CHECK( sample( key ).get_int( "recovery_grace" ) == 86400 );
+    calendar::turn += 1_days;
+    CHECK( sample( key ).get_int( "recovery_next" ) == 15 * 86400 );
+    SECTION( "polling cannot spend arrivals, saves retain credit, deaths reset it" ) {
+        calendar::turn += 15_days;
+        CHECK( sample( key ).get_int( "recovery_pending" ) == 1 );
+        const std::string before = saved_regions();
+        CHECK( sample( key ).get_int( "total" ) == 0 );
+        CHECK( before == saved_regions() );
+        horde_region::load( json_loader::from_string( before ).get_object() );
+        CHECK( sample( key ).get_int( "recovery_pending" ) == 1 );
+        monster zombie( mtype_id( "mon_zombie" ) );
+        zombie.spawn( key );
+        horde_region::death( zombie );
+        CHECK( sample( key ).get_int( "recovery_pending" ) == 0 );
+        CHECK( sample( key ).get_int( "recovery_grace" ) == 86400 );
+        // 50 default years fit in the signed turn counter.
+        calendar::turn += 18200_days;
+        CHECK( sample( key ).get_int( "recovery_pending" ) == 3 );
+    }
+    SECTION( "disabled years are skipped and a new rate applies prospectively" ) {
+        {
+            override_option off( "ZOMBIE_RECOVERY_RATE", "0" );
+            horde_region::sync_rate();
+            calendar::turn += 3640_days;
+            CHECK( sample( key ).get_string( "recovery_status" ) == "disabled" );
+        }
+        override_option doubled( "ZOMBIE_RECOVERY_RATE", "2" );
+        horde_region::sync_rate();
+        CHECK( sample( key ).get_int( "recovery_pending" ) == 0 );
+        calendar::turn += 180_hours;
+        CHECK( sample( key ).get_int( "recovery_pending" ) == 1 );
+    }
+    SECTION( "an unspent budget has priority" ) {
+        mongroup group( mongroup_id( "GROUP_ZOMBIE" ), project_to<coords::sm>( key ), 2 );
+        group.horde = true;
+        om.debug_force_add_group( group );
+        calendar::turn += 3640_days;
+        CHECK( sample( key ).get_string( "recovery_status" ) == "budget" );
+        CHECK( sample( key ).get_int( "recovery_pending" ) == 0 );
+    }
+    SECTION( "commercial, industrial and rural regions have independent caps" ) {
+        restore_on_out_of_scope cities( std::move( om.cities ) );
+        for( const auto &[name, cap] : std::map<std::string, int>{
+            { "s_grocery_north", 50 }, { "warehouse_north", 20 }, { "farm_2_north", 8 }
+        } ) {
+            CAPTURE( name );
+            REQUIRE( oter_str_id( name ).is_valid() );
+            set_area( name );
+            calendar::turn += 364_days;
+            CHECK( sample( key ).get_int( "recovery_limit" ) == cap );
+            CHECK( sample( key ).get_int( "recovery_pending" ) == cap );
+        }
+    }
+    SECTION( "forest and protected terrain have different long term limits" ) {
+        set_area( "forest" );
+        calendar::turn += 3640_days;
+        CHECK( sample( key ).get_int( "recovery_pending" ) == 2 );
+        set_area( "river_center" );
+        calendar::turn += 3640_days;
+        CHECK( sample( key ).get_int( "recovery_limit" ) == 0 );
+        CHECK( sample( key ).get_int( "recovery_pending" ) == 0 );
+    }
 }
 
 TEST_CASE( "horde_regions_separate_members_from_spawn_budget", "[offscreen][horde_region]" )

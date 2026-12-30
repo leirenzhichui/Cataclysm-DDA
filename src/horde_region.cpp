@@ -1,6 +1,9 @@
 #include "horde_region.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <iterator>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -9,23 +12,33 @@
 #include <vector>
 
 #include "avatar.h"
+#include "basecamp.h"
 #include "calendar.h"
+#include "city.h"
+#include "clzones.h"
 #include "creature_tracker.h"
 #include "enum_conversions.h"
 #include "game.h"
 #include "horde_simulation.h"
 #include "json.h"
+#include "line.h"
+#include "map.h"
+#include "mapbuffer.h"
 #include "map_scale_constants.h"
 #include "math_parser_diag_value.h"
 #include "mongroup.h"
 #include "monster.h"
 #include "mtype.h"
+#include "offscreen_events.h"
 #include "offscreen_region.h"
 #include "options.h"
 #include "overmap.h"
 #include "overmapbuffer.h"
 #include "point.h"
+#include "submap.h"
+#include "trap.h"
 #include "type_id.h"
+#include "vpart_position.h"
 
 namespace horde_region
 {
@@ -52,6 +65,13 @@ struct history {
     std::int64_t spent = 0;
     std::int64_t budget_in = 0;
     std::int64_t budget_out = 0;
+    int area = -1;
+    int sites = 0;
+    int through = 0;
+    double credit = 0;
+    bool blocked = false;
+    std::int64_t recovered = 0;
+    std::int64_t revivals = 0;
     int initial_turn = -1;
     int initial_active = 0;
     int initial_stored = 0;
@@ -222,6 +242,270 @@ census inspect( const tripoint_abs_ms &where )
     return c;
 }
 
+constexpr int day = 86400;
+const mtype_id immigrant( "mon_zombie" );
+
+struct habitat {
+    const char *name;
+    int limit;
+    double daily;
+};
+constexpr habitat habitats[] = {
+    { "protected", 0, 0 }, { "forest", 2, 1.0 / 22.5 }, { "field", 3, 1.0 / 15 },
+    { "road", 5, 1.0 / 7.5 }, { "rural", 8, 1.0 / 4 }, { "industrial", 20, 1.0 / 2.5 },
+    { "residential", 30, 1.0 / 1.5 }, { "commercial", 50, 1.5 }, { "center", 80, 2 }
+};
+
+// Classify the entire square once, independently of which side the player enters.
+// Each bit also gates placement in mixed regions: a nearby road cannot make
+// a lab, a river or a mod's unknown special into a valid arrival site.
+int classify_site( const tripoint_abs_omt &at, const overmap &om )
+{
+    const auto loc = offscreen::region::inspect( at );
+    const auto &m = loc.type;
+    const std::string &base = m.attributes.base;
+    const auto starts = [&]( const std::string &prefix ) {
+        return m.source == "dda" && m.terrain.compare( 0, prefix.size(), prefix ) == 0;
+    };
+    if( !m.attributes.anomaly.empty() || !loc.extra.empty() || base == "facility" ||
+        base == "water" || base == "anomaly" || m.guard == "sensitive" ||
+        m.guard == "conflict" || m.guard == "override" ) {
+        return 0;
+    }
+    const bool house = starts( "house" ) || starts( "apartments" ) || base == "home";
+    const bool shop = starts( "s_" ) || starts( "cs_" ) || base == "grocery";
+    const bool works = starts( "warehouse" ) || starts( "factory" ) || base == "warehouse";
+    if( m.guard == "special" && !house && !shop && !works && base != "farm" ) {
+        return 0;
+    }
+    if( !loc.city.empty() && ( house || shop || works || base == "settlement" || base == "road" ) ) {
+        const auto local = project_remain<coords::om>( at ).remainder_tripoint;
+        for( const city &c : om.cities ) {
+            if( c.size > 0 && square_dist( local.xy(), c.pos ) <= c.size / 3 ) {
+                return 8;
+            }
+        }
+    }
+    if( works ) {
+        return 5;
+    }
+    if( shop ) {
+        return 7;
+    }
+    if( house || base == "settlement" ) {
+        return loc.city.empty() ? 4 : 6;
+    }
+    if( base == "farm" ) {
+        return 4;
+    }
+    if( base == "road" ) {
+        return 3;
+    }
+    if( base == "field" ) {
+        return 2;
+    }
+    return base == "forest" ? 1 : 0;
+}
+
+void classify( history &e, const tripoint_abs_ms &key )
+{
+    const auto &loaded = overmap_buffer.loaded_overmaps();
+    const auto it = loaded.find( project_to<coords::om>( key.xy() ) );
+    if( it == loaded.end() ) {
+        return;
+    }
+    std::array<int, 9> votes = {};
+    const auto base = project_to<coords::omt>( key );
+    e.sites = 0;
+    for( int i = 0; i < width_omt * width_omt; ++i ) {
+        const int id = classify_site( base + point( i % width_omt, i / width_omt ), *it->second );
+        ++votes[id];
+        if( id ) {
+            e.sites |= 1 << i;
+        }
+    }
+    // Roads divide urban blocks and often outnumber any one type of building.
+    // Use the dominant built use if there are at least three such OMTs.
+    auto first = votes.begin();
+    if( votes[0] < 8 && votes[5] + votes[6] + votes[7] + votes[8] >= 3 ) {
+        first += 5;
+    }
+    e.area = static_cast<int>( std::max_element( first, votes.end() ) - votes.begin() );
+}
+
+// Rate changes are rare. Keep one world timeline instead of updating every
+// visited region when the option changes. A zero rate never earns back pay.
+std::map<int, int> rates;
+
+int multiplier()
+{
+    return get_option<bool>( "OFFSCREEN_SIMULATION" ) && get_option<float>( "SPAWN_DENSITY" ) > 0 ?
+           static_cast<int>( std::lround( get_option<float>( "ZOMBIE_RECOVERY_RATE" ) * 10 ) ) : 0;
+}
+
+double earned_days( int from, int now )
+{
+    double days = 0;
+    auto it = rates.upper_bound( from );
+    int rate = it == rates.begin() ? multiplier() : std::prev( it )->second;
+    while( from < now ) {
+        const int end = it == rates.end() ? now : std::min( now, it->first );
+        days += static_cast<double>( end - from ) * rate / ( 10.0 * day );
+        from = end;
+        if( it != rates.end() ) {
+            rate = it++->second;
+        }
+    }
+    return days;
+}
+
+struct forecast {
+    int count = 0;
+    int grace = 0;
+    int next = -1;
+    double daily = 0;
+    double credit = 0;
+    const char *reason = "unvisited";
+};
+
+double cost( const habitat &h, int population )
+{
+    return h.limit / ( h.daily * ( h.limit - population ) );
+}
+
+forecast predict( const history &e, int total, std::int64_t budget, int now )
+{
+    forecast f;
+    if( e.area < 0 ) {
+        return f;
+    }
+    const habitat &h = habitats[e.area];
+    f.grace = std::max( 0, e.through - now );
+    const int rate = multiplier();
+    if( !h.limit ) {
+        f.reason = "protected";
+    } else if( !rate || MonsterGroupManager::monster_is_blacklisted( immigrant ) ) {
+        f.reason = "disabled";
+    } else if( total >= h.limit ) {
+        f.reason = "full";
+    } else if( budget ) {
+        f.reason = "budget";
+    } else if( f.grace ) {
+        f.reason = "grace";
+    } else {
+        f.credit = e.credit + earned_days( e.through, now );
+        f.daily = rate / ( 10.0 * cost( h, total ) );
+        // At most 80 iterations, including after centuries of absence.
+        while( total + f.count < h.limit ) {
+            const double needed = cost( h, total + f.count );
+            if( f.credit + 1e-9 < needed ) {
+                f.next = static_cast<int>( std::ceil( ( needed - f.credit ) * day * 10 / rate ) );
+                break;
+            }
+            f.credit -= needed;
+            ++f.count;
+        }
+        f.reason = f.count ? ( e.blocked ? "blocked" : "pending" ) : "growing";
+        if( f.count ) {
+            f.next = 0;
+        }
+    }
+    return f;
+}
+
+bool suitable( map &here, const tripoint_abs_ms &pos )
+{
+    const auto p = here.get_bub( pos );
+    const avatar &u = get_avatar();
+    if( rl_dist( pos, u.pos_abs() ) < 30 || !here.passable( p ) ||
+        !here.is_outside( p ) || here.veh_at( p ) || !here.tr_at( p ).is_null() ||
+        here.dangerous_field_at( p ) || here.has_flag( ter_furn_flag::TFLAG_NO_FLOOR, p ) ||
+        here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, p ) ||
+        get_creature_tracker().creature_at<Creature>( p ) ||
+        zone_manager::get_manager().get_zone_at( pos ) ||
+        u.sees( here, p ) || here.sees( u.pos_bub(), p, MAX_VIEW_DISTANCE ) ) {
+        return false;
+    }
+    const submap *sm = MAPBUFFER.lookup_submap( project_to<coords::sm>( pos ) );
+    if( !sm || sm->camp || !sm->partial_constructions.empty() ) {
+        return false;
+    }
+    return true;
+}
+
+void settle( const tripoint_abs_ms &key, history &e, int now )
+{
+    if( e.area <= 0 || now < e.through || !multiplier() ||
+        MonsterGroupManager::monster_is_blacklisted( immigrant ) ) {
+        return;
+    }
+    const habitat &h = habitats[e.area];
+    if( !e.blocked && e.credit + earned_days( e.through, now ) + 1e-9 < cost( h, 0 ) ) {
+        return;
+    }
+    const census c = inspect( key );
+    if( !c.available ) {
+        return;
+    }
+    const forecast f = predict( e, c.total(), c.budget, now );
+    if( !f.count ) {
+        e.through = now;
+        e.credit = std::max( 0.0, f.credit );
+        e.blocked = false;
+        return;
+    }
+    map &here = get_map();
+    here.build_outside_cache( 0 );
+    // No terrain generation. Candidate positions must already be inside the
+    // current bubble, after ordinary monsters and returning members have spawned.
+    const auto base = project_to<coords::omt>( key );
+    int excluded = 0;
+    for( int i = 0; i < 16; ++i ) {
+        if( !( e.sites & ( 1 << i ) ) ) {
+            continue;
+        }
+        const auto at = base + point( i % 4, i / 4 );
+        const auto &loaded = overmap_buffer.loaded_overmaps();
+        for( int dx : { -1, 1 } ) {
+            for( int dy : { -1, 1 } ) {
+                const auto om = loaded.find( project_to<coords::om>( at.xy() + point( dx, dy ) ) );
+                if( om == loaded.end() ) {
+                    continue;
+                }
+                for( const basecamp &camp : om->second->camps ) {
+                    if( square_dist( camp.camp_omt_pos(), at ) <= 1 ) {
+                        excluded |= 1 << i;
+                    }
+                }
+            }
+        }
+    }
+    int placed = 0;
+    double credit = e.credit + earned_days( e.through, now );
+    // A coprime stride scatters attempts without consuming RNG on failed sites.
+    const unsigned start = static_cast<unsigned>( now / day ) * 313U + e.recovered * 97U;
+    for( unsigned i = 0; i < 1024 && placed < f.count; ++i ) {
+        const unsigned index = ( start + i * 3761U ) % ( width_ms * width_ms );
+        const int x = index % width_ms;
+        const int y = index / width_ms;
+        const int site = x / ( 2 * SEEX ) + width_omt * ( y / ( 2 * SEEY ) );
+        const auto pos = key + point( x, y );
+        if( !( ( e.sites & ~excluded ) & ( 1 << site ) ) || !here.inbounds( pos ) ||
+            !suitable( here, pos ) ) {
+            continue;
+        }
+        if( monster *mon = g->place_critter_at( immigrant, here.get_bub( pos ) ) ) {
+            offscreen::identity( *mon );
+            credit -= cost( h, c.total() + placed );
+            ++placed;
+        }
+    }
+    e.recovered += placed;
+    e.blocked = placed < f.count;
+    e.credit = c.total() + placed >= h.limit ? 0 : std::max( 0.0, credit );
+    e.through = now;
+}
+
 void write_individual( JsonOut &out, const monster &mon, bool local )
 {
     out.start_object();
@@ -249,8 +533,21 @@ tripoint_abs_ms origin( const tripoint_abs_ms &where )
     return tripoint_abs_ms( cell.x() * width_ms, cell.y() * width_ms, 0 );
 }
 
+void sync_rate()
+{
+    const int now = to_turn<int>( calendar::turn );
+    const int rate = multiplier();
+    if( !rates.empty() && rates.rbegin()->first > now ) {
+        rates.erase( rates.upper_bound( now ), rates.end() );
+    }
+    if( rates.empty() || rates.rbegin()->second != rate ) {
+        rates[now] = rate;
+    }
+}
+
 void clear()
 {
+    rates.clear();
     ledger.clear();
     stop();
 }
@@ -261,8 +558,18 @@ void visit( const tripoint_abs_ms &where )
         return;
     }
     const auto key = origin( where );
+    sync_rate();
+    const int now = to_turn<int>( calendar::turn );
     const auto found = ledger.find( key );
     if( found != ledger.end() && found->second.initial_turn >= 0 ) {
+        history &e = found->second;
+        if( e.area < 0 ) {
+            // Upgrading a save must not spend time from before recovery existed.
+            classify( e, key );
+            e.through = now + day;
+        } else {
+            settle( key, e, now );
+        }
         return;
     }
     // Only a real visit can establish the persistent baseline. UI polling and
@@ -272,21 +579,34 @@ void visit( const tripoint_abs_ms &where )
         return;
     }
     history &e = touch( key );
+    classify( e, key );
+    e.through = now + day;
     e.initial_turn = e.last;
     e.initial_active = c.active;
     e.initial_stored = c.stored;
     e.initial_members = c.members;
     e.initial_budget = c.budget;
     e.prior_deaths = e.deaths;
-    e.prior_arrivals = e.realized + e.incoming;
+    e.prior_arrivals = e.realized + e.incoming + e.revivals;
     e.prior_exits = e.outgoing;
+}
+
+void revived( const monster &mon )
+{
+    if( mon.posz() == 0 && living( mon ) && get_option<bool>( "OFFSCREEN_SIMULATION" ) ) {
+        ++touch( origin( mon.pos_abs() ) ).revivals;
+    }
 }
 
 void death( const monster &mon )
 {
     if( mon.posz() == 0 && mon.in_species( zombie ) && !mon.is_hallucination() && !mon.is_nemesis() &&
         get_option<bool>( "OFFSCREEN_SIMULATION" ) ) {
-        ++touch( origin( mon.pos_abs() ) ).deaths;
+        history &e = touch( origin( mon.pos_abs() ) );
+        ++e.deaths;
+        e.through = e.last + day;
+        e.credit = 0;
+        e.blocked = false;
     }
 }
 
@@ -345,6 +665,15 @@ void converted( const mongroup &group, int budget, int zombies )
 
 void save( JsonOut &out )
 {
+    out.member( "horde_rates" );
+    out.start_array();
+    for( const auto &[at, rate] : rates ) {
+        out.start_object();
+        out.member( "turn", at );
+        out.member( "rate", rate );
+        out.end_object();
+    }
+    out.end_array();
     out.member( "horde_regions" );
     out.start_array();
     for( const auto &[key, e] : ledger ) {
@@ -353,6 +682,7 @@ void save( JsonOut &out )
         out.member( "first", e.first );
         out.member( "last", e.last );
         out.member( "deaths", e.deaths );
+        out.member( "revivals", e.revivals );
         out.member( "moves", e.moves );
         out.member( "incoming", e.incoming );
         out.member( "outgoing", e.outgoing );
@@ -361,6 +691,14 @@ void save( JsonOut &out )
         out.member( "budget_in", e.budget_in );
         out.member( "budget_out", e.budget_out );
         if( e.initial_turn >= 0 ) {
+            if( e.area >= 0 ) {
+                out.member( "area", e.area );
+                out.member( "sites", e.sites );
+                out.member( "through", e.through );
+                out.member( "credit", e.credit );
+                out.member( "blocked", e.blocked );
+                out.member( "recovered", e.recovered );
+            }
             out.member( "initial_turn", e.initial_turn );
             out.member( "initial_active", e.initial_active );
             out.member( "initial_stored", e.initial_stored );
@@ -378,6 +716,11 @@ void save( JsonOut &out )
 void load( const JsonObject &obj )
 {
     clear();
+    if( obj.has_array( "horde_rates" ) ) {
+        for( JsonObject row : obj.get_array( "horde_rates" ) ) {
+            rates[row.get_int( "turn" )] = std::clamp( row.get_int( "rate" ), 0, 100 );
+        }
+    }
     if( !obj.has_array( "horde_regions" ) ) {
         return;
     }
@@ -389,6 +732,7 @@ void load( const JsonObject &obj )
             row.read( "first", e.first );
             row.read( "last", e.last );
             row.read( "deaths", e.deaths );
+            row.read( "revivals", e.revivals );
             row.read( "moves", e.moves );
             row.read( "incoming", e.incoming );
             row.read( "outgoing", e.outgoing );
@@ -397,6 +741,16 @@ void load( const JsonObject &obj )
             row.read( "budget_in", e.budget_in );
             row.read( "budget_out", e.budget_out );
             if( row.has_member( "initial_turn" ) ) {
+                if( row.read( "area", e.area ) ) {
+                    if( e.area < 0 || e.area >= static_cast<int>( std::size( habitats ) ) ) {
+                        e.area = -1;
+                    }
+                    row.read( "sites", e.sites );
+                    row.read( "through", e.through );
+                    row.read( "credit", e.credit );
+                    row.read( "blocked", e.blocked );
+                    row.read( "recovered", e.recovered );
+                }
                 row.read( "initial_turn", e.initial_turn );
                 row.read( "initial_active", e.initial_active );
                 row.read( "initial_stored", e.initial_stored );
@@ -465,12 +819,26 @@ void write( JsonOut &out, std::optional<tripoint_abs_ms> where, bool detailed )
     out.member( "members", c.members );
     out.member( "budget", c.budget );
     out.member( "total", c.total() );
+    const forecast f = predict( e, c.total(), c.budget, now );
+    out.member( "recovered", e.recovered );
+    out.member( "revivals", e.revivals );
+    out.member( "recovery_rate", get_option<float>( "ZOMBIE_RECOVERY_RATE" ) );
+    out.member( "recovery_status", std::string( f.reason ) );
+    out.member( "recovery_pending", f.count );
+    out.member( "recovery_daily", f.daily );
+    out.member( "recovery_grace", f.grace );
+    out.member( "recovery_next", f.next );
+    if( e.area >= 0 ) {
+        out.member( "recovery_area", std::string( habitats[e.area].name ) );
+        out.member( "recovery_limit", habitats[e.area].limit );
+    }
     if( e.initial_turn >= 0 ) {
         const int initial = e.initial_active + e.initial_stored + e.initial_members;
         const auto deaths = e.deaths - e.prior_deaths;
         // A lower bound on known individuals: exits are never counted as kills.
         // Static spawns and revivals can enlarge the observed population.
-        const auto known = std::max( initial + e.realized + e.incoming - e.prior_arrivals,
+        const auto known = std::max( initial + e.realized + e.incoming + e.recovered +
+                                     e.revivals - e.prior_arrivals,
                                      c.total() + deaths + e.outgoing - e.prior_exits );
         out.member( "initial_turn", e.initial_turn );
         out.member( "initial_active", e.initial_active );
@@ -496,7 +864,8 @@ void write( JsonOut &out, std::optional<tripoint_abs_ms> where, bool detailed )
         out.member( "delta", c.total() - watch->total );
         // Residuals are diagnostics, not assertions. Other original game paths
         // (e.g. revival or mapgen spawns) can legitimately add new individuals.
-        out.member( "balance", c.total() - watch->total - ( e.realized - before.realized ) -
+        out.member( "balance", c.total() - watch->total - ( e.recovered - before.recovered ) -
+                    ( e.revivals - before.revivals ) - ( e.realized - before.realized ) -
                     ( e.incoming - before.incoming ) + ( e.outgoing - before.outgoing ) +
                     ( e.deaths - before.deaths ) );
         out.member( "budget_balance", c.budget - watch->budget + ( e.spent - before.spent ) -

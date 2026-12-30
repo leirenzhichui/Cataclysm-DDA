@@ -97,6 +97,7 @@ std::string identity( monster &mon )
 
 void sync_option()
 {
+    horde_region::sync_rate();
     const int now = to_turn<int>( calendar::turn );
     if( !get_option<bool>( "OFFSCREEN_SIMULATION" ) ) {
         if( world.paused_at < 0 ) {

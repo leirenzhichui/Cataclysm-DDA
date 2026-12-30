@@ -706176,3 +706176,11 @@ msgctxt "'hand mirror' but upside down"
 msgid "ɹoɹɹᴉɯ puɐɥ"
 msgid_plural "sɹoɹɹᴉɯ puɐɥ"
 msgstr[0] "镜手"
+
+#: src/options.cpp
+msgid "Zombie recovery multiplier"
+msgstr "丧尸恢复倍率"
+
+#: src/options.cpp
+msgid "Scale gradual zombie arrivals in visited surface regions after a day without kills.  Zero disables simulated arrivals only.  Requires distant simulation."
+msgstr "已到访的地表区域连续一天没有丧尸死亡后，按此倍率缓慢补充丧尸。设为 0 只关闭模拟迁入。需要开启远方模拟。"

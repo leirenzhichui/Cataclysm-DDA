@@ -167,6 +167,7 @@
 #include "options.h"
 #include "output.h"
 #include "offscreen_events.h"
+#include "horde_region.h"
 #include "offscreen_history.h"
 #include "overmap.h"
 #include "overmap_ui.h"
@@ -5818,7 +5819,11 @@ bool game::revive_corpse( const tripoint_bub_ms &p, item &it, int radius )
         critter.times_combatted_player = it.get_var( "times_combatted", 0.0 );
     }
 
-    return place_critter_around( newmon_ptr, tripoint_bub_ms( p ), radius );
+    monster *placed = place_critter_around( newmon_ptr, tripoint_bub_ms( p ), radius );
+    if( placed ) {
+        horde_region::revived( *placed );
+    }
+    return placed != nullptr;
 }
 
 void game::assing_revive_form( item &it, tripoint_bub_ms p )
@@ -11611,6 +11616,10 @@ bool game::place_player_overmap( const tripoint_abs_omt &om_dest, bool move_play
             invalidate_main_ui_adaptor();
             return false;
         }
+    }
+    if( move_player ) {
+        // The initial spawn pass during a teleport precedes avatar placement.
+        horde_region::visit( u.pos_abs() );
     }
     update_overmap_seen();
     weather.nextweather = calendar::turn;

@@ -1703,6 +1703,9 @@ void options_manager::add_options_general()
     add_option_group( "general", Group( "misc_general_opts", to_translation( "Misc Options" ),
                                         to_translation( "Miscellaneous options." ) ),
     [&]( const std::string & page_id ) {
+        add( "ZOMBIE_RECOVERY_RATE", page_id, to_translation( "Zombie recovery multiplier" ),
+             to_translation( "Scale gradual zombie arrivals in visited surface regions after a day without kills.  Zero disables simulated arrivals only.  Requires distant simulation." ),
+             0.0, 10.0, 1.0, 0.1 );
         add( "CIRCLEDIST", page_id, to_translation( "Circular distances" ),
              to_translation( "If true, the game will calculate range in a realistic way: light sources will be circles, diagonal movement will cover more ground and take longer.  If false, everything is square: moving to the northwest corner of a building takes as long as moving to the north wall." ),
              true
