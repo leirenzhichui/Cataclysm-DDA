@@ -126,6 +126,8 @@ HISTORY_METRICS = {
     "history_moved": "移位生成点数", "history_eligible": "可取堆数", "history_days": "最大历史天数",
 }
 HORDE_FIELDS = {
+    "indoors": "泡内室内丧尸", "changed_cells": "数量变化地块", "scattered": "累计零散重排",
+    "clustered": "累计小群成员", "clusters": "累计成群次数", "crossed": "累计跨地块", "held": "累计保留原位",
     "recovery_limit": "恢复阈值", "recovery_rate": "丧尸恢复倍率", "recovery_daily": "预计每日迁入",
     "recovery_grace": "剩余缓冲秒数", "recovery_next": "距下次恢复秒数",
     "recovery_pending": "待放置丧尸", "recovered": "累计模拟迁入", "revivals": "累计复活",
@@ -140,10 +142,12 @@ HORDE_FIELDS = {
 }
 FILES = {
     "尸群统计.csv": {"origin": "样区起点", "width": "边长格数", "available": "可用", "locked": "已锁定",
+                 "density": "地块数量（西北起逐行）", "baseline_density": "锁定时地块数量",
                  "recovery_area": "恢复分区", "recovery_status": "恢复状态",
                  "city": "城镇", "terrain": "地形", "initial_turn": "首次统计游戏秒", **HORDE_FIELDS},
     "丧尸个体.csv": {"origin": "样区起点", "uid": "身份", "id": "类型", "name": "名称", "state": "归属",
-                 "pos": "游戏格位置", "target": "目标游戏格", "hp": "生命", "age": "离场秒数"},
+                 "pos": "游戏格位置", "target": "目标游戏格", "hp": "生命", "age": "离场秒数",
+                 "indoors": "泡内室内"},
     "尸群明细.csv": {"origin": "样区起点", "pos": "子地图位置", "target": "目标子地图", "behavior": "行为",
                  "interest": "兴趣", "members": "尸群实体", "budget": "生成预算", "uids": "成员身份样本"},
     "关联事件.csv": {"effect": "事件类型", "actor": "参与者或声源编号", "occurred": "发生游戏秒",
@@ -629,6 +633,9 @@ class _Case:
             else:
                 self.horde += (f"\n实体 {data['total']}  ·  预算 {data['budget']}  ·  重复身份 {data['duplicates']}"
                                f"\n泡内 {data['active']}  ·  泡外独立 {data['stored']}  ·  尸群成员 {data['members']}")
+                if "density" in data:
+                    self.horde += (f"\n密度图合计 {sum(data['density'])}  ·  泡内室内 {data['indoors']}"
+                                   f"  ·  跨地块 {data['crossed']} 次")
                 if "recovered" in data:
                     self.horde += (f"\n模拟迁入 {data['recovered']}  ·  待放置 {data['recovery_pending']}"
                                    f"  ·  恢复倍率 {data['recovery_rate']:g}")

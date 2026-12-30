@@ -98,7 +98,12 @@ class LogLayoutTests(unittest.TestCase):
                                members=3, budget=7, uids=["m31", "m32"])],
                     individuals=[dict(name="丧尸", uid="1234abcd-01", state="stored", pos=[-42, 20, 0],
                                       age=300, hp=66, target=[-35, 20, 0])])
+        data.update(density=[0, 3, 1, 8] + [0] * 12, indoors=1, changed_cells=4, scattered=4,
+                    clustered=3, clusters=1, crossed=3, held=2)
         text = horde_text(data)
+        self.assertIn("合计 12  ·  最密 8  ·  泡内室内 1", text)
+        self.assertIn("4/16 格数量变化", text)
+        self.assertIn("密度图与实体数量不一致", horde_text(dict(data, total=11)))
         for s in ("实体合计 12", "生成预算 7", "实体差额 +0", "(-96, 0) 至 (-1, 95)",
                   "已知清除率 —", "(-7, 1) → (-5, 2)", "泡外 300 秒", "#1234abcd-01", "列出 1/9", "m31、m32"):
             self.assertIn(s, text)
@@ -126,6 +131,8 @@ class LogLayoutTests(unittest.TestCase):
             root.geometry("380x520")
             root.update()
             self.assertIn("实体合计 12", window.log.get("1.0", "end"))
+            self.assertTrue(window.log.tag_ranges("density3"))
+            self.assertTrue(window.log.tag_ranges("density0"))
             self.assertEqual(window.log.yview()[0], 0)
             window.control("scroll", 12, 0)
             self.assertFalse(window.follow)

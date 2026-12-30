@@ -132,6 +132,24 @@ def recovery_text(data):
     return lines
 
 
+def density_text(data):
+    cells = data.get("density", [])
+    if len(cells) != 16:
+        return []
+    lines = ["", "区域密度图  ·  上北下南  ·  每格 24×24",
+             "      A      B      C      D"]
+    for i in range(4):
+        lines.append(f" {i+1} " + " ".join(f"{n:^6d}" for n in cells[i*4:i*4+4]))
+    if sum(cells) != data["total"]:
+        lines.append("警告  密度图与实体数量不一致")
+    lines.append(f"合计 {sum(cells)}  ·  最密 {max(cells)}  ·  泡内室内 {data['indoors']}")
+    if data.get("locked"):
+        lines.append(f"与锁定时相比，{data['changed_cells']}/16 格数量变化")
+    lines += [f"累计重新分布  ·  零散 {data['scattered']}  ·  小群成员 {data['clustered']}",
+              f"跨格 {data['crossed']}  ·  成群 {data['clusters']} 次  ·  保留原位 {data['held']}", ""]
+    return lines
+
+
 def horde_text(data):
     """Show census totals, never extrapolating from the capped list of examples."""
     if not data:
@@ -149,6 +167,7 @@ def horde_text(data):
         f"泡内 {data['active']}  ·  泡外独立 {data['stored']}  ·  游荡群 {data['groups']}",
         f"生成预算 {data['budget']}  ·  单列，不计入实体",
     ]
+    lines += density_text(data)
     if "initial_total" in data:
         rate = f"{data['clearance']:.1f}%" if "clearance" in data else "—"
         lines.append(f"首次实体 {data['initial_total']}  ·  已知清除率 {rate}")
@@ -571,6 +590,10 @@ class LogWindow:
         scroll.configure(command=self.scroll)
         for tag, color in dict(plan=MINT, note=GOLD, normal=TEXT, muted=MUTED, warn=GOLD).items():
             self.log.tag_configure(tag, foreground=color)
+        self.log.tag_configure("axis", foreground=MUTED, font=("Consolas", 10))
+        for level, color in enumerate(("#233037", "#155b55", "#266140", "#84561c", "#a23b30")):
+            self.log.tag_configure(f"density{level}", background=color, foreground="#ffffff",
+                                   font=("Consolas", 10, "bold"), spacing1=1, spacing3=1)
         self.log.tag_configure("number", foreground=MUTED, font=(FONT, 10))
         self.log.tag_configure("error", foreground=RED, font=(FONT, 10, "bold"))
         self.log.tag_configure("heading", foreground=MINT, font=(FONT, 11, "bold"), spacing1=10)
@@ -882,7 +905,19 @@ class LogWindow:
                 if line.startswith(("无法读写", "警告", "✗")):
                     tag = "error"
                 elif self.page_name == "尸群统计":
-                    if i == 0 or line.startswith(("基线核对", "离场行动", "区域累计", "游荡尸群", "独立个体")):
+                    if (len(line.split()) == 5 and line.startswith((" 1 ", " 2 ", " 3 ", " 4 "))
+                            and all(value.isdigit() for value in line.split())):
+                        row, *cells = line.split()
+                        log.insert("end", f" {row} ", "axis")
+                        for value in cells:
+                            level = sum(int(value) >= limit for limit in (1, 3, 6, 12))
+                            log.insert("end", f"{value:^6}", f"density{level}")
+                            log.insert("end", " ", "axis")
+                        log.insert("end", "\n", "axis")
+                        continue
+                    if line.startswith("      A      B"):
+                        tag = "axis"
+                    elif i == 0 or line.startswith(("区域密度图", "模拟迁入", "基线核对", "离场行动", "区域累计", "游荡尸群", "独立个体")):
                         tag = "heading"
                     elif line.startswith(("待查", "生成预算", "未加载")):
                         tag = "note"
