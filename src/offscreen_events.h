@@ -44,6 +44,7 @@ struct clock {
 
 clock &progress( const tripoint_abs_sm &pos, time_point from );
 bool responding_to( const tripoint_abs_sm &pos, const tripoint_abs_ms &source );
+bool engaged( const tripoint_abs_sm &pos, const std::string &id );
 void release( const tripoint_abs_sm &pos );
 void discard( const tripoint_abs_sm &pos );
 void sync_option();

@@ -157,6 +157,19 @@ bool responding_to( const tripoint_abs_sm &pos, const tripoint_abs_ms &source )
     } );
 }
 
+bool engaged( const tripoint_abs_sm &pos, const std::string &id )
+{
+    const auto it = world.clocks.find( pos );
+    if( it == world.clocks.end() ) {
+        return false;
+    }
+    const auto &actions = it->second.actions;
+    return actions.count( id ) || std::any_of( actions.begin(), actions.end(),
+    [&]( const auto &entry ) {
+        return entry.second.target == id;
+    } );
+}
+
 void release( const tripoint_abs_sm &pos )
 {
     if( world.clocks.count( pos ) ) {

@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -9,12 +11,14 @@
 #include "city.h"
 #include "coordinates.h"
 #include "horde_region.h"
+#include "horde_simulation.h"
 #include "json.h"
 #include "json_loader.h"
 #include "map.h"
 #include "map_helpers.h"
 #include "mongroup.h"
 #include "monster.h"
+#include "offscreen_events.h"
 #include "omdata.h"
 #include "options_helpers.h"
 #include "overmap.h"
@@ -156,6 +160,107 @@ TEST_CASE( "zombie_recovery_clock_and_caps", "[offscreen][horde_region]" )
         CHECK( sample( key ).get_int( "recovery_limit" ) == 0 );
         CHECK( sample( key ).get_int( "recovery_pending" ) == 0 );
     }
+}
+
+TEST_CASE( "returning_zombies_redistribute_only_on_connected_exterior", "[offscreen][horde_region]" )
+{
+    restore_on_out_of_scope restore_time( calendar::turn );
+    override_option enabled( "OFFSCREEN_SIMULATION", "true" );
+    clear_map_and_put_player_underground();
+    map &here = get_map();
+    const auto key = horde_region::origin( here.get_abs( tripoint_bub_ms( 66, 66, 0 ) ) );
+    const auto base = project_to<coords::omt>( key );
+    overmap &om = overmap_buffer.get( project_to<coords::om>( key.xy() ) );
+    const std::string original = saved_regions();
+    restore_on_out_of_scope keep( std::move( om.monster_map ) );
+    om.clear_mon_groups();
+    horde_region::clear();
+    std::map<tripoint_om_omt, oter_id> terrain;
+    on_out_of_scope cleanup( [&]() {
+        for( const auto &[at, id] : terrain ) {
+            om.ter_set( at, id );
+        }
+        horde_region::load( json_loader::from_string( original ).get_object() );
+        clear_map();
+    } );
+    for( int i = 0; i < 16; ++i ) {
+        const auto at = project_remain<coords::om>( base + point( i % 4, i / 4 ) ).remainder_tripoint;
+        terrain.emplace( at, om.ter( at ) );
+        om.ter_set( at, oter_str_id( "field" ).id() );
+    }
+    const auto start = here.get_bub( key );
+    const tripoint_bub_ms corner( std::max( 0, start.x() ), std::max( 0, start.y() ), 0 );
+    // Leave outdoor grass inside a sealed wall too. An outdoors flag alone
+    // must not permit moving into or out of the enclosure.
+    const auto room = corner + point( 28, 28 );
+    for( int x = -6; x <= 6; ++x ) {
+        for( int y = -6; y <= 6; ++y ) {
+            if( std::max( std::abs( x ), std::abs( y ) ) == 6 ) {
+                here.ter_set( room + point( x, y ), ter_str_id( "t_rock" ).id() );
+            }
+        }
+    }
+    here.build_map_cache( 0, true );
+    std::map<std::string, tripoint_abs_ms> before;
+    for( int i = 0; i < 34; ++i ) {
+        monster mon( mtype_id( "mon_zombie" ) );
+        mon.spawn( here.get_abs( i == 0 ? room : corner + point( 4 + i % 8, 4 + i / 8 ) ) );
+        mon.set_hp( 29 );
+        horde_simulation::depart( mon );
+        horde_simulation::mark_open( mon, true );
+        if( i == 1 ) {
+            mon.friendly = 1;
+        }
+        before.emplace( offscreen::identity( mon ), mon.pos_abs() );
+        om.monster_map.emplace( project_remain<coords::om>( mon.pos_abs_sm() ).remainder_tripoint, mon );
+    }
+    REQUIRE( horde_region::start( key ) );
+    calendar::turn += 29_minutes;
+    horde_region::redistribute();
+    for( auto &entry : om.monster_map ) {
+        CHECK( before.at( offscreen::identity( entry.second ) ) == entry.second.pos_abs() );
+    }
+    const auto initial = om.monster_map;
+    calendar::turn += 12012_days;
+    std::map<std::string, tripoint_abs_ms> first;
+    for( int pass = 0; pass < 2; ++pass ) {
+        om.monster_map = initial;
+        horde_region::redistribute();
+        std::set<tripoint_abs_ms> occupied;
+        int relocated = 0;
+        for( auto &[bucket, mon] : om.monster_map ) {
+            const auto id = offscreen::identity( mon );
+            const auto pos = mon.pos_abs();
+            CHECK( bucket == project_remain<coords::om>( mon.pos_abs_sm() ).remainder_tripoint );
+            CHECK( mon.get_hp() == 29 );
+            CHECK( occupied.insert( pos ).second );
+            CHECK( horde_region::origin( pos ) == key );
+            if( before.at( id ) == here.get_abs( room ) || mon.friendly ) {
+                CHECK( pos == before.at( id ) );
+            } else {
+                CHECK( square_dist( here.get_bub( pos ), room ) > 6 );
+                relocated += pos != before.at( id );
+            }
+            if( pass ) {
+                CHECK( first.at( id ) == pos );
+            } else {
+                first.emplace( id, pos );
+            }
+        }
+        CHECK( occupied.size() == before.size() );
+        CHECK( relocated > 15 );
+        const std::string once = saved_regions();
+        horde_region::redistribute();
+        CHECK( saved_regions() == once );
+        const auto after = sample( key );
+        CHECK( after.get_int( "changed_cells" ) > 0 );
+        CHECK( after.get_int( "balance" ) == 0 );
+        CHECK( after.get_int( "duplicates" ) == 0 );
+        CHECK( after.get_int( "budget_balance" ) == 0 );
+    }
+    const std::string saved = saved_regions();
+    horde_region::load( json_loader::from_string( saved ).get_object() );
+    CHECK( saved_regions() == saved );
 }
 
 TEST_CASE( "horde_regions_separate_members_from_spawn_budget", "[offscreen][horde_region]" )

@@ -2,6 +2,7 @@
 #ifndef CATA_SRC_HORDE_REGION_H
 #define CATA_SRC_HORDE_REGION_H
 
+#include <array>
 #include <optional>
 
 #include "coordinates.h"
@@ -17,6 +18,19 @@ namespace horde_region
 tripoint_abs_ms origin( const tripoint_abs_ms &where );
 void clear();
 void sync_rate();
+
+// One 24 x 24 map-square tile per entry, row-major from the northwest.
+using density_grid = std::array<int, 16>;
+struct layout_changes {
+    int scattered = 0;
+    int clustered = 0;
+    int clusters = 0;
+    int crossed = 0;
+    int held = 0;
+};
+void redistribute();
+density_grid terrain_weights( const tripoint_abs_ms &key );
+void record_layout( const tripoint_abs_ms &key, const layout_changes &changes );
 void save( JsonOut &out );
 void load( const JsonObject &obj );
 void visit( const tripoint_abs_ms &where );

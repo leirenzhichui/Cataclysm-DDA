@@ -9277,6 +9277,9 @@ void map::spawn_monsters( bool ignore_sight, bool spawn_nonlocal )
         const simulation_performance::scope timing( simulation_performance::phase::animal );
         animal_population::revisit();
     }
+    if( this == &reality_bubble() && !spawn_nonlocal && get_abs_sub().z() == 0 ) {
+        horde_region::redistribute();
+    }
     const int zmin = zlevels ? -OVERMAP_DEPTH : abs_sub.z();
     const int zmax = zlevels ? OVERMAP_HEIGHT : abs_sub.z();
     tripoint_rel_sm gp;

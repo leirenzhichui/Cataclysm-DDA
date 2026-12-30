@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <iterator>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -65,6 +65,7 @@ struct history {
     std::int64_t spent = 0;
     std::int64_t budget_in = 0;
     std::int64_t budget_out = 0;
+    layout_changes changes;
     int area = -1;
     int sites = 0;
     int through = 0;
@@ -131,10 +132,18 @@ struct checkpoint {
     int total;
     std::int64_t budget;
     history events;
+    density_grid density;
 };
 std::optional<checkpoint> watch;
 
+int cell( const tripoint_abs_ms &key, const tripoint_abs_ms &pos )
+{
+    return ( pos.x() - key.x() ) / ( 2 * SEEX ) + width_omt * ( ( pos.y() - key.y() ) / ( 2 * SEEY ) );
+}
+
 struct census {
+    density_grid density = {};
+    int indoors = 0;
     tripoint_abs_ms key;
     bool available = false;
     int active = 0;
@@ -167,7 +176,15 @@ struct census {
             return;
         }
         identify( mon );
+        const int slot = cell( key, mon.pos_abs() );
+        if( slot >= 0 && slot < static_cast<int>( density.size() ) ) {
+            ++density[slot];
+        }
         if( local ) {
+            const map &here = get_map();
+            if( here.inbounds( mon.pos_abs() ) && !here.is_outside( here.get_bub( mon.pos_abs() ) ) ) {
+                ++indoors;
+            }
             ++active;
         } else {
             ++stored;
@@ -190,6 +207,10 @@ struct census {
             return;
         }
         ++groups;
+        const int slot = cell( key, project_to<coords::ms>( group.abs_pos ) );
+        if( slot >= 0 && slot < static_cast<int>( density.size() ) ) {
+            density[slot] += size.members;
+        }
         members += size.members;
         budget += size.budget;
         for( const monster &mon : group.monsters ) {
@@ -516,6 +537,9 @@ void write_individual( JsonOut &out, const monster &mon, bool local )
     }
     out.member( "pos", mon.pos_abs() );
     out.member( "state", local ? "active" : "stored" );
+    if( local && get_map().inbounds( mon.pos_abs() ) ) {
+        out.member( "indoors", !get_map().is_outside( mon.pos_bub() ) );
+    }
     out.member( "age", local ? -1 : horde_simulation::age_seconds( mon ) );
     out.member( "hp", mon.get_hp() );
     if( mon.has_dest() ) {
@@ -531,6 +555,34 @@ tripoint_abs_ms origin( const tripoint_abs_ms &where )
 {
     const auto cell = offscreen::region::partition( project_to<coords::omt>( where.xy() ), width_omt );
     return tripoint_abs_ms( cell.x() * width_ms, cell.y() * width_ms, 0 );
+}
+
+density_grid terrain_weights( const tripoint_abs_ms &key )
+{
+    density_grid weights = {};
+    const auto &loaded = overmap_buffer.loaded_overmaps();
+    const auto found = loaded.find( project_to<coords::om>( key.xy() ) );
+    if( found == loaded.end() ) {
+        return weights;
+    }
+    // Protected, forest, field, road, rural, industrial, housing, shop, downtown.
+    constexpr std::array<int, 9> weight = {{ 0, 3, 5, 12, 7, 11, 10, 15, 13 }};
+    const auto base = project_to<coords::omt>( key );
+    for( int i = 0; i < 16; ++i ) {
+        const auto tile = base + point( i % width_omt, i / width_omt );
+        weights[i] = weight[classify_site( tile, *found->second )];
+    }
+    return weights;
+}
+
+void record_layout( const tripoint_abs_ms &key, const layout_changes &changes )
+{
+    layout_changes &sum = touch( key ).changes;
+    sum.scattered += changes.scattered;
+    sum.clustered += changes.clustered;
+    sum.clusters += changes.clusters;
+    sum.crossed += changes.crossed;
+    sum.held += changes.held;
 }
 
 void sync_rate()
@@ -684,6 +736,11 @@ void save( JsonOut &out )
         out.member( "deaths", e.deaths );
         out.member( "revivals", e.revivals );
         out.member( "moves", e.moves );
+        out.member( "scattered", e.changes.scattered );
+        out.member( "clustered", e.changes.clustered );
+        out.member( "clusters", e.changes.clusters );
+        out.member( "crossed", e.changes.crossed );
+        out.member( "held", e.changes.held );
         out.member( "incoming", e.incoming );
         out.member( "outgoing", e.outgoing );
         out.member( "realized", e.realized );
@@ -734,6 +791,11 @@ void load( const JsonObject &obj )
             row.read( "deaths", e.deaths );
             row.read( "revivals", e.revivals );
             row.read( "moves", e.moves );
+            row.read( "scattered", e.changes.scattered );
+            row.read( "clustered", e.changes.clustered );
+            row.read( "clusters", e.changes.clusters );
+            row.read( "crossed", e.changes.crossed );
+            row.read( "held", e.changes.held );
             row.read( "incoming", e.incoming );
             row.read( "outgoing", e.outgoing );
             row.read( "realized", e.realized );
@@ -771,7 +833,7 @@ bool start( const tripoint_abs_ms &where )
     if( !c.available ) {
         return false;
     }
-    watch = checkpoint{ where, to_turn<int>( calendar::turn ), c.total(), c.budget, c.events };
+    watch = checkpoint{ where, to_turn<int>( calendar::turn ), c.total(), c.budget, c.events, c.density };
     return true;
 }
 
@@ -819,6 +881,21 @@ void write( JsonOut &out, std::optional<tripoint_abs_ms> where, bool detailed )
     out.member( "members", c.members );
     out.member( "budget", c.budget );
     out.member( "total", c.total() );
+    out.member( "density", c.density );
+    out.member( "indoors", c.indoors );
+    out.member( "scattered", e.changes.scattered );
+    out.member( "clustered", e.changes.clustered );
+    out.member( "clusters", e.changes.clusters );
+    out.member( "crossed", e.changes.crossed );
+    out.member( "held", e.changes.held );
+    if( locked ) {
+        out.member( "baseline_density", watch->density );
+        int changed = 0;
+        for( size_t i = 0; i < c.density.size(); ++i ) {
+            changed += c.density[i] != watch->density[i];
+        }
+        out.member( "changed_cells", changed );
+    }
     const forecast f = predict( e, c.total(), c.budget, now );
     out.member( "recovered", e.recovered );
     out.member( "revivals", e.revivals );
